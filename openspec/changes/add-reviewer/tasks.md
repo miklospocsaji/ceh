@@ -172,9 +172,11 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## Step 6: Docs and gates
 
-- [ ] 6.1 Write ADR 0017 and the amendments to ADRs 0002, 0003, 0014 and 0016 (`design.md`, "Decisions that need an ADR"). In `docs/m4-review-preview-qa-release.md` and brief section 7, `--until review` becomes `--until pr`.
-- [ ] 6.2 Update `CLAUDE.md` (`design.md`, "`CLAUDE.md`").
-- [ ] 6.3 Run `pnpm gates coverage --change add-reviewer --tests factory` and `pnpm check`; both green.
+- [x] 6.1 Write ADR 0017 and the amendments to ADRs 0002, 0003, 0014 and 0016 (`design.md`, "Decisions that need an ADR"). In `docs/m4-review-preview-qa-release.md` and brief section 7, `--until review` becomes `--until pr`.
+- [x] 6.2 Update `CLAUDE.md` (`design.md`, "`CLAUDE.md`").
+- [x] 6.3 Run `pnpm gates coverage --change add-reviewer --tests factory` and `pnpm check`; both green.
+
+  Result (28 November 2026): coverage passes with every scenario named by a test under `factory/`; `pnpm check` green, 70 files and 1146 tests.
 
 ## Step 7: In the cloud
 

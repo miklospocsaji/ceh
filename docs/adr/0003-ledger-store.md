@@ -68,3 +68,10 @@ M3.5 (`docs/m3.5-owner-commands.md`, section 8; ADR 0015 and ADR 0016) adds one 
 - **`0007_resume.sql` (add-work-item-resume):** `work_items.state` takes `aborted`, and `work_items.stopped_in` records the state an `aborted` or `escalated` work item stopped in, null otherwise; rows from before have none. `attempts.outcome` and `approvals.outcome` take `aborted`; an aborted attempt has no failure reason and no result, and counts toward no retry limit.
 - **Compare-and-set state updates.** `setWorkItemState(db, id, to, { from })` changes the row only while it is in `from`, in one statement, and rejects with `StateChanged` otherwise; every handler passes the state it read. Stopping (`aborted`, `escalated`) records `stopped_in`, kept from one stopped state to the other, and any other state clears it. Adopt (`adoptWorkItem`) stores a resumed execution's ARN in the same way. This keeps a stopped worker that writes late from undoing an abort, and two copies of one task from moving a work item twice.
 - `work_items.execution_arn` now names the work item's latest execution, which a `/resume` replaces.
+
+## Amendment 2026-11-28: review rounds and reopened tasks
+
+M4 (add-reviewer, ADR 0017) adds `0008_review.sql`:
+- `work_items.review_rounds` (default 0): the `changes-requested` reviews counted toward the limit of 2, since the work item started or since the last `/resume` that met it escalated.
+- `tasks.reopened_by`: the review attempt that reopened a task for a fix round; null for a task never reopened. Reopening sets a done row back to pending with no commit; repeating it for the same attempt changes nothing. A re-plan carries `reopened_by` onto the new row of the same task id.
+- `work_items.state` takes `reviewing`, which needs no constraint. Reviewer and classifier attempts of a review are in state `review`; a reviewer attempt's result is its `review.json`, and the classifier's label is stored on the review attempt. The review's input folder and `review.json` are in the artifact store under `work-items/<change-id>/review/<n>/`.

@@ -54,3 +54,10 @@ Writable paths are a security boundary: they decide what a session may change. A
 - The unit command must be a Vitest run: the gates add Vitest's reporter flags and read its JSON report.
 - Two OpenSpec versions check a change: ceh's in the worker, the target's in the gates. Both are pinned.
 - `cdk.json` keeps only the App's ids and slug.
+
+## Amendment 2026-11-28: test path lists and vocab's app layout
+
+M4 (add-reviewer; `docs/m4-review-preview-qa-release.md`, section 8):
+- **`unitTestPath` and `coverageTestsDir` are non-empty lists.** The gates pass every unit test path to the unit command after their reporters, in order, and the coverage text scan looks in every listed directory, `*.test.tsx` included. A single string is refused, naming the target and the field.
+- **vocab follows `add-app-foundations`' layout.** Its implementer writes `app/*/src/**` except `app/contracts/**`, plus `infra/src/app-stack.ts` and `infra/src/app/**`; its test author writes `app/*/test/**` and `infra/test/**`. The base stacks, `infra/bin/**`, `infra/config.ts` and `infra/scripts/**` match no glob, so no role writes them. `app/e2e/**` returns to the test author's paths with M4.5's e2e gate. Its unit test paths are `app/` and `infra/`.
+- vocab's infra tests ran green in its build image before its paths changed (add-reviewer task 1.5), so its `build.Dockerfile` needs no new tool.

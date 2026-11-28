@@ -1,0 +1,46 @@
+# 0017 Review and fix rounds
+
+Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer)
+
+## Context
+
+Until M4 a work item ended at a pull request that no one but the owner had looked at. No agent read the whole diff against the specs, the design and the contracts. `vocab`'s ADR 0006 accepts that its `test` and `prod` environments share an AWS account only because a review comes before any test deploy (`docs/m4-review-preview-qa-release.md`, section 3). M4's first change adds that review, the fix rounds it can send work back through, and the pull request after it.
+
+Role limits were also hard to change. The question sessions' 10 turns and $0.30 were constants in code, and tests repeated each role's numbers. When a session stopped on a limit, nothing said which line to raise (D9).
+
+## Decision
+
+- **The reviewer runs in the worker and only reads.** `reviewer` is `claude-sonnet-5-5`, with Read, Grep and Glob only and no writable paths, so it never runs the code it reads. It runs in the change branch's worktree at its head and can read the whole repository. What the worktree cannot show is written into a read-only input folder beside the clone, `<home>/review/<change-id>/<n>/`: the diff from the merge base with the default branch, `tasks.json`, each task's last green `gates.json`, the issue and a README. Every file there is mode 0444 and every folder 0555. The read guard accepts that folder as a second root, symlinks followed, and the SDK gets it as an additional directory. The folder is uploaded to the artifact store under `work-items/<change-id>/review/<n>/input/`, with `review.json` beside it, and is removed after the session.
+- **Findings name their task and kind.** The reviewer's result is `code-review-result`: each finding has a severity, a location, a summary, a `task` (a plan task id, or null) and a `kind` (`code` or `test`). `changes-requested` needs a blocker or major finding; `approve` allows minor findings only. A finding whose task is not in the plan fails the attempt as an invalid result. The design reviewer keeps `review-result` unchanged.
+- **The pull request opens only after Review approves (D1).** Review is a state after BuildTasks; OpenPullRequest refuses a work item whose latest review did not approve. The approving review is posted on the pull request as one review with the event `COMMENT`, found again by a marker in its body, so it is posted once. A bot review never counts as an approval. The body summarises every review round. Inline comments on diff lines are not used: a finding's location is free text.
+- **Changes requested start a fix round (D2).** The failure classifier labels the whole review once, with the precedence `spec-ambiguity`, then `design-flaw`, then `bug`. `flaky`, `infra` and a failed classifier count as `bug`.
+  - `bug`: the tasks the findings name are reopened, and the plan's last task for a finding with no task. Their lines are unticked in `tasks.md` in one bot commit with the trailer `Factory-Review: <attempt id>`, and they become pending in the ledger with `reopened_by`. Step rebuilds them with the findings in the build input: the test author first when a finding for the task is about a test, otherwise the implementer. Their retry limits count from the reopening. No task is added. Then Review runs again.
+  - `design-flaw`: the tasks are reopened as for a bug, and the change goes back to Design with the findings as evidence, then Plan, which re-plans the unfinished tasks. It counts toward the design-flaw limit.
+  - `spec-ambiguity`: the work item escalates with the findings and the classifier's evidence.
+  - Each `changes-requested` round gets one issue comment with its findings, fenced, its label and the reopened tasks, since no pull request exists yet.
+- **In a fix round the red gate may find the task's tests passing.** The task's code exists, so its fix-round form drops the rule that the task's tests fail. It still needs typecheck and lint, a test for every scenario of the task, no test file that fails to load, and every other test passing.
+- **At most 2 review rounds.** Rounds are `changes-requested` reviews counted since the work item started or since the last `/resume` that met it escalated, whatever their label, stored as `work_items.review_rounds`. The third escalates. A reviewer attempt that fails is retried with its evidence up to 3 times per review; one stopped on its turn cap or budget escalates at once.
+- **Resuming in and after Review.** A work item stopped in `reviewing` resumes at Review, which runs the reviewer again. One escalated after a `changes-requested` review (a spec ambiguity or the round limit) resumes as a fix round on that review's findings: Adopt reopens its tasks, sets the rounds to 0 and enters BuildTasks, and the `/resume` text reaches the first build role. Such a `/resume` must carry text, or it is refused with a reply that asks what the builders should change.
+- **Role limits live only in the role's YAML, and an escalation names them (D9).** Every `maxTurns` and `maxBudgetUsd` is one line in `factory/roles/<role>.yaml`; the question sessions' are in `factory/roles/overlays/question.yaml`. No code, test or prompt repeats a value; tests read the YAML. When a session stops on a limit, the escalation and `/status` name the role, the limit, its value and the file. A changed line takes effect with the next image deploy.
+- **Local runs stop at the reviewed pull request (D7).** `pnpm factory run --until pr` builds, reviews, runs the fix rounds and opens the pull request once Review approves, and never goes further: test deploys, QA and release run in the cloud only, since a local ledger cannot see who holds `test`. The doc's `--until review` became `--until pr` (owner, 2026-11-27).
+
+## Alternatives
+
+| Option | For | Against |
+| --- | --- | --- |
+| **Reviewer in the worker, reading the worktree and an input folder (chosen)** | It reads callers and context, not only hunks; no new task definition or image | The worker holds the factory's secrets; the reviewer has no Bash and the read guard confines it to two roots |
+| Reviewer in the build container | No factory secrets near it | It needs no Bash, and the build container has no ledger to read the plan and gates from |
+| The diff and documents in the prompt | One session input, nothing on disk | A large diff fills the context; the reviewer could not read callers or the code around a change |
+| **Pull request after Review (chosen, D1)** | The owner never sees a pull request the reviewer would send back | The owner sees nothing on GitHub until Review approves; the issue comments carry each round |
+| A fix task appended to the plan | No task changes state twice | A task's tests, code and tick move apart; the plan grows with every round (D2) |
+| **One label per review (chosen)** | One route per round | A review with a bug and a design question goes to the stronger route for both |
+| One label per finding | Finer routes | One round could both reopen tasks and go back to Design |
+
+## Consequences
+
+- A work item has a new state, `reviewing`, between `build` and `pr-open`. Commands in it get the busy reply, `/abort` stops it, and `/status` names the review rounds.
+- A task can be done, pending and done again. Its retry limits restart from the reopening, so a work item can spend more on a task than before, bounded by the round limit.
+- A fix round rebuilds only the reopened tasks; the green gates still run every unit test, so a fix that breaks another task fails its gates.
+- Findings are agent text about agent code. They reach the builders fenced as untrusted data, and the path guards and the worker's diff check apply as always.
+- 25 turns and $0.75 are the first guess for the reviewer; the live test and the seeded-bug run print what a review takes, and the limit message says which line to raise. A very large diff may use up the turns.
+- The design reviewer and the code reviewer are two roles with two result schemas.

@@ -74,3 +74,12 @@ M3.5 (add-work-item-resume, ADR 0016):
 - **The worker stops and starts executions.** The `command` task stops the work item's execution for `/abort` or a closed issue, then the execution's latest open ECS task, which Step Functions leaves running for a `waitForTaskToken` state. For `/resume` it starts a new execution of this state machine (`FACTORY_STATE_MACHINE_ARN`). The worker's role allows these on this state machine, its executions and the factory cluster's tasks only.
 - **The webhook routes `issues.closed`** to `command --issue <n> --closed`, a worker task like any command's; it still has no ledger and no GitHub token.
 - Step Functions keeps an execution on the definition it started with: executions started before this deploy have no StartChoice and can only be aborted. A resumed execution always runs the latest definition.
+
+## Amendment 2026-11-28: Review after the build loop
+
+M4 (add-reviewer, ADR 0017):
+- **BuildTasks goes to Review,** a `waitForTaskToken` worker task (`factory-worker review --issue <n>`) with a one-hour timeout, like Plan, since a fix round needs the reopened task ids in the execution. The worker calls `SendTaskSuccess` with `{ exitCode, tasks }`. Review assigns `$tasks` from its answer only on exit 14, and keeps only `{ exitCode }` as its output.
+- **ReviewExit** sends exit 0 to OpenPullRequest, 14 (a fix round, `WORKER_EXIT.fixRound`) back to BuildTasks with the reopened tasks, 13 (a design flaw in the review) to Design with its retries unused, 3 to Escalated, and anything else, or a failed Review, to Escalate.
+- **AdoptExit gains `review`,** which enters Review, for a work item resumed in `reviewing`. One resumed after a review escalation enters BuildTasks with the reopened tasks.
+- OpenPullRequest runs after Review only. No new task definition, IAM or image: Review runs the worker's task definition.
+- Executions started before this deploy keep the old definition and go from BuildTasks to OpenPullRequest, which now refuses a work item that was never reviewed. Deploy with no execution in the build loop, or resume those afterwards.

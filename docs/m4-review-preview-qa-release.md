@@ -1,6 +1,6 @@
 # M4 Review, test deploy, QA and release
 
-Settled with the owner on 27 November 2026 (section 13). Brief section 7 points here, and brief section 8 records the decisions. They go to ADRs when the first change starts.
+Settled with the owner on 27 November 2026 (section 13). Brief section 7 points here, and brief section 8 records the decisions. They go to ADRs when the first change starts. The first change, `add-reviewer`, settled the rest of Review in its `design.md` ("Decisions") and in ADR 0017.
 
 ## 1. Why, and what changed since the brief
 
@@ -235,7 +235,7 @@ The loader's existing checks apply to the new commands: plain words, no shell.
 
 | # | Change | Scope | Proves | `vocab` workload that can run after it |
 | --- | --- | --- | --- | --- |
-| 1 | `add-reviewer` | the `reviewer` role, Review and fix rounds (reopened tasks), OpenPullRequest after Review, `pnpm factory run --until review`, role limits named on escalation, `vocab`'s new writable paths and test paths, `CLAUDE.md`'s `AWS_PROFILE=ceh` | a seeded bug in a branch is sent back and fixed in the cloud | **auth with Cognito** (`large`): up to a reviewed pull request, merged by hand, archived by hand |
+| 1 | `add-reviewer` | the `reviewer` role, Review and fix rounds (reopened tasks), OpenPullRequest after Review, `pnpm factory run --until pr` (with Review), role limits named on escalation, `vocab`'s new writable paths and test paths, `CLAUDE.md`'s `AWS_PROFILE=ceh` | a seeded bug in a branch is sent back and fixed in the cloud | **auth with Cognito** (`large`): up to a reviewed pull request, merged by hand, archived by hand |
 | 2 | `add-test-deploy` | environments in `target.yaml`, the lock, the `test` branch, the synth task, the deployer image, task and cross-account role, smoke, ReleaseTest; an ADR on deploying agent-written infrastructure | a work item's branch on `test.vocab.logtion.app`, and `test` back to master after it | — |
 | 3 | `add-qa-explorer` | the QA image and task, Playwright MCP with allowed origins, `qa-report.json`, screenshots on the pull request (served by a CloudFront distribution in front of the artifact bucket's `qa-evidence/` prefix only), QA rounds, the QA login; an ADR on the QA container | QA passes a scenario and fails a broken one on both viewports | **trajectories CRUD** |
 | 4 | `add-acceptance-release` | AwaitAcceptance and its commands, Rejected, the archive commit on the branch, the factory's merge, the production deploy, `released` | the exit run (section 14) | **upload of `vocab.db`** with a minimal UI, as the exit run |
@@ -271,7 +271,7 @@ Then, from the open list:
 - [x] **D4. QA in its own task**, with only the model key and the QA login.
 - [x] **D5. Screenshots** at a public, unguessable path in the artifact bucket behind CloudFront, kept 180 days.
 - [x] **D6. The QA login** is created by the owner on the target's test environment and kept in ceh's SSM. M4.5 lets the target provision it.
-- [x] **D7. Local runs stop at Review** (`--until review`). Test deploy, QA and release run in the cloud only. The reason is the lock: who holds `test` is in the ledger, and a local run's ledger can't see the cloud's, so a local and a cloud run could both reset and deploy `test`. QA's browser would also run agent-written code beside the laptop's credentials. Local test deploys would need a lock both can see (a GitHub check on `test`, or a DynamoDB item); not planned.
+- [x] **D7. Local runs stop at Review** (`--until pr`, which now includes Review and opens the pull request only once Review approves; the name `pr` stays, owner, 27 November 2026, in add-reviewer's planning). Test deploy, QA and release run in the cloud only. The reason is the lock: who holds `test` is in the ledger, and a local run's ledger can't see the cloud's, so a local and a cloud run could both reset and deploy `test`. QA's browser would also run agent-written code beside the laptop's credentials. Local test deploys would need a lock both can see (a GitHub check on `test`, or a DynamoDB item); not planned.
 - [x] **D8. Four changes** in the order of section 12, with `vocab`'s auth work item after change 1.
 - [x] **D9. Per-session budgets:** reviewer $0.75 and 25 turns, QA explorer $1.50 and 60 turns, measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
 
