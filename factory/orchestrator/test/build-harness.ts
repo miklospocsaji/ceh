@@ -11,6 +11,7 @@ import { loadRole, type Role } from "@ceh/factory-roles";
 import { afterEach, beforeAll, beforeEach } from "vitest";
 import { FsStore } from "../../worker/src/store.ts";
 import type { ArtifactStore } from "../src/build-io.ts";
+import type { ReviewContext } from "../src/review.ts";
 import { step, type StepContext, type StepResult } from "../src/step.ts";
 import { createFakeBuildRunner, type FakeBuildRunner, type FakeBuildStep } from "./fake-build-runner.ts";
 import { createFakeRoleRunner, type FakeCall, type FakeStep } from "./fake-role-runner.ts";
@@ -46,10 +47,18 @@ export interface Harness {
   classifierCalls: FakeCall[];
 }
 
+/** A Review context on the same fixture and store, with the reviewer and the classifier scripted in one fake runner. */
+export interface ReviewHarness {
+  ctx: ReviewContext;
+  /** The reviewer's and the classifier's calls, in order. */
+  calls: FakeCall[];
+}
+
 export interface BuildHarness {
   /** The FsStore of the current test. */
   store(): ArtifactStore;
   create(builds: FakeBuildStep[], classifications?: FakeStep[], overrides?: Partial<StepContext>): Harness;
+  review(steps: FakeStep[], overrides?: Partial<ReviewContext>): ReviewHarness;
 }
 
 /** Registers the hooks; call it after `useWorkItemFixture`. */
@@ -57,6 +66,7 @@ export function useBuildHarness(f: Fixture): BuildHarness {
   let classifier: Role;
   let testAuthor: Role;
   let implementer: Role;
+  let reviewer: Role;
   let root: string;
   let store: ArtifactStore;
 
@@ -64,6 +74,7 @@ export function useBuildHarness(f: Fixture): BuildHarness {
     classifier = await loadRole("failure-classifier", TARGET);
     testAuthor = await loadRole("test-author", TARGET);
     implementer = await loadRole("implementer", TARGET);
+    reviewer = await loadRole("reviewer", TARGET);
   });
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "factory-build-store-"));
@@ -93,6 +104,23 @@ export function useBuildHarness(f: Fixture): BuildHarness {
         ...overrides,
       };
       return { ctx, build: createFakeBuildRunner(overrides.store ?? store, builds), classifierCalls: fake.calls };
+    },
+    review(steps, overrides = {}) {
+      const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), steps);
+      const ctx: ReviewContext = {
+        db: f.db.pool,
+        target: TARGET,
+        forge: f.forge,
+        runRole: fake.runRole,
+        reviewer,
+        classifier,
+        store,
+        repo: f.repo,
+        home: f.home,
+        committer: BOT,
+        ...overrides,
+      };
+      return { ctx, calls: fake.calls };
     },
   };
 }

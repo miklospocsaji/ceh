@@ -10,7 +10,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { ForgeError } from "@ceh/factory-forge";
 import { FakeForge, type FakeIssue } from "@ceh/factory-forge/testing";
-import { createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, type ApprovalRow } from "@ceh/factory-ledger";
+import { closeAttempt, createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, openAttempt, setWorkItemState, type ApprovalRow } from "@ceh/factory-ledger";
 import { createTestDatabase, type TestDatabase } from "@ceh/factory-ledger/testing";
 import { COMMANDS_INSTRUCTION, DESIGN_APPROVAL_INSTRUCTION, MISSING_REQUIREMENT_COMMENT } from "@ceh/factory-orchestrator";
 import { loadRole, type Role } from "@ceh/factory-roles";
@@ -850,6 +850,15 @@ async function stateOf(): Promise<string | undefined> {
   return (await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number))?.state;
 }
 
+/** Review approved the built change: an approving reviewer attempt, and the work item `reviewing`. */
+async function approvedByReview(): Promise<void> {
+  const workItem = await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number);
+  if (workItem === undefined) throw new Error("no work item");
+  const attempt = await openAttempt(db.pool, { workItemId: workItem.id, state: "review", role: "reviewer" });
+  await closeAttempt(db.pool, attempt.id, { outcome: "succeeded", result: { verdict: "approve", findings: [] } });
+  await setWorkItemState(db.pool, workItem.id, "reviewing", { from: "build" });
+}
+
 /** Intake, a proposal of the given complexity, the owner's approval and Approved. */
 async function approvedItem(w: Worker, complexity: string): Promise<number> {
   expect((await w.run(cloudIntake())).code).toBe(WORKER_EXIT.ok);
@@ -1077,6 +1086,9 @@ describe("factory-worker step and open-pr", { timeout: 120_000 }, () => {
     expect((await w.run(stepTask("1.1"))).code).toBe(WORKER_EXIT.ok);
     expect(builds.calls).toHaveLength(4);
 
+    // Before Review approves, no pull request opens.
+    expect((await w.run(openPr())).code).toBe(WORKER_EXIT.invalid);
+    await approvedByReview();
     const comments = forge.comments.length;
     expect((await w.run(openPr())).code).toBe(WORKER_EXIT.ok);
     expect((await w.run(openPr())).code).toBe(WORKER_EXIT.ok);

@@ -4,11 +4,14 @@
  * number; a work item at or past the stopping point, or escalated, runs nothing.
  *
  * The stopping points are phases: `proposal` (up to the proposal approval), `design` (up to an
- * accepted design), `plan` (up to the stored plan) and `pr` (the build loop and the pull request).
- * A run stops before the first handler of a later phase, and always at an open approval, which
- * `pnpm factory approve` closes locally: local runs have no task token. The build loop runs
- * `step` per task in plan order, with the build runner in between, and goes back to Design on a
- * design flaw. In the cloud, Step Functions does the sequencing.
+ * accepted design), `plan` (up to the stored plan) and `pr` (the build loop, Review and its fix
+ * rounds, and the pull request once Review approved; add-reviewer, D7). A run stops before the
+ * first handler of a later phase, and always at an open approval, which `pnpm factory approve`
+ * closes locally: local runs have no task token. The build loop runs `step` per task in plan order,
+ * with the build runner in between, and goes back to Design on a design flaw. Then Review runs in
+ * process: a fix round builds the reopened tasks again and reviews again, a review's design flaw
+ * goes back to Design, and an approving review opens the pull request. A local run never goes past
+ * it. In the cloud, Step Functions does the sequencing.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -23,6 +26,7 @@ import { intake } from "./intake.ts";
 import { openPr } from "./open-pr.ts";
 import { plan } from "./plan.ts";
 import { proposal, type ProposalContext } from "./proposal.ts";
+import { review } from "./review.ts";
 import { step } from "./step.ts";
 import { renderProposalSummary } from "./summary.ts";
 
@@ -42,6 +46,7 @@ export interface RunContext extends ProposalContext {
   testAuthor: Role;
   implementer: Role;
   classifier: Role;
+  reviewer: Role;
   store: ArtifactStore;
   runBuild: RunBuild;
   /** What the build container clones, with no token. */
@@ -221,14 +226,16 @@ async function nextHandler(ctx: RunContext, workItem: WorkItemRow): Promise<Next
       return { phase: "plan", run: () => plan(ctx, workItem) };
     case "build":
       return { phase: "pr", run: () => buildLoop(ctx, workItem) };
+    case "reviewing":
+      return { phase: "pr", run: () => reviewAndOpen(ctx, workItem) };
     default:
       throw new Error(`work item ${workItem.changeId} is in state ${workItem.state}, which the run loop cannot handle`);
   }
 }
 
 /**
- * Builds the unfinished tasks in plan order, `step` and the build runner in turn, then opens the
- * pull request. A design flaw advances the work item to Design, where the run loop goes on.
+ * Builds the unfinished tasks in plan order, `step` and the build runner in turn, then reviews the
+ * change. A design flaw advances the work item to Design, where the run loop goes on.
  */
 async function buildLoop(ctx: RunContext, item: WorkItemRow): Promise<Transition> {
   const wait = ctx.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -244,7 +251,24 @@ async function buildLoop(ctx: RunContext, item: WorkItemRow): Promise<Transition
       await ctx.runBuild({ changeId: workItem.changeId, taskId: task.taskId });
     }
   }
-  return openPr(ctx, workItem);
+  return reviewAndOpen(ctx, workItem);
+}
+
+/**
+ * Review, in process: an approving review opens the pull request. A fix round leaves the work item
+ * in `build` and a design flaw in `design`, where the run loop goes on; an escalation ends the run.
+ */
+async function reviewAndOpen(ctx: RunContext, item: WorkItemRow): Promise<Transition> {
+  const outcome = await review(ctx, item);
+  switch (outcome.kind) {
+    case "approve":
+      return openPr(ctx, outcome.workItem);
+    case "fix-round":
+    case "design-flaw":
+      return { kind: "advance", workItem: outcome.workItem };
+    case "escalate":
+      return { kind: "escalate", workItem: outcome.workItem, reason: outcome.reason };
+  }
 }
 
 async function postSummary(ctx: ProposalContext, workItem: WorkItemRow): Promise<void> {

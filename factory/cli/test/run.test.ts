@@ -50,6 +50,8 @@ const PLAN = {
 const PLANNER: FakeStep = { files: { "tasks.md": TASKS_MD }, result: PLAN };
 const ARCHITECT: FakeStep = { files: { "design.md": "# Design\n\n## Overview\n\nRead vocab.db with node:sqlite.\n" }, result: { summary: "Read vocab.db.", contracts: [], adrNeeded: [], openQuestions: [] } };
 const REVIEW_APPROVES: FakeStep = { result: { verdict: "approve", findings: [] } };
+/** The code reviewer's approval: its result is a code-review-result. */
+const REVIEWER_APPROVES: FakeStep = { result: { verdict: "approve", findings: [] } };
 const files = (entries: Record<string, string>): FakeBuildStep => ({ files: entries });
 const BUILDS: FakeBuildStep[] = [
   files({ "app/domain/test/lookups.test.ts": 'it("Scenario: Lookups are imported", () => {});\n', "app/domain/src/lookups.ts": "export {};\n" }),
@@ -60,7 +62,7 @@ const BUILDS: FakeBuildStep[] = [
 
 let db: TestDatabase;
 let role: Role;
-let roles: { architect: Role; designReviewer: Role; planner: Role; planPaths: PlanPaths; testAuthor: Role; implementer: Role; classifier: Role };
+let roles: { architect: Role; designReviewer: Role; planner: Role; planPaths: PlanPaths; testAuthor: Role; implementer: Role; classifier: Role; reviewer: Role };
 let storeDir: string;
 let root: string;
 let remote: string;
@@ -126,13 +128,21 @@ beforeAll(async () => {
   db = await createTestDatabase("cli_run");
   await migrate(db.pool);
   role = await loadRole("proposal-author", TARGET);
-  const [architect, designReviewer, planner, testAuthor, implementer, classifier] = await Promise.all(
-    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier"].map((name) => loadRole(name, TARGET)),
+  const [architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(
+    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"].map((name) => loadRole(name, TARGET)),
   );
-  if (architect === undefined || designReviewer === undefined || planner === undefined || testAuthor === undefined || implementer === undefined || classifier === undefined) {
+  if (
+    architect === undefined ||
+    designReviewer === undefined ||
+    planner === undefined ||
+    testAuthor === undefined ||
+    implementer === undefined ||
+    classifier === undefined ||
+    reviewer === undefined
+  ) {
     throw new Error("missing role");
   }
-  roles = { architect, designReviewer, planner, planPaths: { implementer: implementer.writable, testAuthor: testAuthor.writable }, testAuthor, implementer, classifier };
+  roles = { architect, designReviewer, planner, planPaths: { implementer: implementer.writable, testAuthor: testAuthor.writable }, testAuthor, implementer, classifier, reviewer };
   return () => db.close();
 });
 
@@ -338,7 +348,7 @@ describe("factory run, after Proposal", { timeout: 60_000 }, () => {
     expect(approval.code).toBe(EXIT_CODES.ok);
     expect((await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number))?.state).toBe("proposal-approved");
 
-    const { code, out } = await factory.run(until("pr"), [PLANNER], BUILDS);
+    const { code, out } = await factory.run(until("pr"), [PLANNER, REVIEWER_APPROVES], BUILDS);
 
     expect(code).toBe(EXIT_CODES.ok);
     // The plan's tasks are built in order, tests first.
@@ -352,8 +362,11 @@ describe("factory run, after Proposal", { timeout: 60_000 }, () => {
     const tasksMd = git(remote, "show", `refs/heads/${CHANGE_ID}:openspec/changes/${CHANGE_ID}/tasks.md`);
     expect(tasksMd).toContain("- [x] 1.1 Parse the lookups");
     expect(tasksMd).toContain("- [x] 1.2 Count the lookups");
-    // A pull request is open from the change branch, and the work item is pr-open.
+    // The reviewer runs once, after the last task.
+    expect(factory.calls.map((call) => call.role)).toEqual(["proposal-author", "planner", "reviewer"]);
+    // A pull request is open from the change branch, with the review posted on it, and the work item is pr-open.
     expect(forge.pullRequests).toEqual([expect.objectContaining({ head: CHANGE_ID, base: "master" })]);
+    expect(forge.reviews.get(forge.pullRequests[0]?.number ?? -1)).toEqual([expect.objectContaining({ state: "COMMENTED" })]);
     const workItem = await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number);
     expect(workItem?.state).toBe("pr-open");
     expect(out).toContain("pr-open");

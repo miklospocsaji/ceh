@@ -6,7 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { ENTRIES } from "../src/entries.ts";
-import { definition, type WorkerTaskConfig } from "../src/state-machine.ts";
+import { WORKER_EXIT } from "../src/exit-codes.ts";
+import { definition, REVIEW_TIMEOUT_SECONDS, type WorkerTaskConfig } from "../src/state-machine.ts";
 import { RUN_TASK_SYNC, RUN_TASK_WAIT_FOR_TOKEN, simulate, type Simulation, type TaskCall, type TaskOutcome } from "./asl-simulator.ts";
 
 const CONFIG: WorkerTaskConfig = {
@@ -22,12 +23,15 @@ const ISSUE = 12;
 const INPUT = { issueNumber: ISSUE };
 const CHANGE_ID = "add-import-kindle-vocab-db";
 const PLANNED = { exitCode: 0, changeId: CHANGE_ID, tasks: ["1.1", "1.2"] };
+/** Review's answer when it approves: exit 0, no tasks. */
+const APPROVED_REVIEW = { exitCode: 0, tasks: [] };
+const REVIEW = ["review", "--issue", String(ISSUE)];
 
 /**
  * The tasks the definition runs, as their command's first word; the design approval's
  * `await-approval --kind design` is `await-design-approval`.
  */
-type TaskKind = "adopt" | "intake" | "proposal" | "await-approval" | "approved" | "design" | "await-design-approval" | "plan" | "step" | "build" | "open-pr" | "escalate";
+type TaskKind = "adopt" | "intake" | "proposal" | "await-approval" | "approved" | "design" | "await-design-approval" | "plan" | "step" | "build" | "review" | "open-pr" | "escalate";
 
 function kindOf(call: TaskCall): string {
   const [first] = call.command;
@@ -38,7 +42,7 @@ function kindOf(call: TaskCall): string {
 
 /**
  * Runs the definition with each task's outcomes, in order. A task with no outcome left exits 0
- * (`.sync`), is approved (`.waitForTaskToken`), or for Plan returns PLANNED.
+ * (`.sync`), is approved (`.waitForTaskToken`), for Plan returns PLANNED, and for Review approves.
  */
 async function run(script: Partial<Record<TaskKind, TaskOutcome[]>> = {}, input: unknown = INPUT): Promise<Simulation> {
   const queues = Object.fromEntries(Object.entries(script).map(([kind, outcomes]) => [kind, [...outcomes]])) as Partial<Record<string, TaskOutcome[]>>;
@@ -49,6 +53,7 @@ async function run(script: Partial<Record<TaskKind, TaskOutcome[]>> = {}, input:
       const next = queues[kind]?.shift();
       if (next !== undefined) return next;
       if (kind === "plan") return { success: PLANNED };
+      if (kind === "review") return { success: APPROVED_REVIEW };
       return call.resource === RUN_TASK_WAIT_FOR_TOKEN ? { success: {} } : { exit: 0 };
     },
   });
@@ -99,8 +104,8 @@ describe("state machine definition", () => {
     const simulation = await run();
 
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(commands(simulation)).toEqual([...UP_TO_APPROVED, ["design", ...issue], ["plan", ...issue], step("1.1"), step("1.2"), ["open-pr", ...issue]]);
-    expect(kinds(simulation).filter((_, i) => simulation.tasks[i]?.resource === RUN_TASK_WAIT_FOR_TOKEN)).toEqual(["await-approval", "plan"]);
+    expect(commands(simulation)).toEqual([...UP_TO_APPROVED, ["design", ...issue], ["plan", ...issue], step("1.1"), step("1.2"), REVIEW, ["open-pr", ...issue]]);
+    expect(kinds(simulation).filter((_, i) => simulation.tasks[i]?.resource === RUN_TASK_WAIT_FOR_TOKEN)).toEqual(["await-approval", "plan", "review"]);
     expect(simulation.waits).toEqual([]);
   });
 
@@ -108,7 +113,7 @@ describe("state machine definition", () => {
     const simulation = await run({ approved: [{ exit: 10 }] });
 
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(kinds(simulation)).toEqual(["intake", "proposal", "await-approval", "approved", "plan", "step", "step", "open-pr"]);
+    expect(kinds(simulation)).toEqual(["intake", "proposal", "await-approval", "approved", "plan", "step", "step", "review", "open-pr"]);
   });
 
   it("routes a large change's design to the owner's approval, then to Plan", async () => {
@@ -155,11 +160,11 @@ describe("state machine definition", () => {
     expect(commands(simulation).filter((command) => command[0] === "step")).toEqual([step("2.1"), step("2.3"), step("2.2")]);
   });
 
-  it("goes straight to the pull request when Plan leaves no task unfinished", async () => {
+  it("goes straight to Review when Plan leaves no task unfinished", async () => {
     const simulation = await run({ plan: [{ success: { exitCode: 0, changeId: CHANGE_ID, tasks: [] } }] });
 
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(kinds(simulation).slice(-2)).toEqual(["plan", "open-pr"]);
+    expect(kinds(simulation).slice(-3)).toEqual(["plan", "review", "open-pr"]);
   });
 
   it("ends failed with no Escalate task when Plan reports an escalation, and escalates when Plan fails", async () => {
@@ -189,7 +194,7 @@ describe("state machine definition", () => {
     expect(map["MaxConcurrency"]).toBe(1);
     expect(map["Items"]).toBe("{% $tasks %}");
     expect(map["ItemProcessor"]).toMatchObject({ ProcessorConfig: { Mode: "INLINE" } });
-    expect(map["Next"]).toBe("OpenPullRequest");
+    expect(map["Next"]).toBe("Review");
 
     const catches = (map["Catch"] as { ErrorEquals: string[]; Next: string }[] | undefined) ?? [];
     const route = (error: string) => catches.find((c) => c.ErrorEquals.includes(error))?.Next;
@@ -207,7 +212,7 @@ describe("state machine definition", () => {
     const simulation = await run({ step: [{ exit: 20 }, { exit: 20 }, { exit: 0 }, { exit: 0 }] });
 
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(commands(simulation).slice(6, -1)).toEqual([step("1.1"), build("1.1"), step("1.1"), build("1.1"), step("1.1"), step("1.2")]);
+    expect(commands(simulation).slice(6, -2)).toEqual([step("1.1"), build("1.1"), step("1.1"), build("1.1"), step("1.1"), step("1.2")]);
   });
 
   it("runs Build as the build task definition, in the build security group, with no environment override", async () => {
@@ -254,7 +259,7 @@ describe("state machine definition", () => {
     const simulation = await run({ step: [{ exit: 20 }, { exit: 1 }, { exit: 20 }, { exit: 0 }], build: [{ exit: 1 }, { exit: 0 }, { exit: 1 }, { exit: 1 }, { exit: 0 }] });
 
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(kinds(simulation).slice(6, -2)).toEqual(["step", "build", "build", "step", "step", "build", "build", "build", "step"]);
+    expect(kinds(simulation).slice(6, -3)).toEqual(["step", "build", "build", "step", "step", "build", "build", "build", "step"]);
     expect(simulation.waits).toEqual([30, 30, 30, 90]);
   });
 
@@ -274,6 +279,7 @@ describe("state machine definition", () => {
       ["plan", ...issue],
       step("1.2"),
       step("1.3"),
+      REVIEW,
       ["open-pr", ...issue],
     ]);
   });
@@ -362,7 +368,7 @@ describe("state machine definition", () => {
       { kind: "approved", before: UP_TO_APPROVED.slice(0, 3), own: ["approved", ...issue] },
       { kind: "design", before: UP_TO_APPROVED, own: ["design", ...issue] },
       { kind: "step", before: [...UP_TO_APPROVED, ["design", ...issue], ["plan", ...issue]], own: step("1.1") },
-      { kind: "open-pr", before: [...UP_TO_APPROVED, ["design", ...issue], ["plan", ...issue], step("1.1"), step("1.2")], own: ["open-pr", ...issue] },
+      { kind: "open-pr", before: [...UP_TO_APPROVED, ["design", ...issue], ["plan", ...issue], step("1.1"), step("1.2"), REVIEW], own: ["open-pr", ...issue] },
     ];
     for (const { kind, before, own } of states) {
       // Exit 1, or a task that never ran: two retries after 30 s and 90 s, then Escalate, then Fail.
@@ -405,12 +411,12 @@ describe("state machine definition", () => {
     const simulation = await run({ design: [{ exit: 11 }], step: [{ exit: 20 }] });
 
     const waiting = simulation.tasks.filter((task) => task.resource === RUN_TASK_WAIT_FOR_TOKEN);
-    expect(waiting.map(kindOf)).toEqual(["await-approval", "await-design-approval", "plan"]);
+    expect(waiting.map(kindOf)).toEqual(["await-approval", "await-design-approval", "plan", "review"]);
     for (const task of waiting) {
       expect(task.taskToken).toBeTruthy();
       expect(task.environment).toEqual({ FACTORY_TASK_TOKEN: task.taskToken });
     }
-    expect(new Set(waiting.map((task) => task.taskToken)).size).toBe(3);
+    expect(new Set(waiting.map((task) => task.taskToken)).size).toBe(4);
     for (const task of simulation.tasks.filter((t) => t.resource === RUN_TASK_SYNC)) expect(task.environment).toEqual({});
   });
 
@@ -425,7 +431,7 @@ describe("state machine definition", () => {
     const simulation = await run({ intake: [{ exit: 1 }], proposal: [{ notStarted: true }, { exit: 1 }], approved: [{ exit: 1 }, { exit: 1 }] });
 
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(kinds(simulation)).toEqual(["intake", "intake", "proposal", "proposal", "proposal", "await-approval", "approved", "approved", "approved", "design", "plan", "step", "step", "open-pr"]);
+    expect(kinds(simulation)).toEqual(["intake", "intake", "proposal", "proposal", "proposal", "await-approval", "approved", "approved", "approved", "design", "plan", "step", "step", "review", "open-pr"]);
     expect(simulation.waits).toEqual([30, 30, 90, 30, 90]);
   });
 
@@ -514,11 +520,13 @@ describe("state machine definition", () => {
       await run({ adopt: [{ success: { ...adopted("build", ["1.2"]), ...leaky } }] }, RESUMED),
       await run({ adopt: [{ success: { ...adopted("plan"), entry: "## Why …" } }] }, RESUMED),
       await run({ adopt: [{ success: { exitCode: 4, entry: null, changeId: null, tasks: [] } }] }, RESUMED),
+      await run({ review: [{ success: { exitCode: 14, tasks: ["1.2"], ...leaky } }, { success: { exitCode: 13, tasks: [] } }, { success: { exitCode: 3, tasks: [] } }] }),
+      await run({ adopt: [{ success: { ...adopted("review"), ...leaky } }] }, RESUMED),
     ];
     const words = new Set([
-      ...["intake", "proposal", "await-approval", "approved", "design", "plan", "step", "build", "open-pr", "escalate"],
+      ...["intake", "proposal", "await-approval", "approved", "design", "plan", "step", "build", "review", "open-pr", "escalate"],
       ...["--issue", "--execution", "--reason", "--kind", "--change", "--task", "--resume"],
-      ...[String(ISSUE), EXECUTION, CHANGE_ID, "1.1", "1.2", "worker-failed", "worker-refused"],
+      ...[String(ISSUE), EXECUTION, CHANGE_ID, "1.1", "1.2", "1.3", "worker-failed", "worker-refused"],
     ]);
     for (const simulation of simulations) {
       for (const task of simulation.tasks) {
@@ -596,6 +604,7 @@ describe("state machine definition: resuming (add-work-item-resume)", () => {
     ["await-design", "await-design-approval"],
     ["plan", "plan"],
     ["build", "step"],
+    ["review", "review"],
   ] as const)("enters %s from Adopt's answer", async (entry, firstTask) => {
     const simulation = await run({ adopt: [{ success: adopted(entry, ["1.2"]) }] }, RESUMED);
 
@@ -609,7 +618,7 @@ describe("state machine definition: resuming (add-work-item-resume)", () => {
 
     // BuildTasks takes Adopt's change id and tasks: 1.1 and 1.2 were done, so only 1.3 is built.
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(commands(simulation)).toEqual([ADOPT, step("1.3"), ["open-pr", ...issue]]);
+    expect(commands(simulation)).toEqual([ADOPT, step("1.3"), REVIEW, ["open-pr", ...issue]]);
     expect(simulation.path).toContain("BuildTasks");
     expect(simulation.path).not.toContain("Plan");
   });
@@ -624,7 +633,7 @@ describe("state machine definition: resuming (add-work-item-resume)", () => {
     const simulation = await run({ adopt: [{ success: adopted("plan") }] }, RESUMED);
 
     expect(simulation.status).toBe("SUCCEEDED");
-    expect(commands(simulation)).toEqual([ADOPT, ["plan", ...issue], step("1.1"), step("1.2"), ["open-pr", ...issue]]);
+    expect(commands(simulation)).toEqual([ADOPT, ["plan", ...issue], step("1.1"), step("1.2"), REVIEW, ["open-pr", ...issue]]);
   });
 
   it("ends successfully when Adopt answers exit 4", async () => {
@@ -655,3 +664,81 @@ function templates(value: unknown): string[] {
   if (typeof value === "object" && value !== null) return Object.values(value).flatMap(templates);
   return [];
 }
+
+describe("state machine definition: Review (add-reviewer)", () => {
+  it("runs Review after BuildTasks as a token task with a one-hour timeout, and opens the pull request on exit 0", async () => {
+    const states = allStates();
+    expect(states["BuildTasks"]?.["Next"]).toBe("Review");
+    expect(states["Review"]).toMatchObject({ Resource: RUN_TASK_WAIT_FOR_TOKEN, TimeoutSeconds: REVIEW_TIMEOUT_SECONDS });
+    expect(REVIEW_TIMEOUT_SECONDS).toBe(3600);
+
+    const simulation = await run();
+
+    expect(simulation.status).toBe("SUCCEEDED");
+    const reviewTask = simulation.tasks.find((task) => kindOf(task) === "review");
+    expect(reviewTask?.command).toEqual(REVIEW);
+    expect(reviewTask?.environment).toEqual({ FACTORY_TASK_TOKEN: reviewTask?.taskToken });
+    expect(kinds(simulation).slice(-2)).toEqual(["review", "open-pr"]);
+    expect(simulation.path).toContain("ReviewExit");
+  });
+
+  it("builds the reopened tasks on exit 14, then reviews again", async () => {
+    expect(WORKER_EXIT.fixRound).toBe(14);
+    const simulation = await run({ review: [{ success: { exitCode: 14, tasks: ["1.2", "2.1"] } }, { success: APPROVED_REVIEW }] });
+
+    expect(simulation.status).toBe("SUCCEEDED");
+    expect(commands(simulation).slice(6)).toEqual([step("1.1"), step("1.2"), REVIEW, step("1.2"), step("2.1"), REVIEW, ["open-pr", ...issue]]);
+  });
+
+  it("goes back to Design on exit 13, with its retries unused, then re-plans, builds and reviews", async () => {
+    const simulation = await run({
+      review: [{ success: { exitCode: 13, tasks: [] } }, { success: APPROVED_REVIEW }],
+      plan: [{ success: PLANNED }, { success: { exitCode: 0, changeId: CHANGE_ID, tasks: ["1.2"] } }],
+      design: [{ exit: 0 }, { exit: 1 }, { exit: 0 }],
+    });
+
+    expect(simulation.status).toBe("SUCCEEDED");
+    expect(commands(simulation).slice(4)).toEqual([
+      ["design", ...issue],
+      ["plan", ...issue],
+      step("1.1"),
+      step("1.2"),
+      REVIEW,
+      ["design", ...issue],
+      ["design", ...issue],
+      ["plan", ...issue],
+      step("1.2"),
+      REVIEW,
+      ["open-pr", ...issue],
+    ]);
+    // Design's retry after the review started from zero: one wait of 30 s.
+    expect(simulation.waits).toEqual([30]);
+  });
+
+  it("ends failed with no Escalate task on exit 3, and escalates on any other answer or a failure, without retrying", async () => {
+    const escalated = await run({ review: [{ success: { exitCode: 3, tasks: [] } }] });
+    expect(escalated.status).toBe("FAILED");
+    expect(escalated.error).toBe("WorkItemEscalated");
+    expect(kinds(escalated).at(-1)).toBe("review");
+
+    for (const outcome of [{ failure: { error: "factory.ReviewFailed", cause: "failed" } }, { ecsError: "Rate exceeded" }, { success: { exitCode: 1, tasks: [] } }, { success: { exitCode: 20, tasks: [] } }] as TaskOutcome[]) {
+      const failed = await run({ review: [outcome] });
+      expect(failed.status, JSON.stringify(outcome)).toBe("FAILED");
+      expect(commands(failed).slice(-2), JSON.stringify(outcome)).toEqual([REVIEW, ["escalate", ...issue, "--reason", "worker-failed"]]);
+    }
+  });
+
+  it("takes the tasks from Review's answer only on exit 14", async () => {
+    // An approving review that wrongly names tasks does not change what was built.
+    const simulation = await run({ review: [{ success: { exitCode: 0, tasks: ["9.9"] } }] });
+    expect(simulation.status).toBe("SUCCEEDED");
+    expect(commands(simulation).filter((command) => command[0] === "step")).toEqual([step("1.1"), step("1.2")]);
+    expect(JSON.stringify(simulation.records)).not.toContain("9.9");
+  });
+
+  it("enters Review from Adopt's answer review", async () => {
+    const simulation = await run({ adopt: [{ success: adopted("review") }] }, RESUMED);
+    expect(simulation.status).toBe("SUCCEEDED");
+    expect(commands(simulation)).toEqual([ADOPT, REVIEW, ["open-pr", ...issue]]);
+  });
+});

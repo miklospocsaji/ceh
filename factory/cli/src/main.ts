@@ -54,10 +54,19 @@ async function main(): Promise<number> {
         const token = await ghAuthToken();
         const forge = new GitHubForge({ ...repositoryParts(target), token });
         const local = await prepareLocalTarget(target, forge, factoryHome());
-        const [role, architect, designReviewer, planner, testAuthor, implementer, classifier] = await Promise.all(
-          [PROPOSAL_AUTHOR, "architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier"].map((name) => loadRole(name, target)),
+        const [role, architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(
+          [PROPOSAL_AUTHOR, "architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"].map((name) => loadRole(name, target)),
         );
-        if (role === undefined || architect === undefined || designReviewer === undefined || planner === undefined || testAuthor === undefined || implementer === undefined || classifier === undefined) {
+        if (
+          role === undefined ||
+          architect === undefined ||
+          designReviewer === undefined ||
+          planner === undefined ||
+          testAuthor === undefined ||
+          implementer === undefined ||
+          classifier === undefined ||
+          reviewer === undefined
+        ) {
           throw new Error("a role config is missing");
         }
         return {
@@ -71,6 +80,7 @@ async function main(): Promise<number> {
           testAuthor,
           implementer,
           classifier,
+          reviewer,
           store: new FsStore(local.storeDir),
           runBuild: dockerBuildRunner({ storeDir: local.storeDir, image: localBuildImage(target), env: process.env }),
           cloneUrl: cloneUrl(target),

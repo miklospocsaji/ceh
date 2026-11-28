@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { App, Stack } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
+import { REVIEW_TIMEOUT_SECONDS } from "@ceh/factory-orchestrator/state-machine";
 import { WEBHOOK_ENV } from "@ceh/factory-orchestrator/webhook-env";
 import { testTarget } from "@ceh/factory-target/testing";
 import { workerConfig } from "@ceh/factory-worker/config";
@@ -685,6 +686,15 @@ describe("factory stack: state machine", () => {
     expect(definition).toContain('\\"QueryLanguage\\":\\"JSONata\\"');
     expect(definition).not.toContain(outputTarget("BoundaryCheckTaskDefinitionArn"));
     expect(template.findOutputs("StateMachineArn")).not.toEqual({});
+  });
+
+  it("runs Review after BuildTasks as a token task, with its review command (add-reviewer)", () => {
+    const [, machine] = only("AWS::StepFunctions::StateMachine");
+    const definition = JSON.stringify(machine["DefinitionString"]);
+    expect(definition).toContain('\\"Next\\":\\"Review\\"');
+    expect(definition).toContain('\\"ReviewExit\\"');
+    expect(definition).toContain("'review', '--issue'");
+    expect(definition).toContain(`\\"TimeoutSeconds\\":${String(REVIEW_TIMEOUT_SECONDS)}`);
   });
 
   it("names the worker's task definition family, never a revision, so a paused execution survives a deploy", () => {

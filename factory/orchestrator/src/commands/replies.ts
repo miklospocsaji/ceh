@@ -113,6 +113,11 @@ export function resumePullRequestOpenReply(command: Command, workItem: WorkItemR
 }
 
 /** `/resume` on an issue with no work item. */
+/** A `/resume` with no text of a work item escalated after a review (add-reviewer). */
+export function resumeNeedsGuidanceReply(command: Command): string {
+  return `${quote(command)}\n\nThe review sent this back to the builders. Reply \`/resume <what they should change>\` so they get your guidance.`;
+}
+
 export function resumeNoWorkItemReply(command: Command): string {
   return `${quote(command)}\n\nThis issue has no factory work item, so there is nothing to resume. Labelling it \`factory\` starts one.`;
 }
@@ -223,19 +228,25 @@ export interface StatusFigures {
   step: string;
   /** Done and live tasks; undefined before a plan. */
   tasks: { done: number; total: number } | undefined;
+  /** The review rounds so far, and the limit (add-reviewer). */
+  reviewRounds: { done: number; limit: number };
+  /** The limit the last failed attempt stopped on, as `limitMessage` names it; undefined if it stopped on none (D9). */
+  limit?: string | undefined;
   attempts: number;
   costUsd: number;
 }
 
 export function statusReply(figures: StatusFigures | undefined): string {
   if (figures === undefined) return "This issue has no factory work item. Labelling it `factory` starts one.";
-  const { changeId, state, step, tasks, attempts, costUsd } = figures;
+  const { changeId, state, step, tasks, reviewRounds, limit, attempts, costUsd } = figures;
   return [
     `Status of \`${changeId}\`:`,
     "",
     `- State: \`${state}\``,
     `- Current step: ${step}`,
     `- Tasks: ${tasks === undefined ? "no plan yet" : `${String(tasks.done)} of ${String(tasks.total)} tasks done`}`,
+    `- Review: ${String(reviewRounds.done)} of ${String(reviewRounds.limit)} review rounds`,
+    ...(limit === undefined ? [] : [`- Last failure: ${limit}`]),
     `- Attempts: ${String(attempts)} ${attempts === 1 ? "attempt" : "attempts"}`,
     `- Estimated cost so far: $${costUsd.toFixed(2)}`,
     "",

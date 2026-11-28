@@ -20,6 +20,12 @@
  * resumed escalation's limits and last label start again from the `/resume`, while its committed
  * tests and the last failure's evidence carry over; and the first build gets the `/resume` text in
  * its `input.json`, never in the execution.
+ *
+ * A task a review reopened (add-reviewer, "Step after a reopen"): its limits count from the
+ * reopening; it starts with the implementer, or with the test author when a finding for it is about
+ * a test; and every build of it gets the review's findings for it and runs the red gate in its
+ * fix-round form. Re-planned after a review's design flaw, it starts with the test author. An
+ * escalation after a session stopped on a limit names the limit (D9).
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -43,7 +49,8 @@ import {
   type TaskRow,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { AttemptFailed, isWritable, renderClassifierPrompt, replayMessages, writableFor, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
+import { CodeReviewResult, type CodeReviewFinding } from "@ceh/factory-artifacts";
+import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
 import { classificationOf, failedChecks } from "./design-flaw.ts";
@@ -123,10 +130,35 @@ async function findTask(ctx: StepContext, item: WorkItemRow, taskId: string): Pr
   return task;
 }
 
-/** The task's attempts since its plan, in order: build attempts and classifier attempts. */
+/** The task's attempts since its plan or, for a task a review reopened, since the reopening, in order: build attempts and classifier attempts. */
 async function taskAttempts(ctx: StepContext, item: WorkItemRow, task: TaskRow): Promise<AttemptRow[]> {
-  const since = BigInt(task.planAttemptId);
+  const since = startOf(task);
   return (await listAttempts(ctx.db, item.id)).filter((attempt) => attempt.state === BUILD && attempt.taskId === task.taskId && BigInt(attempt.id) > since);
+}
+
+/** Where a task's build starts: the later of its plan attempt and the review attempt that reopened it. */
+function startOf(task: TaskRow): bigint {
+  const plan = BigInt(task.planAttemptId);
+  const reopened = task.reopenedBy === null ? 0n : BigInt(task.reopenedBy);
+  return reopened > plan ? reopened : plan;
+}
+
+/** What a reopened task's builds get from the review that reopened it; undefined for a task never reopened. */
+interface FixRound {
+  findings: CodeReviewFinding[];
+  /** The test author runs first: the task was re-planned, or a finding for it is about a test. */
+  testFirst: boolean;
+}
+
+async function fixRoundOf(ctx: StepContext, item: WorkItemRow, task: TaskRow): Promise<FixRound | undefined> {
+  if (task.reopenedBy === null) return undefined;
+  const reviewAttempt = (await listAttempts(ctx.db, item.id)).find((attempt) => attempt.id === task.reopenedBy);
+  const parsed = CodeReviewResult.safeParse(reviewAttempt?.result);
+  const tasks = await listTasks(ctx.db, item.id);
+  const last = tasks.at(-1)?.taskId === task.taskId;
+  const findings = parsed.success ? parsed.data.findings.filter((finding) => finding.task === task.taskId || (last && finding.task === null)) : [];
+  const replanned = BigInt(task.planAttemptId) > BigInt(task.reopenedBy);
+  return { findings, testFirst: replanned || findings.some((finding) => finding.kind === "test") };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -254,6 +286,8 @@ interface History {
   /** The test author's tests are committed. */
   tested: boolean;
   testFailures: number;
+  /** The test author's last failed attempt. */
+  testFailure: AttemptRow | undefined;
   sessions: number;
   infra: number;
   /** The evidence for the next attempt of the current role. */
@@ -266,10 +300,10 @@ interface History {
   flakyUsed: boolean;
 }
 
-function replay(ctx: StepContext, attempts: readonly AttemptRow[], resetAt: Date | undefined): History {
-  const h: History = { tested: false, testFailures: 0, sessions: 0, infra: 0, evidence: undefined, last: undefined, mode: "session", session: undefined, flakyUsed: false };
+function replay(ctx: StepContext, attempts: readonly AttemptRow[], resetAt: Date | undefined, tested = false): History {
+  const h: History = { tested, testFailures: 0, testFailure: undefined, sessions: 0, infra: 0, evidence: undefined, last: undefined, mode: "session", session: undefined, flakyUsed: false };
   // A resumed escalation starts its counts again; what is committed, and the evidence, stay.
-  const reset = () => Object.assign(h, { testFailures: 0, sessions: 0, infra: 0, last: undefined, mode: "session", session: undefined, flakyUsed: false });
+  const reset = () => Object.assign(h, { testFailures: 0, testFailure: undefined, sessions: 0, infra: 0, last: undefined, mode: "session", session: undefined, flakyUsed: false });
   let resetDone = resetAt === undefined;
   for (const attempt of attempts) {
     if (attempt.role !== ctx.testAuthor.name && attempt.role !== ctx.implementer.name) continue;
@@ -291,6 +325,7 @@ function replay(ctx: StepContext, attempts: readonly AttemptRow[], resetAt: Date
     }
     if (attempt.role === ctx.testAuthor.name) {
       h.testFailures += 1;
+      h.testFailure = attempt;
       h.evidence = evidenceOf(attempt, label);
       continue;
     }
@@ -322,7 +357,9 @@ function evidenceOf(attempt: AttemptRow, label: { kind: string; evidence: string
 }
 
 async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktree: string): Promise<StepResult> {
-  const h = replay(ctx, await taskAttempts(ctx, item, task), await retriesSince(ctx.db, item.id));
+  const fix = await fixRoundOf(ctx, item, task);
+  // A reopened task's tests are committed already, unless it must start with the test author.
+  const h = replay(ctx, await taskAttempts(ctx, item, task), await retriesSince(ctx.db, item.id), fix !== undefined && !fix.testFirst);
   const label = h.last;
 
   if (label?.kind === "design-flaw") {
@@ -342,21 +379,27 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
 
   if (!h.tested) {
     if (h.testFailures >= MAX_TEST_AUTHOR_ATTEMPTS) {
-      return escalate(ctx, item, `Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts. Evidence from the last one:`, h.evidence?.evidence ?? "", "test-author attempts");
+      const limit = limitMessage(ctx.testAuthor, h.testFailure?.failureReason ?? undefined);
+      return escalate(ctx, item, `Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`} Evidence from the last one:`, h.evidence?.evidence ?? "", "test-author attempts");
     }
-    return writeBuild(ctx, item, task, worktree, { role: ctx.testAuthor.name, mode: "session", evidence: h.evidence, afterWait });
+    return writeBuild(ctx, item, task, worktree, { role: ctx.testAuthor.name, mode: "session", evidence: h.evidence, afterWait, fix });
   }
 
   const sessionPrefix = h.session?.storePrefix;
   if (h.mode === "gates-only" && typeof sessionPrefix === "string") {
     const base = (await readInput(ctx.store, sessionPrefix)).baseCommit;
-    return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "gates-only", patch: `${sessionPrefix}/patch.diff`, base, evidence: undefined, afterWait });
+    return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "gates-only", patch: `${sessionPrefix}/patch.diff`, base, evidence: undefined, afterWait, fix });
   }
   if (h.sessions >= MAX_IMPLEMENTER_ATTEMPTS) {
     const output = h.evidence?.evidence ?? "";
-    return escalate(ctx, item, `Task ${describe(task)} failed its green gates in ${String(h.sessions)} implementer attempts. The last gate output:`, output, "implementer attempts");
+    const limit = limitMessage(ctx.implementer, h.session?.failureReason ?? undefined);
+    const summary =
+      limit === undefined
+        ? `Task ${describe(task)} failed its green gates in ${String(h.sessions)} implementer attempts. The last gate output:`
+        : `Task ${describe(task)} failed in ${String(h.sessions)} implementer attempts; the last one stopped on a limit. ${limit} Its evidence:`;
+    return escalate(ctx, item, summary, output, "implementer attempts");
   }
-  return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "session", evidence: h.evidence, afterWait });
+  return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "session", evidence: h.evidence, afterWait, fix });
 }
 
 interface BuildRequest {
@@ -367,6 +410,8 @@ interface BuildRequest {
   /** Gates-only: the patch to re-check and the commit it applies to. */
   patch?: string;
   base?: string;
+  /** A reopened task's findings: every build of it gets them, and the red gate runs in its fix-round form. */
+  fix: FixRound | undefined;
 }
 
 /** Writes the attempt's `input.json` and the task's `next.json`, then opens the attempt: a crash before the open leaves nothing to record. */
@@ -391,6 +436,7 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
     ...(request.evidence === undefined ? {} : { evidence: request.evidence }),
     ...(covered === undefined ? {} : { coveredSoFar: covered }),
     ...(guidance === undefined ? {} : { ownerGuidance: guidance.text }),
+    ...(request.fix === undefined ? {} : { reviewFindings: request.fix.findings, fixRound: true }),
   };
   const next: NextBuild = { role: request.role, mode: request.mode, input: `${prefix}/input.json`, ...(request.patch === undefined ? {} : { patch: request.patch }) };
   await store.put(next.input, `${JSON.stringify(input, null, 2)}\n`);

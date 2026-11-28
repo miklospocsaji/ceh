@@ -96,9 +96,9 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## Step 4: Orchestrator
 
-- [ ] 4.1 Failing tests for the reviewer's input folder, on a local bare repository with a default branch and a change branch. Scenario: Reviewer sees the whole repository and what changed.
-- [ ] 4.2 Write the input folder in `review.ts`: the merge-base diff, `tasks.json`, the last green `gates.json` per task, the issue, `README.md`, read-only modes and the upload to the store.
-- [ ] 4.3 Failing tests for the Review handler. Scenarios:
+- [x] 4.1 Failing tests for the reviewer's input folder, on a local bare repository with a default branch and a change branch. Scenario: Reviewer sees the whole repository and what changed.
+- [x] 4.2 Write the input folder in `review.ts`: the merge-base diff, `tasks.json`, the last green `gates.json` per task, the issue, `README.md`, read-only modes and the upload to the store.
+- [x] 4.3 Failing tests for the Review handler. Scenarios:
   - Review runs after the last task
   - Approving review goes on to the pull request
   - Invalid review is retried
@@ -111,15 +111,15 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Third changes-requested escalates
   - Spec ambiguity from review escalates
   - Escalation names the reviewer's turn cap
-- [ ] 4.4 Write the Review handler and `reopenTasks` (`design.md`, "Review handler" and "Reopening tasks"), the issue comments, and the generalised `pendingDesignFlaw`.
-- [ ] 4.5 Failing tests for Step and Plan after a reopen. Scenarios:
+- [x] 4.4 Write the Review handler and `reopenTasks` (`design.md`, "Review handler" and "Reopening tasks"), the issue comments, and the generalised `pendingDesignFlaw`.
+- [x] 4.5 Failing tests for Step and Plan after a reopen. Scenarios:
   - Bug finding reopens its task
   - Test finding sends the test author first
   - Fix round adds no task
   - Review design flaw re-plans the reopened tasks
   - Review design flaw counts toward the design-flaw limit
   - Build escalation names the implementer's budget
-- [ ] 4.6 Write it in `step.ts` and `plan.ts`:
+- [x] 4.6 Write it in `step.ts` and `plan.ts`:
   - counting from `reopened_by`
   - `tested` from the findings' kinds
   - `reviewFindings` and `fixRound` in the build input
@@ -127,26 +127,26 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - `reviewing` among Plan's finished states
 
   Also add limit messages to the Proposal, Design and Plan escalations.
-- [ ] 4.7 Failing tests for OpenPullRequest. Scenarios:
+- [x] 4.7 Failing tests for OpenPullRequest. Scenarios:
   - Pull request is opened once
   - No pull request before Review approves
   - Review is posted as a comment review
   - Approving review with no findings is posted
   - Pull request body summarises the review rounds
-- [ ] 4.8 Write it in `open-pr.ts`: entry from `reviewing`, the review section, the `COMMENT` review with its marker.
-- [ ] 4.9 Failing tests for commands and resume. Scenarios:
+- [x] 4.8 Write it in `open-pr.ts`: entry from `reviewing`, the review section, the `COMMENT` review with its marker.
+- [x] 4.9 Failing tests for commands and resume. Scenarios:
   - Command while reviewing gets the busy reply
   - Status during review
   - Status names the limit of the last failure
   - Resume after a review escalation needs guidance
   - Resume during review runs the reviewer again
   - Resume after a review escalation starts a fix round
-- [ ] 4.10 Write it:
+- [x] 4.10 Write it:
   - `reviewing` in `RUNNING`
   - the review rounds and the limit line in `/status`
   - `reviewEscalation` and `resumeNeedsGuidanceReply`
   - the `review` entry, and the fix-round entry in Adopt
-- [ ] 4.11 Failing tests, then the code, for `state-machine.ts`:
+- [x] 4.11 Failing tests, then the code, for `state-machine.ts`:
   - BuildTasks goes to Review
   - Review's token state, timeout and `ReviewExit` routes (0, 14, 13, 3, other)
   - `tasks` assigned on 14

@@ -17,12 +17,14 @@
  *
  * | Work item state                  | /approve                       | /revise, /question             | /abort              | /resume                  | /status, /help |
  * | none                             | refused: nothing awaits        | refused: nothing awaits        | refused: nothing runs | refused: no work item  | applied        |
- * | intake … plan (a role runs)      | busy                           | busy                           | applied: stops      | refused: running         | applied        |
+ * | intake … plan, reviewing         | busy                           | busy                           | applied: stops      | refused: running         | applied        |
  * | awaiting-{proposal,design}-appr. | applied (refused if none open) | applied, or refused (limits)   | applied: stops      | refused: running         | applied        |
  * | build                            | refused: nothing awaits        | refused: `/abort`, a new issue | applied: stops      | refused: running         | applied        |
  * | aborted, escalated               | refused: `/resume`             | refused: `/resume`             | refused: nothing runs | applied: starts        | applied        |
  * | pr-open                          | refused: the PR is open        | refused: the PR is open        | refused: nothing runs | refused: the PR is open | applied        |
  *
+ * A `/resume` with no text of a work item escalated after a `changes-requested` review is refused:
+ * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer).
  * An unknown verb is `unknown` in every state. `/resume` is "running" while DescribeExecution says
  * so, whatever the state; a work item in a running state whose execution ended (stopped or failed
  * outside the factory) can be resumed. A local run's work item, with no execution, answers `/abort`
@@ -53,6 +55,7 @@ import { questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
 import type { Approver, Reviser } from "../approval.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
+import { reviewEscalation } from "../review.ts";
 import { ABORT_ERROR, clusterOf, latestOpenTask, resumeExecutionName, type EcsTasks, type Executions } from "./executions.ts";
 import { parseCommand, type Command, type KnownVerb } from "./parse.ts";
 import { answerQuestion, type PendingQuestion } from "./question.ts";
@@ -72,6 +75,7 @@ import {
   questionNeedsTextReply,
   resumeClosedIssueReply,
   resumeFailedReply,
+  resumeNeedsGuidanceReply,
   resumeNoWorkItemReply,
   resumePullRequestOpenReply,
   resumeRunningReply,
@@ -222,7 +226,7 @@ function requireAws(ctx: ClosedContext): { executions: Executions; ecsTasks: Ecs
 }
 
 /** The states in which a role runs, so a command that needs the owner's turn is busy. */
-const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan"];
+const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing"];
 /** The commands the busy reply covers; the others have their own answer in a running state. */
 const BUSY_VERBS: readonly KnownVerb[] = ["approve", "revise", "question"];
 const AWAITING: readonly string[] = ["awaiting-proposal-approval", "awaiting-design-approval"];
@@ -347,6 +351,7 @@ async function decideResume(ctx: CommandContext, command: Command, workItem: Wor
   if (ctx.executions === undefined) throw new Error("no Step Functions client configured");
   const { executions } = ctx;
   if ((await executions.describe(workItem.executionArn)).status === "RUNNING") return { outcome: "refused", reply: resumeRunningReply(command, workItem) };
+  if (command.text === "" && (await reviewEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
   try {
     await executions.start(resumeExecutionName(workItem.issueNumber, recorded.githubCommentId), JSON.stringify({ issueNumber: workItem.issueNumber, resume: true }));
   } catch (error) {
