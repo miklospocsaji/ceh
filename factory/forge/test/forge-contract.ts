@@ -151,6 +151,17 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
       });
     });
 
+    describe("branchHead", () => {
+      it("is the branch's head commit, or undefined for a branch that does not exist", async () => {
+        const h = setup();
+        h.setBranch("fix-something", h.otherSha);
+
+        expect(await h.forge.branchHead(h.defaultBranch)).toBe(h.defaultSha);
+        expect(await h.forge.branchHead("fix-something")).toBe(h.otherSha);
+        expect(await h.forge.branchHead("add-import-kindle-vocab-db")).toBeUndefined();
+      });
+    });
+
     describe("createBranch", () => {
       it("creates the branch at the default branch's head", async () => {
         const h = setup();

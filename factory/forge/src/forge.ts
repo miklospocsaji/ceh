@@ -74,6 +74,8 @@ export interface Forge {
   /** Rejects with a `not-found` ForgeError when there is no such comment. */
   getComment(commentId: number): Promise<IssueComment>;
   branchExists(branch: string): Promise<boolean>;
+  /** The branch's head commit, or undefined when the branch does not exist. */
+  branchHead(branch: string): Promise<string | undefined>;
   /** Creates the branch at the default branch's head; a no-op if the branch exists. */
   createBranch(branch: string): Promise<CreatedBranch>;
   /** Pushes the worktree's branch to the forge's repository. */

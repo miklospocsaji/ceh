@@ -162,6 +162,10 @@ export class FakeForge implements Forge {
     return (await this.#headOf(branch)) !== undefined;
   }
 
+  branchHead(branch: string): Promise<string | undefined> {
+    return this.#headOf(branch);
+  }
+
   async createBranch(branch: string): Promise<CreatedBranch> {
     const existing = await this.#headOf(branch);
     if (existing !== undefined) return { created: false, sha: existing };

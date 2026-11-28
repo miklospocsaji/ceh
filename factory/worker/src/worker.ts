@@ -233,7 +233,7 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
       return reportStep(issueNumber, args.taskId, result, deps);
     }
     case "open-pr":
-      return report(state, issueNumber, await openPr({ db, forge, target }, await requireWorkItem(deps, issueNumber)), deps);
+      return report(state, issueNumber, await openPr({ db, forge, target, store: deps.store }, await requireWorkItem(deps, issueNumber)), deps);
     case "escalate": {
       if (args.reason === undefined) throw new InvalidInput("escalate needs --reason");
       const workItem = await escalateWorkItem({ db, forge, target }, issueNumber, args.reason);

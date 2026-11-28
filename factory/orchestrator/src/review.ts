@@ -11,12 +11,16 @@
  * - `issue.md`: the issue's title and body, labelled as untrusted
  * - `README.md`: what the folder holds, and where the change's documents are in the worktree
  * Every file is mode 0444 and every folder 0555. The folder is uploaded to the artifact store under
- * `work-items/<change-id>/review/<n>/input/`, with `review.json` beside it once the session ends,
- * and removed after.
+ * `work-items/<change-id>/review/<n>/input/`, with `review.json` and `commit.txt` (the head the
+ * review read) beside it once the session ends, and removed after. The attempt names that prefix.
  *
  * The handler (`review --issue <n>`, a waitForTaskToken task):
  * 1. Accepts `build` with every live task done, which becomes `reviewing`, or `reviewing` (a
- *    repeated or resumed Review). A finished reviewer attempt of this review is not run again.
+ *    repeated or resumed Review). A finished reviewer attempt of this review is not run again when
+ *    it read the branch head (its `commit.txt`), or when its routing has begun (its tasks are
+ *    reopened, and the reopening commit moved the head). Any other is stale (task 7.1a): the owner
+ *    pushed since, so the reviewer runs again on the head. A stale review is no failed attempt, and
+ *    one never routed is no review round.
  * 2. Runs the reviewer, up to MAX_REVIEW_ATTEMPTS per review; a session stopped on its turn cap or
  *    budget escalates at once, naming the limit. A finding whose task is not in the plan fails the
  *    attempt as an invalid result.
@@ -38,7 +42,6 @@ import {
   inTransaction,
   latestReview,
   listAttempts,
-  listReviews,
   listTasks,
   openAttempt,
   reopenTask,
@@ -111,7 +114,7 @@ export async function review(ctx: ReviewContext, item: WorkItemRow): Promise<Rev
   let workItem = await enter(ctx, item);
   const tasks = await listTasks(db, workItem.id);
   const worktree = await ensureWorktree({ repo: ctx.repo, changeId: workItem.changeId, branch: workItem.branch, ...(ctx.home === undefined ? {} : { home: ctx.home }) });
-  await resetToRemoteHead(worktree, workItem.branch, workItem.changeId);
+  const head = await resetToRemoteHead(worktree, workItem.branch, workItem.changeId);
 
   const attempts = await listAttempts(db, workItem.id);
   const resetAt = await retriesSince(db, workItem.id);
@@ -121,11 +124,12 @@ export async function review(ctx: ReviewContext, item: WorkItemRow): Promise<Rev
   for (const attempt of ofReview.filter((a) => a.endedAt === null)) await closeAttempt(db, attempt.id, { outcome: "failed", failureReason: "error" });
   const reviews = ofReview.filter((attempt) => attempt.role === ctx.reviewer.name);
   const finished = reviews.filter((attempt) => attempt.outcome === "succeeded").at(-1);
-  if (finished !== undefined) return route(ctx, workItem, finished, tasks, worktree);
+  if (finished !== undefined && (isRouted(finished, tasks) || (await reviewedHead(ctx.store, finished)) === head)) return route(ctx, workItem, finished, tasks, worktree);
 
   const issue = await ctx.forge.getIssue(workItem.issueNumber);
   let guidance = await resumeGuidance(db, workItem.id);
-  let used = reviews.length;
+  // A stale review is no failed attempt: only the failures since it count.
+  let used = reviews.filter((attempt) => finished === undefined || BigInt(attempt.id) > BigInt(finished.id)).length;
   let evidence: RetryEvidence | undefined;
   const planIds = new Set(tasks.map((task) => task.taskId));
   while (used < MAX_REVIEW_ATTEMPTS) {
@@ -140,7 +144,13 @@ export async function review(ctx: ReviewContext, item: WorkItemRow): Promise<Rev
       ...(evidence === undefined ? {} : { evidence }),
       ...(guidance === undefined ? {} : { ownerGuidance: guidance.text }),
     });
-    const attempt = await openAttempt(db, { workItemId: workItem.id, state: REVIEW, role: ctx.reviewer.name, ...(guidance === undefined ? {} : { commentIds: [guidance.commentId] }) });
+    const attempt = await openAttempt(db, {
+      workItemId: workItem.id,
+      state: REVIEW,
+      role: ctx.reviewer.name,
+      storePrefix: input.storePrefix,
+      ...(guidance === undefined ? {} : { commentIds: [guidance.commentId] }),
+    });
     guidance = undefined;
     let result: unknown;
     try {
@@ -166,6 +176,7 @@ export async function review(ctx: ReviewContext, item: WorkItemRow): Promise<Rev
     }
     const closed = await closeAttempt(db, attempt.id, { outcome: "succeeded", result });
     await ctx.store.put(`${input.storePrefix}/review.json`, `${JSON.stringify(result, null, 2)}\n`);
+    await ctx.store.put(reviewCommitKey(input.storePrefix), `${input.commit}\n`);
     workItem = await currentState(ctx, workItem);
     return route(ctx, workItem, closed, tasks, worktree);
   }
@@ -205,6 +216,42 @@ function reviewSince(attempts: readonly AttemptRow[], tasks: readonly TaskRow[])
   return since;
 }
 
+/** A review whose routing has begun: a task is reopened by it. */
+function isRouted(review: AttemptRow, tasks: readonly TaskRow[]): boolean {
+  return tasks.some((task) => task.reopenedBy === review.id);
+}
+
+/** `<prefix>/commit.txt`: the branch head a reviewer attempt read. */
+export function reviewCommitKey(storePrefix: string): string {
+  return posix.join(storePrefix, "commit.txt");
+}
+
+/**
+ * The branch head a finished review read, from its `commit.txt`; undefined for a review that has
+ * none (every review written before add-reviewer task 7.1a), which is never the head.
+ */
+export async function reviewedHead(store: ArtifactStore, review: AttemptRow): Promise<string | undefined> {
+  if (review.storePrefix === null) return undefined;
+  const key = reviewCommitKey(review.storePrefix);
+  return (await store.exists(key)) ? (await store.get(key)).trim() : undefined;
+}
+
+/**
+ * The finished reviews that count, oldest first: every succeeded reviewer attempt except a stale
+ * one that was never routed. Such a review reopened no task, and the next succeeded reviewer
+ * attempt followed it with no attempt of another state between (no fix round, no Design): a
+ * repeated Review found it stale and ran the reviewer again.
+ */
+export function countedReviews(attempts: readonly AttemptRow[], tasks: readonly TaskRow[]): AttemptRow[] {
+  const reviews = attempts.filter((attempt) => attempt.role === "reviewer" && attempt.state === REVIEW && attempt.outcome === "succeeded");
+  return reviews.filter((review, index) => {
+    const next = reviews[index + 1];
+    if (next === undefined || isRouted(review, tasks)) return true;
+    const [from, to] = [BigInt(review.id), BigInt(next.id)];
+    return attempts.some((attempt) => attempt.state !== REVIEW && BigInt(attempt.id) > from && BigInt(attempt.id) < to);
+  });
+}
+
 /** Why a review result is not acceptable: its schema, then a finding's task not in the plan; undefined if it is. */
 function reviewProblem(result: unknown, planIds: ReadonlySet<string>): string | undefined {
   const parsed = CodeReviewResult.safeParse(result);
@@ -221,7 +268,8 @@ async function route(ctx: ReviewContext, item: WorkItemRow, attempt: AttemptRow,
   if (result.verdict === "approve") return { kind: "approve", workItem: item };
 
   const resetAt = await retriesSince(db, item.id);
-  const rounds = (await listReviews(db, item.id)).filter((row) => (row.result as { verdict?: unknown } | null)?.verdict === "changes-requested" && counts(row, resetAt)).length;
+  const counted = countedReviews(await listAttempts(db, item.id), await listTasks(db, item.id));
+  const rounds = counted.filter((row) => (row.result as { verdict?: unknown } | null)?.verdict === "changes-requested" && counts(row, resetAt)).length;
   let workItem = await setReviewRounds(db, item.id, rounds);
   const findings = result.findings;
   if (rounds > MAX_REVIEW_ROUNDS) {

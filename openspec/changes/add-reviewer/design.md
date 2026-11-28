@@ -72,7 +72,7 @@ During a fix round the work item is `build`. So the M3.5 command table, `/abort`
   - `README.md`: lists the files, and points to `openspec/changes/<id>/` and the contracts path in the worktree for the change's documents and the contracts. The prompt gives the folder's absolute path.
 
   Nothing in the worktree is copied: the worktree is at the same commit, so a copy would add nothing.
-- **After writing:** every file is chmod `0444` and every folder `0555`. The folder is uploaded to the artifact store under `work-items/<change-id>/review/<n>/input/`, with `review.json` beside it once the session ends. The local folder is removed after the upload.
+- **After writing:** every file is chmod `0444` and every folder `0555`. The folder is uploaded to the artifact store under `work-items/<change-id>/review/<n>/input/`, with `review.json` and `commit.txt` (the head the review read, task 7.1a) beside it once the session ends. The reviewer attempt's `store_prefix` is `work-items/<change-id>/review/<n>`. The local folder is removed after the upload.
 
 ### Review results (`factory/artifacts`)
 
@@ -107,7 +107,13 @@ Like Plan, Review answers `{ exitCode, tasks }` through its token, because Build
 
    Escalations use `escalateWith`, so `stopped_in` is `reviewing`.
 
-Repeat safety: a crashed Review task fails its token task, so it escalates with no retry, as Plan does, and `/resume` runs it again. A repeated Review finds its finished reviewer attempt and does not run the session again. Reopening is idempotent (below).
+Repeat safety: a crashed Review task fails its token task, so it escalates with no retry, as Plan does, and `/resume` runs it again. A repeated Review finds its finished reviewer attempt and does not run the session again, when that review still holds. Reopening is idempotent (below).
+
+**A review counts only for the head it read** (task 7.1a, settled with the owner on 28 November 2026, after `vocab` #32 showed the gap):
+- A finished reviewer attempt is reused only when its `commit.txt` equals the branch head after the worktree's reset, or when its routing has begun: a task's `reopened_by` is that attempt. Its own reopening commit moves the head, so a crash after reopening still finishes the round it started.
+- Any other finished review is stale, including one with no `commit.txt` (every review before the fix, #32's approval among them). Review runs a new reviewer attempt on the head.
+- A stale review is not a failed attempt: only the failed reviewer attempts after it count toward `MAX_REVIEW_ATTEMPTS`.
+- A stale review that was never routed is not a review round. `countedReviews` leaves out a succeeded review that reopened no task and was followed by the next succeeded review with no attempt of another state between, so no fix round or Design. The round count and the pull request's `## Review` section both use it. A stale review that was routed (its tasks reopened, a fix round built) still counts.
 
 ### Reopening tasks (`reopenTasks` in `review.ts`)
 
@@ -171,6 +177,7 @@ writable:
 ### OpenPullRequest after Review (`open-pr.ts`)
 
 - **Entry:** it accepts `reviewing` whose latest finished reviewer attempt approved, and `pr-open` (a repeat). Anything else, including `build`, is `NotApplicable`.
+- **The approval must be of the head** (task 7.1a): the approving attempt's `commit.txt` must equal the branch head, read with `forge.branchHead(branch)`, since the handler has no worktree. A missing `commit.txt` or another commit is `NotApplicable`, so no pull request opens on an approval of another head; the work item stays `reviewing`, and a `/resume` reviews the head.
 - **The body** gains `## Review`:
   - the round Review approved in
   - one line per review: round, verdict, number of findings by severity, and the label of a `changes-requested` round
@@ -238,7 +245,7 @@ The stack changes only through `definition()`. No new IAM, task definition or im
 
 ### Forge
 
-`createReview({ number, body, event: "COMMENT" })` and `listReviews(number)`, in `Forge`, `GitHubForge` and `FakeForge`. The App already has `pull_requests: write`.
+`createReview({ number, body, event: "COMMENT" })`, `listReviews(number)` and `branchHead(branch)` (task 7.1a, for OpenPullRequest's head check), in `Forge`, `GitHubForge` and `FakeForge`. The App already has `pull_requests: write`, and `branchHead` reads the ref as `createBranch` does.
 
 ### Local runs (`run.ts`, `factory/cli`)
 
@@ -288,7 +295,7 @@ None in the target. The factory's internal contracts change:
 - `CodeReviewResult`
 - `BuildInput.reviewFindings` and `BuildInput.fixRound`
 - `GatesResult.fixRound`
-- `Forge.createReview` and `Forge.listReviews`
+- `Forge.createReview`, `Forge.listReviews` and `Forge.branchHead`
 - `Target.unitTestPath` and `Target.coverageTestsDir` become lists
 
 ## Decisions that need an ADR

@@ -198,6 +198,12 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
     - `commit.txt` is written beside `review.json`, and the reviewer attempt names its prefix
   - Update `design.md` ("Review handler", "OpenPullRequest after Review") and ADR 0017 with the rule. Then `pnpm check`, the coverage gate, `pnpm image:build` and `pnpm test:docker`, and a commit.
   - Deploy with the owner (`pnpm infra:diff` first; it should show new images only). #32's execution is aborted, so nothing is paused across the deploy.
+
+  Built (28 November 2026), not deployed yet:
+  - The rule is in `review.ts` (`reviewedHead`, `countedReviews`, the reviewer attempt's `storePrefix` and `commit.txt`) and `open-pr.ts`. OpenPullRequest has no worktree, so it reads the head with a new `Forge.branchHead`, and it takes the artifact store.
+  - The review-rounds question is settled as the bullet above says. `countedReviews` leaves out a stale review that reopened no task and was followed by the next review with no attempt of another state between. The round count and the pull request's `## Review` section both use it.
+  - The scenarios are in the delta spec as two requirements, "A review counts only for the head it read" and "A pull request opens only on an approval of the head", since strict validation refused one requirement that long.
+  - `pnpm check` green, 70 files and 1158 tests. The coverage gate passes. `ceh-build-vocab:local` rebuilt, and `pnpm test:docker` green, 2 files and 11 tests.
   - Then 7.2 goes on with #32: the owner pushes the seeded bug (for example, `words` counted as lookups, so duplicates are not collapsed) to `add-title-summarise-an-import-per-book` and comments `/resume`. Adopt enters Review, the old approval is stale, and the reviewer runs on the new head.
 - [ ] 7.2 The proof (section 12): a seeded bug is sent back and fixed in the cloud, on a small `vocab` issue the owner files and labels.
 

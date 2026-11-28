@@ -13,7 +13,7 @@ import { MAX_REVIEW_ROUNDS, review, type ReviewOutcome } from "../src/review.ts"
 import { testTarget } from "@ceh/factory-target/testing";
 import { classified, currentWorkItem, useBuildHarness } from "./build-harness.ts";
 import type { FakeStep } from "./fake-role-runner.ts";
-import { APPROVE, builtWorkItem as builtFixture, finding, reviewed } from "./review-fixture.ts";
+import { APPROVE, builtWorkItem as builtFixture, finding, ownerPush, reviewed } from "./review-fixture.ts";
 import { CHANGE, CHANGE_ID, git, remoteHead, subjectsSince, useWorkItemFixture } from "./work-item-fixture.ts";
 
 const TARGET = testTarget();
@@ -73,6 +73,9 @@ describe("review", { timeout: 120_000 }, () => {
     expect(await store.exists(`work-items/${CHANGE_ID}/review/1/input/diff.patch`)).toBe(true);
     expect(JSON.parse(await store.get(`work-items/${CHANGE_ID}/review/1/review.json`))).toEqual({ verdict: "approve", findings: [] });
     expect(existsSync(inputDir)).toBe(false);
+    // The attempt names its prefix, and the head the review read is beside its review.
+    expect(reviews[0]?.storePrefix).toBe(`work-items/${CHANGE_ID}/review/1`);
+    expect(await store.get(`work-items/${CHANGE_ID}/review/1/commit.txt`)).toBe(`${remoteHead(f)}\n`);
   });
 
   it("Scenario: Approving review goes on to the pull request", async () => {
@@ -81,7 +84,7 @@ describe("review", { timeout: 120_000 }, () => {
 
     expect(outcome.kind).toBe("approve");
     // The pull request opens after it.
-    expect(await openPr({ db: f.db.pool, forge: f.forge, target: TARGET }, await currentWorkItem(f))).toMatchObject({ kind: "advance", workItem: { state: "pr-open" } });
+    expect(await openPr({ db: f.db.pool, forge: f.forge, target: TARGET, store: builds.store() }, await currentWorkItem(f))).toMatchObject({ kind: "advance", workItem: { state: "pr-open" } });
     expect(f.forge.pullRequests).toHaveLength(1);
     // No task is reopened and the classifier does not run.
     expect(await statuses()).toEqual([
@@ -272,5 +275,85 @@ describe("review", { timeout: 120_000 }, () => {
     expect(body).toContain("Books without lookups are reported.");
     expect(body).toContain(question);
     expect(body).toContain(CHANGE_ID);
+  });
+});
+
+describe("a review counts only for the head it read (task 7.1a)", { timeout: 120_000 }, () => {
+  const CHANGES = reviewed("changes-requested", [finding("major", "1.2")]);
+  const INVALID: FakeStep = { result: { verdict: "maybe" } };
+
+  it("runs the reviewer again for a finished review with no commit.txt, as every review before the fix", async () => {
+    await builtWorkItem();
+    await runReview([APPROVE]);
+    // A review written before the fix: its attempt names no prefix, so it has no commit.txt.
+    await f.db.pool.query("UPDATE attempts SET store_prefix = NULL WHERE role = 'reviewer'");
+
+    const { outcome, calls } = await runReview([APPROVE]);
+
+    expect(outcome.kind).toBe("approve");
+    expect(calls.map((call) => call.role)).toEqual(["reviewer"]);
+    expect((await attemptsOf("reviewer")).map((attempt) => attempt.outcome)).toEqual(["succeeded", "succeeded"]);
+  });
+
+  it("runs the reviewer again on the new head for a finished review of an older head", async () => {
+    await builtWorkItem();
+    await runReview([APPROVE]);
+    const head = ownerPush(f);
+
+    const { outcome, calls } = await runReview([APPROVE]);
+
+    expect(outcome.kind).toBe("approve");
+    expect(calls.map((call) => call.role)).toEqual(["reviewer"]);
+    expect(calls[0]?.item.prompt).toContain(head);
+    expect(await builds.store().get(`work-items/${CHANGE_ID}/review/2/commit.txt`)).toBe(`${head}\n`);
+  });
+
+  it("does not count a stale review as a failed reviewer attempt", async () => {
+    await builtWorkItem();
+    await runReview([APPROVE]);
+    ownerPush(f);
+
+    // Two invalid results, then a third attempt: the stale review used none of the three.
+    const { outcome, calls } = await runReview([INVALID, INVALID, APPROVE]);
+
+    expect(outcome.kind).toBe("approve");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("does not route a stale changes-requested review that was not routed, nor count it as a round", async () => {
+    await builtWorkItem();
+    // The review requests changes, then the task crashes before the classifier answers.
+    const crash = builds.review([], {
+      runRole: (role) => (role.name === "reviewer" ? Promise.resolve({ verdict: "changes-requested", findings: [finding("major", "1.1")] }) : Promise.reject(new Error("the task crashed"))),
+    });
+    await expect(review(crash.ctx, await currentWorkItem(f))).rejects.toThrow("the task crashed");
+    expect(await statuses()).toEqual([
+      ["1.1", "done"],
+      ["1.2", "done"],
+      ["2.1", "done"],
+    ]);
+    ownerPush(f);
+
+    const { outcome } = await runReview([CHANGES, classified("bug", "Fixable.")]);
+
+    // Only the new review's task is reopened, in round 1.
+    expect(outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2"], workItem: { reviewRounds: 1 } });
+    expect(await statuses()).toEqual([
+      ["1.1", "done"],
+      ["1.2", "pending"],
+      ["2.1", "done"],
+    ]);
+  });
+
+  it("finishes routing a review whose tasks are reopened, though its reopening commit moved the head", async () => {
+    await builtWorkItem();
+    expect((await runReview([CHANGES, classified("bug", "Fixable.")])).outcome.kind).toBe("fix-round");
+    // The task crashed after reopening, before the work item left reviewing.
+    await f.db.pool.query("UPDATE work_items SET state = 'reviewing' WHERE id = $1", [(await currentWorkItem(f)).id]);
+
+    const { outcome, calls } = await runReview([]);
+
+    expect(outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2"], workItem: { reviewRounds: 1 } });
+    expect(calls).toEqual([]);
   });
 });

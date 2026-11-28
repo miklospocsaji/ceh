@@ -8,14 +8,15 @@ import { AttemptFailed, loadRole, type Role } from "@ceh/factory-roles";
 import { yamlLimits } from "@ceh/factory-roles/testing";
 import { testTarget } from "@ceh/factory-target/testing";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { cloudApprover, cloudReviser, type TaskTokens } from "../src/approval.ts";
+import { cloudApprover, cloudReviser, NotApplicable, type TaskTokens } from "../src/approval.ts";
 import { handleCommand, type CommandContext, type CommandOutcome } from "../src/commands/handle.ts";
 import { adopt, type Adoption } from "../src/intake.ts";
+import { openPr } from "../src/open-pr.ts";
 import { review, reviewReopener } from "../src/review.ts";
 import { buildTask, classified, codeFor, currentWorkItem, useBuildHarness } from "./build-harness.ts";
 import { EXECUTION, FakeEcsTasks, FakeExecutions, NEW_EXECUTION } from "./fake-executions.ts";
 import type { FakeStep } from "./fake-role-runner.ts";
-import { APPROVE, builtWorkItem as builtFixture, finding, reviewed } from "./review-fixture.ts";
+import { APPROVE, builtWorkItem as builtFixture, finding, ownerPush, reviewed } from "./review-fixture.ts";
 import { BOT, CHANGE, CHANGE_ID, git, ISSUE, useWorkItemFixture } from "./work-item-fixture.ts";
 
 const TARGET = testTarget();
@@ -188,6 +189,28 @@ describe("resuming in and after Review", { timeout: 120_000 }, () => {
     const reviewers = (await listAttempts(f.db.pool, adoption.workItem.id)).filter((attempt) => attempt.role === "reviewer");
     expect(reviewers.map((attempt) => attempt.outcome)).toEqual(["aborted", "succeeded"]);
     expect((await listTasks(f.db.pool, adoption.workItem.id)).every((task) => task.status === "done")).toBe(true);
+  });
+
+  it("Scenario: Review of an older head is not reused", async () => {
+    await builtInTheCloud();
+    // The review approves; the owner aborts before the pull request opens, and pushes a commit.
+    expect((await runReview([APPROVE])).outcome.kind).toBe("approve");
+    expect((await owner("/abort")).outcome).toBe("applied");
+    const head = ownerPush(f);
+
+    const adoption = entered(await resume());
+
+    expect(adoption).toMatchObject({ entry: "review", workItem: { state: "reviewing" } });
+    // The old approval opens no pull request.
+    await expect(openPr({ ...base(), store: builds.store() }, await currentWorkItem(f))).rejects.toBeInstanceOf(NotApplicable);
+    // The reviewer runs again, on the new head, and its approval opens the pull request.
+    const again = await runReview([APPROVE]);
+    expect(again.outcome.kind).toBe("approve");
+    expect(again.calls.map((call) => call.role)).toEqual(["reviewer"]);
+    expect(again.calls[0]?.item.prompt).toContain(head);
+    expect(await openPr({ ...base(), store: builds.store() }, await currentWorkItem(f))).toMatchObject({ kind: "advance", workItem: { state: "pr-open" } });
+    expect(f.forge.pullRequests).toHaveLength(1);
+    expect(f.forge.pullRequests[0]?.body).toContain("Review approved in round 1.");
   });
 
   it("Scenario: Resume after a review escalation starts a fix round", async () => {

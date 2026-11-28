@@ -5,15 +5,18 @@
  * the issue, and sets `pr-open`. The body lists the tasks, the review rounds, each role's tokens
  * and estimated cost from the ledger, and the issue. A repeated run reuses the open pull request,
  * finds the review by its marker and, once `pr-open`, comments no more. A work item whose latest
- * review did not approve is refused.
+ * review did not approve is refused, and so is an approval of another head than the branch's
+ * (add-reviewer task 7.1a): one whose `commit.txt` is missing or names an older commit.
  */
 import { CodeReviewResult, type CodeReviewFinding } from "@ceh/factory-artifacts";
-import { latestReview, listAttemptUsage, listAttempts, listReviews, listTasks, setWorkItemState, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
+import { latestReview, listAttemptUsage, listAttempts, listTasks, setWorkItemState, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import { renderFindings } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { classificationOf } from "./design-flaw.ts";
 import { fence } from "./evidence.ts";
+import type { ArtifactStore } from "./build-io.ts";
 import type { HandlerContext, Transition } from "./handler.ts";
+import { countedReviews, reviewedHead } from "./review.ts";
 
 const PR_OPEN = "pr-open";
 const REVIEWING = "reviewing";
@@ -21,13 +24,24 @@ const REVIEWING = "reviewing";
 /** The marker that ties a posted review to the reviewer attempt, so a repeated run posts it once. */
 export const reviewMarker = (attemptId: string): string => `<!-- factory-review: ${attemptId} -->`;
 
-export async function openPr(ctx: HandlerContext, item: WorkItemRow): Promise<Transition> {
+export interface OpenPrContext extends HandlerContext {
+  /** The artifact store, where each review's `commit.txt` names the head it read. */
+  store: ArtifactStore;
+}
+
+export async function openPr(ctx: OpenPrContext, item: WorkItemRow): Promise<Transition> {
   if (item.state === PR_OPEN) return { kind: "advance", workItem: item };
   if (item.state !== REVIEWING) throw new NotApplicable(`work item ${item.changeId} is ${item.state}, not approved by Review`);
   const approval = await latestReview(ctx.db, item.id);
   const verdict = approval === undefined ? undefined : CodeReviewResult.safeParse(approval.result);
   if (approval === undefined || verdict?.success !== true || verdict.data.verdict !== "approve") {
     throw new NotApplicable(`work item ${item.changeId}: its latest review did not approve, so no pull request opens`);
+  }
+  const read = await reviewedHead(ctx.store, approval);
+  const head = await ctx.forge.branchHead(item.branch);
+  if (read === undefined || read !== head) {
+    const what = read === undefined ? "has no record of the commit it read" : `read ${read.slice(0, 7)}, an older head than ${head?.slice(0, 7) ?? "none"}`;
+    throw new NotApplicable(`work item ${item.changeId}: its approving review (attempt ${approval.id}) ${what}, so no pull request opens; Review runs again on the head`);
   }
   const tasks = await listTasks(ctx.db, item.id);
   const pending = tasks.filter((task) => task.status !== "done");
@@ -87,7 +101,7 @@ async function renderBody(ctx: HandlerContext, item: WorkItemRow, tasks: Awaited
     "## Tasks",
     tasks.map((task) => `- [x] ${task.taskId} ${task.title}${task.doneCommit === null ? "" : ` (${task.doneCommit.slice(0, 7)})`}`).join("\n"),
     "## Review",
-    reviewSection(await listReviews(ctx.db, item.id)),
+    reviewSection(countedReviews(attempts, tasks)),
     "## Cost",
     [
       "| Role | Attempts | Input tokens | Output tokens | Cache read tokens | Cache write tokens | Estimated cost |",

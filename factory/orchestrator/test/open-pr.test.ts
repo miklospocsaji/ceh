@@ -8,7 +8,7 @@ import { openPr } from "../src/open-pr.ts";
 import { review } from "../src/review.ts";
 import { buildTask, classified, CODE, codeFor, currentWorkItem, TESTS, testsFor, useBuildHarness } from "./build-harness.ts";
 import type { FakeStep } from "./fake-role-runner.ts";
-import { APPROVE, finding, reviewed } from "./review-fixture.ts";
+import { APPROVE, finding, ownerPush, reviewed } from "./review-fixture.ts";
 import { CHANGE_ID, ISSUE, plannedWorkItem, useWorkItemFixture } from "./work-item-fixture.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
@@ -39,7 +39,7 @@ async function approvedWorkItem(approval: FakeStep = APPROVE) {
   return workItem;
 }
 
-const open = (target = TARGET) => async () => openPr({ db: f.db.pool, forge: f.forge, target }, await currentWorkItem(f));
+const open = (target = TARGET) => async () => openPr({ db: f.db.pool, forge: f.forge, target, store: builds.store() }, await currentWorkItem(f));
 
 describe("open-pr", { timeout: 60_000 }, () => {
   it("Scenario: Pull request is opened once", async () => {
@@ -94,6 +94,23 @@ describe("open-pr", { timeout: 60_000 }, () => {
     await f.db.pool.query("UPDATE work_items SET state = 'reviewing' WHERE issue_number = $1", [ISSUE.number]);
 
     await expect(open()()).rejects.toBeInstanceOf(NotApplicable);
+    expect(f.forge.pullRequests).toEqual([]);
+  });
+
+  it("Scenario: Pull request refuses an approval of another head", async () => {
+    await approvedWorkItem();
+    ownerPush(f);
+
+    await expect(open()()).rejects.toBeInstanceOf(NotApplicable);
+    expect(f.forge.pullRequests).toEqual([]);
+    expect((await currentWorkItem(f)).state).toBe("reviewing");
+  });
+
+  it("refuses an approval with no commit.txt, as a review written before task 7.1a", async () => {
+    await approvedWorkItem();
+    await f.db.pool.query("UPDATE attempts SET store_prefix = NULL WHERE role = 'reviewer'");
+
+    await expect(open()()).rejects.toThrow(/older head|no record/);
     expect(f.forge.pullRequests).toEqual([]);
   });
 

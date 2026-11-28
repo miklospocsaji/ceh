@@ -16,6 +16,20 @@ Once every task of the plan is done, the work item SHALL become `reviewing` and 
 - **WHEN** the reviewer approves
 - **THEN** no task is reopened, the classifier does not run, and the pull request opens
 
+### Requirement: A review counts only for the head it read
+Each reviewer attempt SHALL record the branch head it read, as `commit.txt` beside its `review.json`. A repeated or resumed Review SHALL reuse a finished review only when its commit is the branch head, or when its tasks are reopened already. Any other finished review is stale, one with no `commit.txt` included, and the reviewer SHALL run again on the head. A stale review SHALL NOT count as a failed reviewer attempt, nor as a review round unless it was routed.
+
+#### Scenario: Review of an older head is not reused
+- **WHEN** a review approved, then the owner pushes a commit to the change branch and the work item is resumed in `reviewing`
+- **THEN** the reviewer runs again on the new head, and the pull request opens only on that review's approval
+
+### Requirement: A pull request opens only on an approval of the head
+OpenPullRequest SHALL refuse an approving review whose `commit.txt` is missing or is not the branch head, and open no pull request.
+
+#### Scenario: Pull request refuses an approval of another head
+- **WHEN** the open-PR state runs for a work item whose latest review approved, but the branch head is not the commit that review read
+- **THEN** it is refused, and no pull request is opened
+
 ### Requirement: Review attempts are retried with evidence
 A reviewer attempt that fails with an invalid result or an error SHALL be retried with its failure as evidence, up to 3 attempts per review, and the work item SHALL escalate after the third. A reviewer attempt stopped on its turn cap or budget SHALL escalate at once, with no retry.
 

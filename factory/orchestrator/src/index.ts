@@ -15,7 +15,7 @@ export { nextBuildKey, parseNextBuild, taskPrefix } from "./build-io.ts";
 export type { ArtifactStore, NextBuild, RunBuild } from "./build-io.ts";
 export { MAX_DESIGN_FLAWS, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, step } from "./step.ts";
 export type { StepContext, StepResult } from "./step.ts";
-export { openPr } from "./open-pr.ts";
+export { openPr, type OpenPrContext } from "./open-pr.ts";
 export { MAX_REVIEW_ATTEMPTS, MAX_REVIEW_ROUNDS, reopenTasks, review, reviewEscalation, reviewInputDir, reviewPrefix, reviewReopener } from "./review.ts";
 export type { ReopenerOptions, ReopenReview, ReviewContext, ReviewOutcome } from "./review.ts";
 export { APPROVAL_INSTRUCTION, COMMANDS_INSTRUCTION, DESIGN_APPROVAL_INSTRUCTION, renderDesignSummary, renderProposalSummary } from "./summary.ts";

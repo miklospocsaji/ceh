@@ -2,6 +2,8 @@
  * Test helper for Review and fix rounds (add-reviewer): a plan of three tasks (the fixture's two
  * and 2.1), review findings and results, and a work item built through it, ready for Review.
  */
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { CodeReviewResult } from "@ceh/factory-artifacts";
 import { LedgerRecorder, type WorkItemRow } from "@ceh/factory-ledger";
 import { loadRole } from "@ceh/factory-roles";
@@ -13,7 +15,7 @@ import { plan } from "../src/plan.ts";
 import { buildTask, codeFor, currentWorkItem, testsFor, type BuildHarness } from "./build-harness.ts";
 import type { FakeBuildStep } from "./fake-build-runner.ts";
 import { createFakeRoleRunner, type FakeStep } from "./fake-role-runner.ts";
-import { BOT, PLAN, planPaths, proposedWorkItem, type Fixture } from "./work-item-fixture.ts";
+import { BOT, CHANGE_ID, git, PLAN, planPaths, proposedWorkItem, remoteHead, type Fixture } from "./work-item-fixture.ts";
 
 const TARGET = testTarget();
 
@@ -51,4 +53,19 @@ export async function builtWorkItem(f: Fixture, builds: BuildHarness): Promise<W
   const h = builds.create(PLAN3.tasks.flatMap(buildsOf));
   for (const task of PLAN3.tasks) expect((await buildTask(f, h, task.id)).at(-1)?.kind).toBe("done");
   return currentWorkItem(f);
+}
+
+/**
+ * The owner pushes a commit to the change branch, from a clone of their own (add-reviewer task
+ * 7.1a): a file outside the change folder. Returns the branch's new head.
+ */
+export function ownerPush(f: Fixture, file = "app/domain/src/owner.ts", content = "export const fromTheOwner = true;\n"): string {
+  const clone = mkdtempSync(join(f.root, "owner-"));
+  git(f.root, "clone", "--quiet", "--branch", CHANGE_ID, f.remote, clone);
+  mkdirSync(dirname(join(clone, file)), { recursive: true });
+  writeFileSync(join(clone, file), content);
+  git(clone, "add", "-A");
+  git(clone, "commit", "--quiet", "-m", "the owner's commit");
+  git(clone, "push", "--quiet", "origin", CHANGE_ID);
+  return remoteHead(f);
 }

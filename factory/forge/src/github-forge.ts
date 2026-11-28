@@ -135,6 +135,10 @@ export class GitHubForge implements Forge {
     return (await this.#branchSha(branch)) !== undefined;
   }
 
+  branchHead(branch: string): Promise<string | undefined> {
+    return this.#branchSha(branch);
+  }
+
   async createBranch(branch: string): Promise<CreatedBranch> {
     const existing = await this.#branchSha(branch);
     if (existing !== undefined) return { created: false, sha: existing };
