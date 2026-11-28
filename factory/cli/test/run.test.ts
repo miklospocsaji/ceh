@@ -373,6 +373,35 @@ describe("factory run, after Proposal", { timeout: 60_000 }, () => {
     expect(out).toContain(forge.pullRequests[0]?.url ?? "no url");
   });
 
+  it("Scenario: Local run fixes what the review sends back", async () => {
+    const factory = cli();
+    expect((await factory.run(RUN, [VALID])).code).toBe(EXIT_CODES.ok);
+    expect((await factory.run(APPROVE)).code).toBe(EXIT_CODES.ok);
+    const changes: FakeStep = {
+      result: { verdict: "changes-requested", findings: [{ severity: "major", location: "app/domain/src/lookups.ts:1", summary: "Lookups of deleted books are kept.", task: "1.1", kind: "code" }] },
+    };
+    const bug: FakeStep = { result: { kind: "bug", evidence: "Fixable in task 1.1." } };
+    const rebuild = files({ "app/domain/src/lookups.ts": "export const lookups: string[] = [];\n" });
+
+    const { code, out } = await factory.run(until("pr"), [PLANNER, changes, bug, REVIEWER_APPROVES], [...BUILDS, rebuild]);
+
+    expect(code).toBe(EXIT_CODES.ok);
+    // Task 1.1 is rebuilt once, by the implementer, and the reviewer runs twice.
+    expect(factory.builds.map((call) => [call.taskId, call.next.role]).slice(4)).toEqual([["1.1", "implementer"]]);
+    expect(factory.builds[4]?.input.fixRound).toBe(true);
+    expect(factory.calls.map((call) => call.role)).toEqual(["proposal-author", "planner", "reviewer", "failure-classifier", "reviewer"]);
+    // The run ends with the pull request open.
+    expect(forge.pullRequests).toEqual([expect.objectContaining({ head: CHANGE_ID })]);
+    expect((await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number))?.state).toBe("pr-open");
+    expect(out).toContain("pr-open");
+  });
+
+  it("says in its usage that --until pr reviews the change before the pull request opens", async () => {
+    const { code, err } = await cli().run(["run", "--issue", "12"]);
+    expect(code).toBe(EXIT_CODES.usage);
+    expect(err).toMatch(/pr: .*Review/);
+  });
+
   it("stops with --until design once the design is accepted", async () => {
     const factory = cli();
     expect((await factory.run(RUN, [MEDIUM])).code).toBe(EXIT_CODES.ok);

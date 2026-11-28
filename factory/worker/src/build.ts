@@ -318,6 +318,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       changeFiles: await changeFiles(worktree, changeId),
       ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
       ...(input.ownerGuidance === undefined ? {} : { ownerGuidance: input.ownerGuidance }),
+      ...(input.reviewFindings === undefined ? {} : { reviewFindings: input.reviewFindings }),
     });
     try {
       roleResult = await runRole(role, {
@@ -347,6 +348,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       changeId,
       task: { id: task.id, scenarios: task.scenarios, coveredSoFar: input.coveredSoFar },
       mode,
+      ...(input.fixRound === true ? { fixRound: true } : {}),
       secrets,
       ...targetGates(target),
     });

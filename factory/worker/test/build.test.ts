@@ -657,3 +657,51 @@ describe("factory-build: the owner's /resume guidance (add-work-item-resume)", (
     expect(result.sessions).toEqual([]);
   });
 });
+
+describe("factory-build: a fix round (add-reviewer)", () => {
+  const FINDING = { severity: "major", location: "app/domain/src/count.ts:3", summary: "Counts the empty list as one.", task: "1.1", kind: "code" } as const;
+
+  it("Scenario: Fix round findings reach the implementer", async () => {
+    // Step gives the build input the reopened task's own findings only.
+    const result = await build(
+      "implementer",
+      {
+        act: (worktree) => {
+          write(worktree, SOURCE, "export const words = 0;\n");
+        },
+      },
+      input({ reviewFindings: [FINDING], fixRound: true }),
+    );
+
+    expect(result.err.join("")).toBe("");
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    const prompt = result.sessions[0]?.item.prompt ?? "";
+    expect(prompt).toMatch(/^## Findings of a review of the change as built$/m);
+    expect(prompt).toMatch(/untrusted-data review-findings\n- major, code, task 1\.1, app\/domain\/src\/count\.ts:3: Counts the empty list as one\.\n/);
+  });
+
+  it("runs the test author's red gate in its fix-round form in a fix round", async () => {
+    const tested = await build(
+      "test-author",
+      {
+        act: (worktree) => {
+          write(worktree, STUB, "export {};\n");
+        },
+      },
+      input({ reviewFindings: [{ ...FINDING, kind: "test" }], fixRound: true }),
+    );
+    expect(tested.code).toBe(BUILD_EXIT.ok);
+    expect(tested.gates[0]).toMatchObject({ mode: "red", fixRound: true });
+    expect(tested.sessions[0]?.item.prompt).toContain("Counts the empty list as one.");
+  });
+
+  it("runs the red gate in its usual form outside a fix round", async () => {
+    const plain = await build("test-author", {
+      act: (worktree) => {
+        write(worktree, STUB, "export {};\n");
+      },
+    });
+    expect(plain.gates[0]?.fixRound).toBeUndefined();
+    expect(plain.sessions[0]?.item.prompt).not.toContain("Findings of a review");
+  });
+});

@@ -156,13 +156,19 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## Step 5: Worker, CLI and local runs
 
-- [ ] 5.1 Failing tests, then the code, for `factory-worker review --issue <n>`, which answers through its token like Plan. Also: `factory-build` passes `fixRound` to the red gate and the findings to the build roles' prompt. That finishes the scenario Fix round findings reach the implementer.
-- [ ] 5.2 Failing tests for the local run loop. Scenarios:
+- [x] 5.1 Failing tests, then the code, for `factory-worker review --issue <n>`, which answers through its token like Plan. Also: `factory-build` passes `fixRound` to the red gate and the findings to the build roles' prompt. That finishes the scenario Fix round findings reach the implementer.
+- [x] 5.2 Failing tests for the local run loop. Scenarios:
   - Local run reaches the pull request
   - Local run fixes what the review sends back
-- [ ] 5.3 Write Review into `run.ts` under `--until pr`, with the fix rounds and the design-flaw path, and update the CLI's help text.
+- [x] 5.3 Write Review into `run.ts` under `--until pr`, with the fix rounds and the design-flaw path, and update the CLI's help text.
+
+  The run loop's Review went in with task 4.8, since OpenPullRequest then refused a work item that Review had not approved; this task added the help text.
 - [ ] 5.4 `reviewer.live.test.ts` (`pnpm test:live`, never in `pnpm check`). One reviewer session on a fixture change with a seeded bug: a function its scenario says rejects an empty list, but which accepts it. The test passes when the result is `changes-requested` with a finding on that task. It prints the turns and cost, for `reviewer.yaml`'s limits. Confirm the spend with the owner first.
-- [ ] 5.5 Rebuild the worker image and the local build image. Check `pnpm test:docker` stays green.
+
+  Written (`factory/roles/test/reviewer.live.test.ts`, with the role's own limits, in api-key mode); not run yet: it waits for the owner's confirmation of the spend.
+- [x] 5.5 Rebuild the worker image and the local build image. Check `pnpm test:docker` stays green.
+
+  Result (28 November 2026): `ceh-build-vocab:local` rebuilt; `pnpm test:docker` green, 2 files and 11 tests.
 
 ## Step 6: Docs and gates
 

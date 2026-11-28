@@ -60,6 +60,19 @@ describe("fix rounds", { timeout: 120_000 }, () => {
     expect(again.calls.map((call) => call.role)).toEqual(["reviewer"]);
   });
 
+  it("Scenario: Fix round findings reach the implementer", async () => {
+    // The Step side: the build input of task 1.2 holds its own finding, not 2.1's. factory-build puts it in the prompt (build.test.ts).
+    await builtWorkItem();
+    const mine = finding("major", "1.2", "code", "Books without a title are dropped.");
+    const other = finding("major", "2.1", "code", "The report counts skipped lookups.");
+    await runReview([reviewed("changes-requested", [mine, other]), classified("bug", "Fixable.")]);
+
+    const h = builds.create([codeFor(BOOKS.files[0] ?? "")]);
+    expect((await buildTask(f, h, "1.2")).at(-1)?.kind).toBe("done");
+    expect(h.build.calls[0]?.next.role).toBe("implementer");
+    expect(h.build.calls[0]?.input.reviewFindings).toEqual([mine]);
+  });
+
   it("Scenario: Test finding sends the test author first", async () => {
     await builtWorkItem();
     const test = finding("blocker", "1.1", "test", "The test asserts nothing.");

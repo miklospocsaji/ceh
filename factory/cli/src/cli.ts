@@ -1,6 +1,7 @@
 /**
  * The factory CLI, with its dependencies passed in so tests can drive it:
- * - `run --issue <n> --until proposal|design|plan|pr`
+ * - `run --issue <n> --until proposal|design|plan|pr`; `pr` builds, reviews (with fix rounds) and
+ *   opens the pull request once Review approves (add-reviewer); a local run never goes past it
  * - `approve --issue <n>`: the owner's approval of a local run, with no comment
  * - `command --issue <n> --comment <id>`: an owner command commented on the issue, handled as the
  *   cloud's `command` task does, against the local ledger; an `/approve` is applied as `approve` is
@@ -46,6 +47,12 @@ export const USAGE = [
   "  pnpm factory approve --issue <n> [--target <name>]",
   "  pnpm factory command --issue <n> --comment <id> [--target <name>]",
   "  pnpm factory cost --issue <n> [--target <name>]",
+  "",
+  "--until stops the run after a phase, and at every approval:",
+  "  proposal: the proposal is pushed and awaits approval",
+  "  design: the design is accepted",
+  "  plan: the plan is stored",
+  "  pr: the tasks are built, Review checks the change and its fix rounds are built, and the pull request opens once Review approves",
   "",
   "--target names a folder under targets/; it may be left out when there is only one.",
   "",

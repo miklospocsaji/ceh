@@ -10,7 +10,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { ForgeError } from "@ceh/factory-forge";
 import { FakeForge, type FakeIssue } from "@ceh/factory-forge/testing";
-import { closeAttempt, createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, openAttempt, setWorkItemState, type ApprovalRow } from "@ceh/factory-ledger";
+import { createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, listTasks, markTaskDone, type ApprovalRow } from "@ceh/factory-ledger";
 import { createTestDatabase, type TestDatabase } from "@ceh/factory-ledger/testing";
 import { COMMANDS_INSTRUCTION, DESIGN_APPROVAL_INSTRUCTION, MISSING_REQUIREMENT_COMMENT } from "@ceh/factory-orchestrator";
 import { loadRole, type Role } from "@ceh/factory-roles";
@@ -21,7 +21,7 @@ import { createFakeBuildRunner, type FakeBuildRunner, type FakeBuildStep } from 
 import { CHANGE_FILES, createFakeRoleRunner, type FakeCall, type FakeStep } from "../../orchestrator/test/fake-role-runner.ts";
 import { PLAN, planStep, proposalStep, TASKS_MD } from "../../orchestrator/test/work-item-fixture.ts";
 import { FsStore } from "../src/store.ts";
-import { runWorker, WORKER_EXIT, type WorkerDeps, type WorkerIdentity, type WorkerRoles } from "../src/worker.ts";
+import { REVIEW_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerIdentity, type WorkerRoles } from "../src/worker.ts";
 import { workerConfig } from "../src/config.ts";
 import { FakeTaskTokens } from "./fake-task-tokens.ts";
 import { FakeEcsTasks, FakeExecutions } from "../../orchestrator/test/fake-executions.ts";
@@ -119,13 +119,21 @@ beforeAll(async () => {
   // Never migrated here: the worker migrates at start-up.
   db = await createTestDatabase("worker");
   role = await loadRole("proposal-author", TARGET);
-  const [architect, designReviewer, planner, testAuthor, implementer, classifier] = await Promise.all(
-    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier"].map((name) => loadRole(name, TARGET)),
+  const [architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(
+    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"].map((name) => loadRole(name, TARGET)),
   );
-  if (architect === undefined || designReviewer === undefined || planner === undefined || testAuthor === undefined || implementer === undefined || classifier === undefined) {
+  if (
+    architect === undefined ||
+    designReviewer === undefined ||
+    planner === undefined ||
+    testAuthor === undefined ||
+    implementer === undefined ||
+    classifier === undefined ||
+    reviewer === undefined
+  ) {
     throw new Error("a role config is missing");
   }
-  roles = { architect, designReviewer, planner, testAuthor, implementer, classifier };
+  roles = { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer };
   return () => db.close();
 });
 
@@ -850,13 +858,13 @@ async function stateOf(): Promise<string | undefined> {
   return (await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number))?.state;
 }
 
-/** Review approved the built change: an approving reviewer attempt, and the work item `reviewing`. */
-async function approvedByReview(): Promise<void> {
-  const workItem = await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number);
-  if (workItem === undefined) throw new Error("no work item");
-  const attempt = await openAttempt(db.pool, { workItemId: workItem.id, state: "review", role: "reviewer" });
-  await closeAttempt(db.pool, attempt.id, { outcome: "succeeded", result: { verdict: "approve", findings: [] } });
-  await setWorkItemState(db.pool, workItem.id, "reviewing", { from: "build" });
+const REVIEW_TOKEN = "AQB8AAAAKgAAAAMAAAAAAAAAAeReviewToken";
+const reviewIt = (n = ISSUE.number) => ["review", "--issue", String(n)];
+const REVIEW_APPROVES: FakeStep = { result: { verdict: "approve", findings: [] } };
+const changesFor = (task: string): FakeStep => ({ result: { verdict: "changes-requested", findings: [{ severity: "major", location: "app/domain/src/books.ts:1", summary: `Wrong in ${task}.`, task, kind: "code" }] } });
+
+function reviewOutputs(): unknown[] {
+  return taskTokens.successes.filter((success) => success.taskToken === REVIEW_TOKEN).map((success) => JSON.parse(success.output) as unknown);
 }
 
 /** Intake, a proposal of the given complexity, the owner's approval and Approved. */
@@ -1088,7 +1096,7 @@ describe("factory-worker step and open-pr", { timeout: 120_000 }, () => {
 
     // Before Review approves, no pull request opens.
     expect((await w.run(openPr())).code).toBe(WORKER_EXIT.invalid);
-    await approvedByReview();
+    expect((await w.run(reviewIt(), [REVIEW_APPROVES], { taskToken: REVIEW_TOKEN })).code).toBe(WORKER_EXIT.ok);
     const comments = forge.comments.length;
     expect((await w.run(openPr())).code).toBe(WORKER_EXIT.ok);
     expect((await w.run(openPr())).code).toBe(WORKER_EXIT.ok);
@@ -1142,6 +1150,90 @@ describe("factory-worker step and open-pr", { timeout: 120_000 }, () => {
     expect((await w.run(openPr())).code).toBe(WORKER_EXIT.invalid);
     expect(forge.pullRequests).toEqual([]);
     expect(await stateOf()).toBe("build");
+  });
+});
+
+describe("factory-worker review (add-reviewer)", { timeout: 60_000 }, () => {
+  async function builtItem(w: Worker): Promise<void> {
+    await plannedItem(w);
+    const builds = fakeBuilds([TESTS, CODE, testsFor(BOOKS_TEST, BOOKS_SOURCE, "Books are imported"), codeFor(BOOKS_SOURCE)]);
+    await buildTask(w, builds, "1.1");
+    await buildTask(w, builds, "1.2");
+  }
+
+  it("runs Review as a token task: an approving review resumes the execution with exit 0 and no tasks", async () => {
+    const w = worker();
+    await builtItem(w);
+
+    const { code } = await w.run(reviewIt(), [REVIEW_APPROVES], { taskToken: REVIEW_TOKEN });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(reviewOutputs()).toEqual([{ exitCode: WORKER_EXIT.ok, tasks: [] }]);
+    expect(await stateOf()).toBe("reviewing");
+    expect(w.calls.at(-1)?.role).toBe("reviewer");
+    // The input folder and the review are in the worker's store.
+    expect(await store.exists(`work-items/${CHANGE_ID}/review/1/input/diff.patch`)).toBe(true);
+    expect(await store.exists(`work-items/${CHANGE_ID}/review/1/review.json`)).toBe(true);
+    expect(taskTokens.failures).toEqual([]);
+  });
+
+  it("resumes with exit 14 and the reopened tasks on a fix round, with exit 13 on a design flaw and 3 on an escalation", async () => {
+    const w = worker();
+    await builtItem(w);
+
+    const fix = await w.run(reviewIt(), [changesFor("1.2"), { result: { kind: "bug", evidence: "Fixable." } }], { taskToken: REVIEW_TOKEN });
+
+    expect(fix.code).toBe(WORKER_EXIT.fixRound);
+    expect(reviewOutputs()).toEqual([{ exitCode: WORKER_EXIT.fixRound, tasks: ["1.2"] }]);
+    expect(await stateOf()).toBe("build");
+
+    const workItem = await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number);
+    await markTaskDone(db.pool, workItem?.id ?? "", "1.2", "1".repeat(40));
+    const flaw = await w.run(reviewIt(), [changesFor("1.1"), { result: { kind: "design-flaw", evidence: "The design is wrong." } }], { taskToken: REVIEW_TOKEN });
+    expect(flaw.code).toBe(WORKER_EXIT.designFlaw);
+    expect(reviewOutputs().at(-1)).toEqual({ exitCode: WORKER_EXIT.designFlaw, tasks: [] });
+    expect(await stateOf()).toBe("design");
+  });
+
+  it("refuses review without its task token", async () => {
+    const w = worker();
+    await builtItem(w);
+    expect((await w.run(reviewIt(), [REVIEW_APPROVES])).code).toBe(WORKER_EXIT.invalid);
+    expect(w.calls.at(-1)?.role).not.toBe("reviewer");
+  });
+
+  it("sends SendTaskFailure with a fixed cause on any other error, and exits 1", async () => {
+    const w = worker();
+    await builtItem(w);
+    vi.spyOn(forge, "getIssue").mockRejectedValue(new ForgeError("GitHub: reading failed: 502 Bad Gateway, token ghs_secret", "failed", 502));
+
+    const { code } = await w.run(reviewIt(), [REVIEW_APPROVES], { taskToken: REVIEW_TOKEN });
+
+    expect(code).toBe(WORKER_EXIT.error);
+    expect(taskTokens.failures).toEqual([{ taskToken: REVIEW_TOKEN, error: REVIEW_FAILURE.error, cause: REVIEW_FAILURE.cause }]);
+    expect(JSON.stringify(taskTokens.failures)).not.toContain("ghs_secret");
+  });
+
+  it("reopens an escalated review's tasks in Adopt, from a fresh clone, and enters the build with them", async () => {
+    const w = worker();
+    await builtItem(w);
+    const ambiguous = { result: { kind: "spec-ambiguity", evidence: "Is a book without lookups imported?" } };
+    expect((await w.run(reviewIt(), [changesFor("1.2"), ambiguous], { taskToken: REVIEW_TOKEN })).code).toBe(WORKER_EXIT.escalated);
+    expect(await stateOf()).toBe("escalated");
+    const ADOPT_TOKEN = "AQB8AAAAKgAAAAMAAAAAAAAAAeAdoptToken";
+    const execution = "arn:aws:states:eu-central-1:123456789012:execution:factory-work-item:issue-12-resume-78";
+
+    const { code } = await w.run(["intake", "--issue", String(ISSUE.number), "--resume", "--execution", execution], [], { taskToken: ADOPT_TOKEN });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    const adopted = taskTokens.successes.filter((success) => success.taskToken === ADOPT_TOKEN).map((success) => JSON.parse(success.output) as unknown);
+    expect(adopted).toEqual([{ exitCode: WORKER_EXIT.ok, entry: "build", changeId: CHANGE_ID, tasks: ["1.2"] }]);
+    const workItem = await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number);
+    expect((await listTasks(db.pool, workItem?.id ?? "")).map((task) => [task.taskId, task.status])).toEqual([
+      ["1.1", "done"],
+      ["1.2", "pending"],
+    ]);
+    expect(git(remote, "show", `refs/heads/${CHANGE_ID}:openspec/changes/${CHANGE_ID}/tasks.md`)).toContain("- [ ] 1.2");
   });
 });
 
