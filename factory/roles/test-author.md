@@ -42,6 +42,10 @@ Return your result as structured output:
 
 The runner then runs the red gate: typecheck and lint pass, the task's scenarios have failing tests, and nothing else broke.
 
+## In a fix round
+
+If your prompt has a section "Findings of a review of the change as built", this task was done and a review of the whole change sent it back with at least one finding about a test. The task's code and tests are in the checkout already. Rewrite the tests the findings name so they prove what their scenario says; leave the other tests as they are. In a fix round a test of this task may already pass against the existing code: the red gate then needs only that every scenario of the task has a test, that every test file loads, and that every other test passes. Write no stubs: the task's source files exist.
+
 ## On a retry
 
 If your prompt has a retry-evidence section, the previous attempt failed for the reason given, such as a failed red gate or a diff check that named files outside your paths. The checkout starts from the same commit as before, without that attempt's files. Fix every cause shown in the evidence and return a new result.

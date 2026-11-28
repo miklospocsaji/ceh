@@ -14,7 +14,7 @@ import { AttemptFailed, type Recorder, type Role, type RunRole, type WorkItem } 
 import { TargetConfigError, type Target } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUILD_EXIT, FACTORY_CREDENTIALS, runBuild, type BuildDeps, type BuildInput } from "../src/build.ts";
+import { BUILD_EXIT, BuildInput, FACTORY_CREDENTIALS, runBuild, type BuildDeps } from "../src/build.ts";
 import { FsStore, type ArtifactStore } from "../src/store.ts";
 
 const CHANGE_ID = "add-sample";
@@ -179,6 +179,22 @@ function input(overrides: Partial<BuildInput> = {}): BuildInput {
     ...overrides,
   };
 }
+
+describe("BuildInput", () => {
+  const finding = { severity: "major", location: "app/domain/src/count.ts:3", summary: "Counts the empty list as one.", task: "1.1", kind: "code" } as const;
+
+  it("accepts a fix round's reviewFindings and fixRound", () => {
+    const fixRound = { ...input(), reviewFindings: [finding, { ...finding, task: null, kind: "test" }], fixRound: true };
+    expect(BuildInput.parse(fixRound)).toEqual(fixRound);
+    // Outside a fix round neither is there.
+    expect(BuildInput.parse(input())).not.toHaveProperty("reviewFindings");
+  });
+
+  it("refuses findings that are not a code review's, and a fixRound that is not true", () => {
+    expect(BuildInput.safeParse({ ...input(), reviewFindings: [{ severity: "major", location: "x", summary: "y" }] }).success).toBe(false);
+    expect(BuildInput.safeParse({ ...input(), fixRound: false }).success).toBe(false);
+  });
+});
 
 async function build(roleName: string, options: FakeOptions = {}, buildInput: unknown = input()): Promise<Fake & { code: number }> {
   await store.put(INPUT_KEY(roleName), JSON.stringify(buildInput));

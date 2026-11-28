@@ -49,7 +49,7 @@ import {
   type Stage,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { QUESTION_BUDGET_USD, type Role, type RunRole } from "@ceh/factory-roles";
+import { questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
 import type { Approver, Reviser } from "../approval.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
@@ -423,7 +423,7 @@ async function decideQuestion(ctx: CommandContext, command: Command, workItem: W
   }
   const asked = (await stageQuestions(ctx.db, workItem.id, stage)).filter(({ attempt }) => attempt?.outcome !== "failed");
   if (asked.length >= MAX_QUESTIONS) return { outcome: "refused", reply: questionLimitReply(command, workItem, stage, MAX_QUESTIONS) };
-  const overBudget = await budgetRefusal(ctx, command, workItem, QUESTION_BUDGET_USD);
+  const overBudget = await budgetRefusal(ctx, command, workItem, questionLimits().maxBudgetUsd);
   if (overBudget !== undefined) return overBudget;
 
   const author = authorOf(ctx, stage);

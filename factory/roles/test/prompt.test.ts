@@ -133,6 +133,24 @@ describe("renderTaskPrompt", () => {
     expect(prompt).not.toContain("Retry evidence");
   });
 
+  it("Scenario: Fix round findings reach the implementer", () => {
+    // Step gives the build input this task's findings only; the prompt shows them fenced.
+    const finding = { severity: "major", location: "app/domain/src/count.ts:3", summary: `Counts the empty list as one. ${INJECTION}`, task: "1.2", kind: "code" } as const;
+    const prompt = renderTaskPrompt({ ...task, reviewFindings: [finding] });
+    const { fences, outside } = parse(prompt);
+    expect(prompt).toMatch(/^## Findings of a review of the change as built$/m);
+    expect(outside).not.toContain(INJECTION);
+    expect(outside).not.toContain("Counts the empty list as one.");
+    const holding = untrusted(fences).filter((fence) => fence.content.includes("Counts the empty list as one."));
+    expect(holding).toHaveLength(1);
+    for (const text of ["major", "code", "1.2", "app/domain/src/count.ts:3"]) expect(holding[0]?.content).toContain(text);
+    // With retry evidence too, the findings stay, and the evidence is beside them.
+    const retry = renderTaskPrompt({ ...task, reviewFindings: [finding], evidence: { reason: "green", evidence: "a test failed" } });
+    expect(retry).toMatch(/^## Findings of a review of the change as built$/m);
+    expect(retry).toMatch(/^## Retry evidence$/m);
+    expect(renderTaskPrompt(task)).not.toContain("Findings of a review");
+  });
+
   it("fences the retry evidence as untrusted data, on retries only", () => {
     const prompt = renderTaskPrompt({ ...task, evidence: { reason: "green", evidence: INJECTION } });
     const { fences, outside } = parse(prompt);

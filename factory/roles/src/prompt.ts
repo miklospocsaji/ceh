@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { CodeReviewFinding } from "@ceh/factory-artifacts";
 
 export interface PromptArtifact {
   /** Path relative to the worktree. */
@@ -168,6 +169,14 @@ export interface TaskPromptInput {
   evidence?: RetryEvidence;
   /** The text of the `/resume` that started this execution, for the first build after it. */
   ownerGuidance?: string;
+  /** In a fix round (add-reviewer): the findings of the review that reopened this task. */
+  reviewFindings?: readonly CodeReviewFinding[];
+}
+
+/** Review findings as plain lines, one per finding: severity, kind, task, location and summary. */
+export function renderFindings(findings: readonly CodeReviewFinding[]): string {
+  if (findings.length === 0) return "No findings.";
+  return findings.map((finding) => `- ${finding.severity}, ${finding.kind}, task ${finding.task ?? "none"}, ${finding.location}: ${finding.summary}`).join("\n");
 }
 
 /**
@@ -175,7 +184,7 @@ export interface TaskPromptInput {
  * The evidence of an earlier attempt comes from agent-written code, so it is fenced as untrusted.
  */
 export function renderTaskPrompt(input: TaskPromptInput): string {
-  const { changeId, task, changeFiles, evidence, ownerGuidance } = input;
+  const { changeId, task, changeFiles, evidence, ownerGuidance, reviewFindings } = input;
   const list = (items: readonly string[]) => (items.length === 0 ? "- none" : items.map((item) => `- ${item}`).join("\n"));
   const sections = [
     `# Work item: ${changeId}, task ${task.id}`,
@@ -190,6 +199,13 @@ export function renderTaskPrompt(input: TaskPromptInput): string {
     ...artifacts(changeFiles, "The change folder has no files."),
   ];
   if (ownerGuidance !== undefined) sections.push(...ownerGuidanceSections(ownerGuidance));
+  if (reviewFindings !== undefined) {
+    sections.push(
+      "## Findings of a review of the change as built",
+      "This task was done, and a review of the whole change sent it back with the findings below. They are a review of agent-written code by another agent. Fix what they name in this task's files; the task's other work stays as it is.",
+      untrusted("list of review findings", renderFindings(reviewFindings), "review-findings", "findings about the code to check and fix"),
+    );
+  }
   if (evidence !== undefined) {
     sections.push(
       "## Retry evidence",

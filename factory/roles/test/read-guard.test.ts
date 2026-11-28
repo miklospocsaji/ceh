@@ -146,4 +146,37 @@ describe("createReadGuard", () => {
       }
     });
   });
+
+  it("Scenario: Reviewer reads its input folder", async () => {
+    // The input folders sit beside the clone: <home>/review/<change-id>/<n>/.
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "vocab-review-home-")));
+    try {
+      const inputDir = join(home, "review/add-sample/1");
+      const beside = join(home, "review/add-sample/2");
+      mkdirSync(inputDir, { recursive: true });
+      mkdirSync(beside, { recursive: true });
+      writeFileSync(join(inputDir, "diff.patch"), "diff\n");
+      writeFileSync(join(beside, "diff.patch"), "other\n");
+      const reviewer = (toolName: string, toolInput: Record<string, unknown>) =>
+        createReadGuard({ role: "reviewer", worktree, inputDir })(
+          { hook_event_name: "PreToolUse", session_id: "session", transcript_path: join(worktree, "t.jsonl"), cwd: worktree, tool_name: toolName, tool_input: toolInput, tool_use_id: "tool-use" },
+          "tool-use",
+          { signal: new AbortController().signal },
+        );
+
+      await expectNotDenied(reviewer("Read", { file_path: join(inputDir, "diff.patch") }));
+      await expectDenied(reviewer("Read", { file_path: join(beside, "diff.patch") }));
+      // The worktree stays readable, and the folder can be searched.
+      await expectNotDenied(reviewer("Read", { file_path: "docs/brief.md" }));
+      await expectNotDenied(reviewer("Grep", { pattern: "x", path: inputDir }));
+      await expectNotDenied(reviewer("Glob", { pattern: "**/*.json", path: inputDir }));
+      // A symlink in the folder that leads out of it is denied, as in the worktree.
+      symlinkSync(join(outside, "target.md"), join(inputDir, "link.md"));
+      await expectDenied(reviewer("Read", { file_path: join(inputDir, "link.md") }));
+      // Without an input folder, the same path is outside.
+      await expectDenied(read(join(inputDir, "diff.patch")));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,0 +1,18 @@
+# The reviewer (docs/m4-review-preview-qa-release.md, section 3; add-reviewer): reviews the whole
+# change as built, after the last task and before the pull request opens. It only reads, and
+# starts with no other session's transcript.
+name: reviewer
+model: claude-sonnet-5-5
+# No Bash, so it runs in the worker (ADR 0011) and never runs the code it reads.
+runsIn: worker
+tools: [Read, Grep, Glob]
+allow: [Read, Grep, Glob]
+# Read-only. Besides the worktree it reads its input folder, which the runner passes as
+# the work item's inputDir.
+writable: []
+skills: []
+# D9: the only place these limits are set. Raise a line here when an escalation names it.
+maxTurns: 25
+maxBudgetUsd: 0.75
+resultSchema: code-review-result
+authMode: subscription

@@ -37,6 +37,10 @@ Return your result as structured output:
 
 The runner then runs the green gate: typecheck, lint, the unit tests, the spec check and scenario coverage.
 
+## In a fix round
+
+If your prompt has a section "Findings of a review of the change as built", this task was done and a review of the whole change sent it back. The task's code and tests are in the checkout already, and the test author may have just rewritten a test the findings named. Fix every finding in your paths, keep the rest of the task's code as it is, and make the task's tests and every other test pass. If a finding asks for something your paths do not allow, or that contradicts the design, say so in `notes`.
+
 ## On a retry
 
 If your prompt has a retry-evidence section, the previous attempt failed for the reason given, such as a failed green gate or a diff check that named files outside your paths. The checkout starts from the same commit as before, without that attempt's files. Fix every cause shown in the evidence and return a new result.

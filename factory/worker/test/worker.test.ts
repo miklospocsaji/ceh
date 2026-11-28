@@ -14,6 +14,7 @@ import { createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, 
 import { createTestDatabase, type TestDatabase } from "@ceh/factory-ledger/testing";
 import { COMMANDS_INSTRUCTION, DESIGN_APPROVAL_INSTRUCTION, MISSING_REQUIREMENT_COMMENT } from "@ceh/factory-orchestrator";
 import { loadRole, type Role } from "@ceh/factory-roles";
+import { yamlLimits } from "@ceh/factory-roles/testing";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { classified, CODE, codeFor, TESTS, testsFor } from "../../orchestrator/test/build-harness.ts";
 import { createFakeBuildRunner, type FakeBuildRunner, type FakeBuildStep } from "../../orchestrator/test/fake-build-runner.ts";
@@ -707,7 +708,7 @@ describe("factory-worker command", () => {
     const question = await w.run(commandFor("/question Why vocab-import?"), [{ result: { answer: "The issue names the import." } }]);
 
     expect(question.code).toBe(WORKER_EXIT.ok);
-    expect(w.calls.at(-1)).toMatchObject({ role: "proposal-author", config: { writable: [], maxTurns: 10 } });
+    expect(w.calls.at(-1)).toMatchObject({ role: "proposal-author", config: { writable: [], maxTurns: yamlLimits("overlays/question.yaml").maxTurns } });
     expect(forge.comments.at(-1)?.body).toContain("The issue names the import.");
     expect(forge.comments.at(-1)?.body).toContain(head);
     expect(taskTokens.successes).toEqual([]);

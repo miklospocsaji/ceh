@@ -58,11 +58,17 @@ export interface ReadGuardOptions {
   role: string;
   /** The work item's worktree; targets resolve against it. */
   worktree: string;
+  /**
+   * A read-only folder the role may also read, given as an absolute path (add-reviewer: the
+   * reviewer's input folder beside the clone). Symlinks are followed as in the worktree.
+   */
+  inputDir?: string | undefined;
 }
 
 export function createReadGuard(options: ReadGuardOptions): HookCallback {
-  const { role, worktree } = options;
-  const deny = (why: string): HookJSONOutput => denial(`role ${role}: ${why}. Reads are limited to the worktree`);
+  const { role, worktree, inputDir } = options;
+  const where = inputDir === undefined ? "the worktree" : "the worktree and the role's input folder";
+  const deny = (why: string): HookJSONOutput => denial(`role ${role}: ${why}. Reads are limited to ${where}`);
 
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
@@ -81,8 +87,9 @@ export function createReadGuard(options: ReadGuardOptions): HookCallback {
     if (target.startsWith("~")) return deny(`${target} is outside the worktree`);
 
     const root = await realpath(worktree);
+    const roots = inputDir === undefined ? [root] : [root, await realpath(inputDir)];
     const lexical = resolve(root, target);
-    if (!isWithin(root, lexical)) return deny(`${target} is outside the worktree`);
+    if (!roots.some((allowed) => isWithin(allowed, lexical))) return deny(`${target} is outside ${where}`);
 
     let real: string | undefined;
     try {
@@ -92,7 +99,7 @@ export function createReadGuard(options: ReadGuardOptions): HookCallback {
       return deny(`${target} cannot be resolved`);
     }
     if (real === undefined) return deny(`${target} is a dangling symlink`);
-    if (!isWithin(root, real)) return deny(`${target} resolves outside the worktree`);
+    if (!roots.some((allowed) => isWithin(allowed, real))) return deny(`${target} resolves outside ${where}`);
     return {};
   };
 }

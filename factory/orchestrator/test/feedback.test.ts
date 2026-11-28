@@ -19,6 +19,7 @@ import {
   type WorkItemRow,
 } from "@ceh/factory-ledger";
 import { AttemptFailed, loadRole, renderPrompt, type Role, type RunRole } from "@ceh/factory-roles";
+import { yamlLimits } from "@ceh/factory-roles/testing";
 import { testTarget } from "@ceh/factory-target/testing";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { approved, awaitApproval, cloudApprover, cloudReviser, type TaskTokens } from "../src/approval.ts";
@@ -443,15 +444,16 @@ describe("/revise refusals", { timeout: 60_000 }, () => {
 
   it("Scenario: Revision over the budget is refused", async () => {
     const workItem = await awaitingProposal();
-    // The proposal cost $4.00 so far; the author's per-attempt budget is $1.50, the target's $5.
-    await f.db.pool.query("UPDATE attempts SET cost_usd_estimate = 4.00 WHERE work_item_id = $1", [workItem.id]);
-    expect(proposalAuthor.maxBudgetUsd).toBe(1.5);
+    // The proposal cost so far plus the author's per-attempt budget (from its YAML) is over the target's $5.
+    const spent = TARGET.budgetUsd - proposalAuthor.maxBudgetUsd / 2;
+    await f.db.pool.query("UPDATE attempts SET cost_usd_estimate = $2 WHERE work_item_id = $1", [workItem.id, spent]);
+    expect(proposalAuthor.maxBudgetUsd).toBe(yamlLimits("proposal-author.yaml").maxBudgetUsd);
     expect(TARGET.budgetUsd).toBe(5);
 
     const outcome = await command(`/revise ${REVISE}`);
 
     expect(outcome.outcome).toBe("refused");
-    expect(replies().at(-1)).toContain("$4.00");
+    expect(replies().at(-1)).toContain(`$${spent.toFixed(2)}`);
     expect(replies().at(-1)).toContain("$5.00");
     expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ state: "open", taskToken: TOKEN });
     expect(taskTokens.successes).toEqual([]);

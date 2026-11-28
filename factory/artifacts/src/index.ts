@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { GatesResult } from "./gates-result.ts";
 import { ProposalResult } from "./proposal-result.ts";
-import { ClassificationResult, DesignResult, ImplementationResult, PlanResult, QuestionAnswer, ReviewResult, TestResult } from "./role-results.ts";
+import { ClassificationResult, CodeReviewResult, DesignResult, ImplementationResult, PlanResult, QuestionAnswer, ReviewResult, TestResult } from "./role-results.ts";
 
 export { Capability, Complexity, ProposalResult } from "./proposal-result.ts";
 export { GATE_CHECKS, GatesResult } from "./gates-result.ts";
@@ -10,6 +10,8 @@ export {
   BUILD_FAILURE_REASONS,
   BuildOutcome,
   ClassificationResult,
+  CodeReviewFinding,
+  CodeReviewResult,
   DesignResult,
   ImplementationResult,
   PlanResult,
@@ -24,6 +26,7 @@ export const resultSchemas: Readonly<Record<string, z.ZodType>> = {
   "gates-result": GatesResult,
   "design-result": DesignResult,
   "review-result": ReviewResult,
+  "code-review-result": CodeReviewResult,
   "plan-result": PlanResult,
   "test-result": TestResult,
   "implementation-result": ImplementationResult,

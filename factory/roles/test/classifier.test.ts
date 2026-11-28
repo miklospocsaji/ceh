@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { renderClassifierPrompt, type ClassifierInput } from "../src/classifier.ts";
 import { loadRole } from "../src/config.ts";
 import { AttemptFailed, createRunner, type Recorder, type WorkItem } from "../src/runner.ts";
+import { yamlLimits } from "../src/testing.ts";
 import { fakeQuery, success } from "./fake-session.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
@@ -51,7 +52,7 @@ function fences(prompt: string): { info: string; body: string }[] {
 }
 
 describe("the failure-classifier config", () => {
-  it("is a worker role with no tools, no writes, 3 turns and the classification schema", async () => {
+  it("is a worker role with no tools, no writes, its YAML's limits and the classification schema", async () => {
     const role = await loadRole("failure-classifier", TARGET);
     expect(role).toMatchObject({
       name: "failure-classifier",
@@ -61,8 +62,7 @@ describe("the failure-classifier config", () => {
       allow: [],
       writable: [],
       skills: [],
-      maxTurns: 3,
-      maxBudgetUsd: 0.05,
+      ...yamlLimits("failure-classifier.yaml"),
       resultSchema: "classification-result",
     });
     expect(role.schema).toBe(ClassificationResult);
@@ -101,6 +101,40 @@ describe("renderClassifierPrompt", () => {
   });
 });
 
+describe("renderClassifierPrompt: a review (add-reviewer)", () => {
+  const review = {
+    changeId: "add-sample",
+    review: {
+      round: 1,
+      findings: [
+        { severity: "major", location: "app/domain/src/word.ts:4", summary: `Counts the empty list as one. ${INJECTION}`, task: "1.1", kind: "code" },
+        { severity: "minor", location: "app/domain/test/word.test.ts", summary: "Name the case.", task: null, kind: "test" },
+      ],
+    },
+  } as const;
+
+  it("fences the findings as untrusted data", () => {
+    const prompt = renderClassifierPrompt(review);
+    const holding = fences(prompt).filter((fence) => fence.body.includes(INJECTION));
+    expect(holding).toHaveLength(1);
+    expect(holding[0]?.info).toMatch(/^untrusted-data /);
+    expect(prompt.split(INJECTION)).toHaveLength(2);
+    expect(holding[0]?.body).toContain("Name the case.");
+    expect(prompt).toContain("add-sample");
+  });
+
+  it("states the precedence: spec-ambiguity, then design-flaw, then bug", () => {
+    const prompt = renderClassifierPrompt(review);
+    const outside = prompt.replace(/^(`{3,})[^\n]*\n[\s\S]*?\n\1$/gm, "");
+    expect(outside).toMatch(/one label for the whole review/i);
+    const at = ["`spec-ambiguity`", "`design-flaw`", "`bug`"].map((kind) => outside.indexOf(kind));
+    expect(at.every((index) => index >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    // It is a review, not a failed gate.
+    expect(prompt).not.toContain("Failed gates");
+  });
+});
+
 describe("the classifier's session", () => {
   const recorder: Recorder = { record: () => Promise.resolve() };
 
@@ -119,7 +153,7 @@ describe("the classifier's session", () => {
     expect(fake.calls).toHaveLength(1);
     expect(fake.calls[0]?.options.tools).toEqual([]);
     expect(fake.calls[0]?.options.allowedTools).toEqual([]);
-    expect(fake.calls[0]?.options.maxTurns).toBe(3);
+    expect(fake.calls[0]?.options.maxTurns).toBe(yamlLimits("failure-classifier.yaml").maxTurns);
     expect(fake.calls[0]?.prompt).toBe(prompt);
   });
 

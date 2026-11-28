@@ -1,16 +1,20 @@
 // The M3 session roles (add-build-roles task 2.12): each config pinned to design.md's table.
 // The classifier's config is pinned in classifier.test.ts, the proposal author's in
 // proposal-author.test.ts.
-import { DesignResult, ImplementationResult, PlanResult, ReviewResult, TestResult } from "@ceh/factory-artifacts";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { CodeReviewResult, DesignResult, ImplementationResult, PlanResult, ReviewResult, TestResult } from "@ceh/factory-artifacts";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadTarget } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
 import { describe, expect, it } from "vitest";
-import { stringify } from "yaml";
+import { parse, stringify } from "yaml";
 import { loadRole, writableFor } from "../src/config.ts";
 import { isWritable } from "../src/guard.ts";
+import { limitMessage } from "../src/limits.ts";
+import { createRunner } from "../src/runner.ts";
+import { yamlLimits } from "../src/testing.ts";
+import { fakeQuery, success } from "./fake-session.ts";
 
 const TARGET = testTarget();
 const ROLES_DIR = resolve(import.meta.dirname, "..");
@@ -54,8 +58,6 @@ const ROLES = [
     tools: EDITING,
     allow: EDITING,
     writable: ["openspec/changes/{changeId}/design.md", "app/contracts/src/**"],
-    maxTurns: 40,
-    maxBudgetUsd: 1.5,
     resultSchema: "design-result",
     schema: DesignResult,
   },
@@ -66,10 +68,18 @@ const ROLES = [
     tools: READ_ONLY,
     allow: READ_ONLY,
     writable: [],
-    maxTurns: 20,
-    maxBudgetUsd: 0.5,
     resultSchema: "review-result",
     schema: ReviewResult,
+  },
+  {
+    name: "reviewer",
+    model: "claude-sonnet-5-5",
+    runsIn: "worker",
+    tools: READ_ONLY,
+    allow: READ_ONLY,
+    writable: [],
+    resultSchema: "code-review-result",
+    schema: CodeReviewResult,
   },
   {
     name: "planner",
@@ -78,8 +88,6 @@ const ROLES = [
     tools: EDITING,
     allow: EDITING,
     writable: ["openspec/changes/{changeId}/tasks.md"],
-    maxTurns: 25,
-    maxBudgetUsd: 0.75,
     resultSchema: "plan-result",
     schema: PlanResult,
   },
@@ -90,8 +98,6 @@ const ROLES = [
     tools: [...EDITING, "Bash"],
     allow: [...EDITING, ...BASH_ALLOWLIST],
     writable: [...(TARGET.writable["test-author"] ?? []), "{taskStubs}"],
-    maxTurns: 40,
-    maxBudgetUsd: 1,
     resultSchema: "test-result",
     schema: TestResult,
   },
@@ -102,8 +108,6 @@ const ROLES = [
     tools: [...EDITING, "Bash"],
     allow: [...EDITING, ...BASH_ALLOWLIST],
     writable: TARGET.writable["implementer"] ?? [],
-    maxTurns: 60,
-    maxBudgetUsd: 1.5,
     resultSchema: "implementation-result",
     schema: ImplementationResult,
   },
@@ -115,7 +119,8 @@ describe("the M3 session roles", () => {
 
     it(`${expected.name}: tools, writable globs, runsIn, model and budget match design.md`, async () => {
       const role = await loadRole(expected.name, TARGET);
-      expect(role).toMatchObject({ ...config, skills: [], authMode: "subscription" });
+      // The limits are read from the role's YAML, never repeated here (D9).
+      expect(role).toMatchObject({ ...config, ...yamlLimits(`${expected.name}.yaml`), skills: [], authMode: "subscription" });
       // Exact lists, not just a superset.
       expect(role.tools).toEqual(config.tools);
       expect(role.allow).toEqual(config.allow);
@@ -134,6 +139,41 @@ describe("the M3 session roles", () => {
   it("the design reviewer has no tool that writes", async () => {
     const role = await loadRole("design-reviewer", TARGET);
     for (const tool of ["Edit", "Write", "Bash", "NotebookEdit"]) expect(role.tools).not.toContain(tool);
+  });
+
+  it("Scenario: Reviewer has only read tools", async () => {
+    const vocab = await loadTarget("vocab");
+    const role = await loadRole("reviewer", vocab);
+    expect(role.tools).toEqual(READ_ONLY);
+    expect(role.allow).toEqual(READ_ONLY);
+    expect(role.writable).toEqual([]);
+    expect(role.runsIn).toBe("worker");
+    expect(role.resultSchema).toBe("code-review-result");
+    expect(role.schema).toBe(CodeReviewResult);
+    expect(role.prompt).not.toContain("{target.");
+    expect(role.prompt).toContain(`\`${vocab.contracts.replace(/\/$/, "")}/\``);
+    for (const glob of [...(vocab.writable["implementer"] ?? []), ...(vocab.writable["test-author"] ?? [])]) expect(role.prompt, glob).toContain(`\`${glob}\``);
+    for (const tool of ["Edit", "Write", "Bash", "NotebookEdit", "WebFetch"]) expect(role.tools).not.toContain(tool);
+  });
+
+  it("the reviewer's prompt starts from the diff and names its input folder's files", async () => {
+    const { prompt } = await loadRole("reviewer", TARGET);
+    for (const file of ["diff.patch", "tasks.json", "gates/", "issue.md", "README.md"]) expect(prompt, file).toContain(file);
+    // It reads each changed file and its callers, not only the hunks, in the section 3 order.
+    expect(prompt).toMatch(/callers/);
+    const order = ["delta specs' scenarios", "Tests that prove", "Code outside the tasks", "isolation rules"].map((text) => prompt.indexOf(text));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // Findings name their task and kind, and minor findings never request changes.
+    for (const text of ["`task`", "`kind`", "`null`", "`code`", "`test`", "`minor`"]) expect(prompt, text).toContain(text);
+  });
+
+  it("the test author's and implementer's prompts say how to treat a review's findings", async () => {
+    for (const name of ["test-author", "implementer"]) {
+      const { prompt } = await loadRole(name, TARGET);
+      expect(prompt, name).toContain("## In a fix round");
+      expect(prompt, name).toContain("Findings of a review of the change as built");
+    }
   });
 
   it("the test author's prompt states the stub rules", async () => {
@@ -263,6 +303,61 @@ describe("roles resolved for a target", () => {
     for (const file of files) {
       const text = readFileSync(join(ROLES_DIR, file), "utf8");
       for (const named of ["app/", ":app", "vocab", "Vocab"]) expect(text, `${file} names ${named}`).not.toContain(named);
+    }
+  });
+});
+
+describe("role limits (D9)", () => {
+  it("Scenario: A changed limit line changes the session", async () => {
+    // Every role, the reviewer among them.
+    expect(repoRoles()).toContain("reviewer");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ceh-limits-")));
+    try {
+      mkdirSync(join(root, "factory/roles"), { recursive: true });
+      for (const name of repoRoles()) {
+        const yamlFile = join(root, "factory/roles", `${name}.yaml`);
+        copyFileSync(join(ROLES_DIR, `${name}.yaml`), yamlFile);
+        copyFileSync(join(ROLES_DIR, `${name}.md`), join(root, "factory/roles", `${name}.md`));
+        // Only the maxTurns line of the copy changes.
+        const before = yamlLimits(`${name}.yaml`);
+        const text = readFileSync(yamlFile, "utf8");
+        const changed = text.replace(/^maxTurns: .*$/m, `maxTurns: ${String(before.maxTurns + 7)}`);
+        expect(changed, name).not.toBe(text);
+        writeFileSync(yamlFile, changed);
+        expect((parse(changed) as { maxTurns: number }).maxTurns).toBe(before.maxTurns + 7);
+
+        const role = await loadRole(name, TARGET, { root });
+        expect(role.maxTurns, name).toBe(before.maxTurns + 7);
+        expect(role.maxBudgetUsd, name).toBe(before.maxBudgetUsd);
+        expect(limitMessage(role, "max-turns"), name).toContain(String(before.maxTurns + 7));
+
+        // The session the runner starts gets the new cap.
+        const fake = fakeQuery(success({}));
+        const runRole = createRunner({ query: fake.query, recorder: { record: () => Promise.resolve() }, env: { PATH: "/usr/bin" }, container: role.runsIn });
+        await runRole(role, { id: "item-1", changeId: "add-sample", worktree: root, issue: { title: "t", body: "b" }, changeFiles: [], specs: [], prompt: "p" }).catch(() => undefined);
+        expect(fake.calls[0]?.options.maxTurns, name).toBe(before.maxTurns + 7);
+        expect(fake.calls[0]?.options.maxBudgetUsd, name).toBe(before.maxBudgetUsd);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("names the role, the limit, its value and the file of a session stopped on a limit", async () => {
+    const implementer = await loadRole("implementer", TARGET);
+    const { maxTurns, maxBudgetUsd } = yamlLimits("implementer.yaml");
+    const turns = limitMessage(implementer, "max-turns");
+    for (const text of ["implementer", "`maxTurns`", String(maxTurns), "`factory/roles/implementer.yaml`"]) expect(turns).toContain(text);
+    const budget = limitMessage(implementer, "budget");
+    for (const text of ["implementer", "`maxBudgetUsd`", `$${maxBudgetUsd.toFixed(2)}`, "`factory/roles/implementer.yaml`"]) expect(budget).toContain(text);
+    // Any other failure is not a limit.
+    for (const reason of ["error", "invalid-result", "green", undefined]) expect(limitMessage(implementer, reason)).toBeUndefined();
+  });
+
+  it("no role prompt states a limit", () => {
+    for (const name of repoRoles()) {
+      const prompt = readFileSync(join(ROLES_DIR, `${name}.md`), "utf8");
+      expect(prompt, name).not.toMatch(/maxTurns|maxBudgetUsd/);
     }
   });
 });

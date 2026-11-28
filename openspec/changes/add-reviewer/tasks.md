@@ -61,28 +61,28 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## Step 2: Artifacts and roles
 
-- [ ] 2.1 Failing tests in `factory/artifacts`. Scenarios:
+- [x] 2.1 Failing tests in `factory/artifacts`. Scenarios:
   - Approve with a major finding is refused
   - Changes requested with minor findings only is refused
   - Design review findings need no task
 
   Also: `BuildInput` accepts `reviewFindings` and `fixRound`.
-- [ ] 2.2 Write `CodeReviewResult` (`code-review-result`) and the build input fields.
-- [ ] 2.3 Failing tests for the role limits (D9). Scenarios:
+- [x] 2.2 Write `CodeReviewResult` (`code-review-result`) and the build input fields.
+- [x] 2.3 Failing tests for the role limits (D9). Scenarios:
   - A changed limit line changes the session
   - Question limits come from their YAML
   - Question session has only read tools
 
   Rewrite `build-roles.test.ts` and `proposal-author.test.ts` to read each role's limits from its YAML.
-- [ ] 2.4 Write `factory/roles/overlays/question.yaml`, read and validated by `questionRole`. Remove `QUESTION_MAX_TURNS` and `QUESTION_BUDGET_USD`; the command handler's budget check reads the YAML. Write `limitMessage(role, reason)`.
-- [ ] 2.5 Failing tests for the read guard and runner. Scenario: Reviewer reads its input folder. Also: the runner passes `additionalDirectories` only when `inputDir` is set.
-- [ ] 2.6 Write `inputDir` in `WorkItem`, the guard's second root and `additionalDirectories`.
-- [ ] 2.7 Failing tests for the reviewer and the prompts. Scenarios:
+- [x] 2.4 Write `factory/roles/overlays/question.yaml`, read and validated by `questionRole`. Remove `QUESTION_MAX_TURNS` and `QUESTION_BUDGET_USD`; the command handler's budget check reads the YAML. Write `limitMessage(role, reason)`.
+- [x] 2.5 Failing tests for the read guard and runner. Scenario: Reviewer reads its input folder. Also: the runner passes `additionalDirectories` only when `inputDir` is set.
+- [x] 2.6 Write `inputDir` in `WorkItem`, the guard's second root and `additionalDirectories`.
+- [x] 2.7 Failing tests for the reviewer and the prompts. Scenarios:
   - Reviewer has only read tools
   - Fix round findings reach the implementer (the build prompt part)
 
   Also: the classifier's review prompt fences the findings and states the precedence.
-- [ ] 2.8 Write `reviewer.yaml` and `reviewer.md` (`design.md`, "The reviewer role"), `overlays/classify-review.md` and its prompt variant, and the findings section of the build roles' prompt. The reviewer's prompt starts from the diff and reads each changed file and its callers in the worktree.
+- [x] 2.8 Write `reviewer.yaml` and `reviewer.md` (`design.md`, "The reviewer role"), `overlays/classify-review.md` and its prompt variant, and the findings section of the build roles' prompt. The reviewer's prompt starts from the diff and reads each changed file and its callers in the worktree.
 
 ## Step 3: Ledger and Forge
 
