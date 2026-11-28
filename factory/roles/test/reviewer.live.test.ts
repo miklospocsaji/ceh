@@ -5,10 +5,11 @@
  * the wrong thing. The expected verdict is `changes-requested`, with a blocker or major finding
  * on task 1.1. The turns and the cost are printed, for `reviewer.yaml`'s limits (D9).
  *
- * Run only with `pnpm test:live`, after the owner confirmed the spend.
+ * Run only with `pnpm test:live`, after the owner confirmed the spend. The summary is also written
+ * to `<tmpdir>/ceh-reviewer-live.json`.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodeReviewResult } from "@ceh/factory-artifacts";
@@ -23,6 +24,8 @@ const TARGET = testTarget();
 const CHANGE_ID = "add-reject-empty-imports";
 const CHANGE = `openspec/changes/${CHANGE_ID}`;
 const SCENARIO = "An empty import is rejected";
+/** Where the run's turns, cost and result are written. */
+const REPORT_FILE = join(tmpdir(), "ceh-reviewer-live.json");
 
 const PROPOSAL = `# Proposal
 
@@ -133,6 +136,9 @@ beforeAll(async () => {
   changed = git(repo, "status", "--porcelain").split("\n").filter((line) => line !== "");
   costs.track("reviewer (seeded empty-list bug)", attempt);
   report("reviewer", attempt, { limits: { maxTurns: role.maxTurns, maxBudgetUsd: role.maxBudgetUsd } });
+  // Also on disk, so the record survives a reporter that drops the console output.
+  const summary = { turns: attempt.result?.num_turns ?? null, costUsd: attempt.costUsd, limits: { maxTurns: role.maxTurns, maxBudgetUsd: role.maxBudgetUsd }, outcome: attempt.outcome instanceof Error ? attempt.outcome.message : attempt.outcome };
+  writeFileSync(REPORT_FILE, `${JSON.stringify(summary, null, 2)}\n`);
 }, 900_000);
 
 afterAll(() => {

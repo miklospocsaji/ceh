@@ -163,9 +163,9 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 - [x] 5.3 Write Review into `run.ts` under `--until pr`, with the fix rounds and the design-flaw path, and update the CLI's help text.
 
   The run loop's Review went in with task 4.8, since OpenPullRequest then refused a work item that Review had not approved; this task added the help text.
-- [ ] 5.4 `reviewer.live.test.ts` (`pnpm test:live`, never in `pnpm check`). One reviewer session on a fixture change with a seeded bug: a function its scenario says rejects an empty list, but which accepts it. The test passes when the result is `changes-requested` with a finding on that task. It prints the turns and cost, for `reviewer.yaml`'s limits. Confirm the spend with the owner first.
+- [x] 5.4 `reviewer.live.test.ts` (`pnpm test:live`, never in `pnpm check`). One reviewer session on a fixture change with a seeded bug: a function its scenario says rejects an empty list, but which accepts it. The test passes when the result is `changes-requested` with a finding on that task. It prints the turns and cost, for `reviewer.yaml`'s limits. Confirm the spend with the owner first.
 
-  Written (`factory/roles/test/reviewer.live.test.ts`, with the role's own limits, in api-key mode); not run yet: it waits for the owner's confirmation of the spend.
+  Result (28 November 2026, two runs the owner confirmed, with the role's own limits in api-key mode): both green. The second run, whose summary the test now also writes to `<tmpdir>/ceh-reviewer-live.json`, took 5 turns and $0.0153 of `reviewer.yaml`'s 25 turns and $0.75. Its verdict was `changes-requested` with two blocker findings on task 1.1: a `code` finding that `importWords` never throws for an empty list, and a `test` finding that the test asserts the opposite of the scenario. The first run's turns and cost were not captured: Vitest printed none of the test's console output, for a reason not found. A review this small leaves the limits far from binding; the seeded-bug run in 7.2 will show a real one.
 - [x] 5.5 Rebuild the worker image and the local build image. Check `pnpm test:docker` stays green.
 
   Result (28 November 2026): `ceh-build-vocab:local` rebuilt; `pnpm test:docker` green, 2 files and 11 tests.
