@@ -33,6 +33,8 @@ export const GatesResult = z.strictObject({
   changeId: z.string().min(1),
   taskId: z.string().min(1),
   passed: z.boolean(),
+  /** Set when the red gate ran in its fix-round form, where the task's tests may already pass (add-reviewer). */
+  fixRound: z.literal(true).optional(),
   checks: z.array(GateCheck),
 });
 

@@ -9,7 +9,8 @@ import { loadTarget } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
 import { describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { loadRole } from "../src/config.ts";
+import { loadRole, writableFor } from "../src/config.ts";
+import { isWritable } from "../src/guard.ts";
 
 const TARGET = testTarget();
 const ROLES_DIR = resolve(import.meta.dirname, "..");
@@ -88,7 +89,7 @@ const ROLES = [
     runsIn: "build",
     tools: [...EDITING, "Bash"],
     allow: [...EDITING, ...BASH_ALLOWLIST],
-    writable: ["app/*/test/**", "app/e2e/**", "{taskStubs}"],
+    writable: [...(TARGET.writable["test-author"] ?? []), "{taskStubs}"],
     maxTurns: 40,
     maxBudgetUsd: 1,
     resultSchema: "test-result",
@@ -100,7 +101,7 @@ const ROLES = [
     runsIn: "build",
     tools: [...EDITING, "Bash"],
     allow: [...EDITING, ...BASH_ALLOWLIST],
-    writable: ["app/*/src/**", "!app/contracts/**", "infra/app-stack.ts", "infra/preview-stack.ts", "infra/app/**"],
+    writable: TARGET.writable["implementer"] ?? [],
     maxTurns: 60,
     maxBudgetUsd: 1.5,
     resultSchema: "implementation-result",
@@ -164,8 +165,28 @@ describe("roles resolved for a target", () => {
       expect(role.prompt, name).not.toContain("{target.");
       expect(JSON.stringify([role.allow, role.writable]), name).not.toContain("{target.");
     }
-    expect(implementer?.prompt).toContain("`app/*/src/**`, `!app/contracts/**`, `infra/app-stack.ts`");
+    expect(implementer?.prompt).toContain("`app/*/src/**`, `!app/contracts/**`, `infra/src/app-stack.ts`");
     expect(architect?.prompt).toContain("files under `app/contracts/src/`");
+  });
+
+  it("Scenario: vocab's implementer writes the app stack but not the base", async () => {
+    const implementer = await loadRole("implementer", await loadTarget("vocab"));
+    const writable = (file: string) => isWritable(file, writableFor(implementer, "add-sample"));
+    for (const file of ["app/api/src/handler.ts", "infra/src/app-stack.ts", "infra/src/app/web.ts"]) expect(writable(file), file).toBe(true);
+    for (const file of ["app/contracts/src/index.ts", "infra/src/base/shared-stack.ts", "infra/bin/app.ts", "infra/config.ts", "infra/scripts/synth.ts"]) {
+      expect(writable(file), file).toBe(false);
+    }
+  });
+
+  it("Scenario: vocab's test author writes app and infra tests", async () => {
+    const testAuthor = await loadRole("test-author", await loadTarget("vocab"));
+    const writable = (file: string, stubs: string[] = []) => isWritable(file, writableFor(testAuthor, "add-sample", stubs));
+    for (const file of ["app/domain/test/import.test.ts", "infra/test/app-stack.test.ts"]) expect(writable(file), file).toBe(true);
+    for (const file of ["app/domain/src/import.ts", "infra/src/app-stack.ts"]) {
+      expect(writable(file), file).toBe(false);
+      // Unless it is one of the task's stubs.
+      expect(writable(file, [file]), file).toBe(true);
+    }
   });
 
   it("follows the target, not vocab's layout", async () => {

@@ -37,25 +37,27 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## Step 1: Target config and gates
 
-- [ ] 1.1 Failing tests in `factory/target` and for `targets/vocab/target.yaml`. Scenarios:
+- [x] 1.1 Failing tests in `factory/target` and for `targets/vocab/target.yaml`. Scenarios:
   - Test paths are lists
   - vocab's implementer writes the app stack but not the base
   - vocab's test author writes app and infra tests
-- [ ] 1.2 Make `unitTestPath` and `coverageTestsDir` non-empty lists in `TargetSchema`, and update `targets/vocab/target.yaml` to `design.md`'s "vocab's target config". Update every reader of the two fields (`targetGates`, the CLI's local target, the build entry point).
-- [ ] 1.3 Failing tests in `factory/gates`. Scenarios:
+- [x] 1.2 Make `unitTestPath` and `coverageTestsDir` non-empty lists in `TargetSchema`, and update `targets/vocab/target.yaml` to `design.md`'s "vocab's target config". Update every reader of the two fields (`targetGates`, the CLI's local target, the build entry point).
+- [x] 1.3 Failing tests in `factory/gates`. Scenarios:
   - Gates run the target's commands
   - Coverage finds tests in every test directory
   - Fix-round test that passes already passes the red gate
   - Fix-round red gate still refuses a test that cannot load
 
   Also: `pnpm gates coverage` takes `--tests` more than once; the text scan finds `*.test.tsx`; `GatesResult` carries `fixRound`.
-- [ ] 1.4 Write it in `factory/gates`:
+- [x] 1.4 Write it in `factory/gates`:
   - the unit paths appended after the reporters
   - coverage over every directory
   - the fix-round form of `redCheck`
   - `fixRound` in `GatesResult`
   - repeatable `--tests`
-- [ ] 1.5 Check vocab's infra tests in vocab's build image (`design.md`, "Risks"). With `pnpm image:build`, run the green gates with `pnpm gates green --target vocab` in a worktree of vocab's `feat/app-foundations`. Do it read-only on vocab: a worktree under the factory home, no push. Record the result here. If `infra/test/` fails for want of a tool, stop and settle it with the owner.
+- [x] 1.5 Check vocab's infra tests in vocab's build image (`design.md`, "Risks"). With `pnpm image:build`, run the green gates with `pnpm gates green --target vocab` in a worktree of vocab's `feat/app-foundations`. Do it read-only on vocab: a worktree under the factory home, no push. Record the result here. If `infra/test/` fails for want of a tool, stop and settle it with the owner.
+
+  Result (28 November 2026): green on `feat/app-foundations` at `969b848`, in `ceh-build-vocab:local` built from this step's tree. After `pnpm install --frozen-lockfile`, the gates ran `pnpm exec vitest run … app/ infra/`: 20 test files and 146 tests passed, the six under `infra/test/` included (`app-stack`, `base-stacks`, `stacks`, `scripts`, `db-bootstrap-handler`, `db-bootstrap-statements`), and the web project's `app/web/test/App.test.tsx`. Typecheck, lint and spec passed too. No tool is missing, so `targets/vocab/build.Dockerfile` is unchanged. One test, `committed-fixtures.test.ts`, runs `git check-ignore`, so it needs the clone's git metadata: it passes in the build container's full clone, and in a worktree only when the main clone's `.git` is reachable.
 
 ## Step 2: Artifacts and roles
 

@@ -11,24 +11,26 @@ commands:
   install: pnpm install --frozen-lockfile
   typecheck: pnpm typecheck
   lint: pnpm lint
-  # A Vitest run: the gates add the reporters and the unit test path.
+  # A Vitest run: the gates add the reporters and the unit test paths.
   unit: pnpm exec vitest run
   specValidate: pnpm exec openspec validate {changeId} --strict --no-interactive
-unitTestPath: app/
-coverageTestsDir: app
+# vocab's vitest.config.ts runs infra/test/ in its node project.
+unitTestPath: [app/, infra/]
+coverageTestsDir: [app, infra]
 # The architect's; the design commit takes this path.
 contracts: app/contracts/src
 writable:
+  # app/e2e/** joins with M4.5's e2e gate.
   test-author:
     - app/*/test/**
-    - app/e2e/**
-  # App and preview stacks only (owner decision, brief section 8). The ! exclusion keeps the
-  # contracts out of app/*/src/**.
+    - infra/test/**
+  # The app and its app stack only (add-app-foundations' layout; docs/m4-review-preview-qa-release.md,
+  # section 8). The ! exclusion keeps the contracts out of app/*/src/**. The base stacks,
+  # infra/bin/**, infra/config.ts and infra/scripts/** match no glob, so no role writes them.
   implementer:
     - app/*/src/**
     - "!app/contracts/**"
-    - infra/app-stack.ts
-    - infra/preview-stack.ts
-    - infra/app/**
+    - infra/src/app-stack.ts
+    - infra/src/app/**
 # Model spend per work item, in USD (brief, section 8). Not enforced before M6.
 budgetUsd: 5

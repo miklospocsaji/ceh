@@ -18,10 +18,15 @@ export type RunGatesOptions = {
   changeId: string;
   task: GatesTask;
   mode: "red" | "green";
+  /**
+   * Red mode in a fix round (add-reviewer): the task's code exists, so its tests may already pass.
+   * Everything else of the red check still holds.
+   */
+  fixRound?: boolean | undefined;
   /** The target's typecheck, lint, unit and spec-validation commands. */
   commands: checks.GateCommands;
-  /** Where coverage looks for tests when Vitest wrote no report: the target's coverage test directory. */
-  coverageTestsDir: string;
+  /** Where coverage looks for tests when Vitest wrote no report: the target's coverage test directories. */
+  coverageTestsDir: readonly string[];
   /** Values to replace with `[redacted]` in every field of the result. */
   secrets?: readonly string[] | undefined;
 };
@@ -62,8 +67,12 @@ function namesScenario(name: string, scenarios: readonly string[]): boolean {
   return scenarios.some((title) => name.includes(`Scenario: ${title}`));
 }
 
-/** The red check: the task's tests exist and fail while they run, and nothing else fails. */
-function redCheck(files: VitestFile[] | null, scenarios: readonly string[]): GateCheck {
+/**
+ * The red check: the task's tests exist and fail while they run, and nothing else fails. In its
+ * fix-round form a test of the task may pass or fail; no test may fail to load and every other
+ * test must still pass.
+ */
+function redCheck(files: VitestFile[] | null, scenarios: readonly string[], fixRound: boolean): GateCheck {
   const started = performance.now();
   if (files === null) {
     return { name: "red", passed: false, exitCode: null, durationMs: 0, output: "Vitest wrote no report; see the unit check's output.\n" };
@@ -71,7 +80,7 @@ function redCheck(files: VitestFile[] | null, scenarios: readonly string[]): Gat
   const isNew = (name: string) => namesScenario(name, scenarios);
   const ran = files.flatMap((file) => file.tests.filter((test) => test.status !== "skipped"));
   const missing = scenarios.filter((title) => !ran.some((test) => test.name.includes(`Scenario: ${title}`)));
-  const passedNew: GateTest[] = files.flatMap((file) =>
+  const passedNew: GateTest[] = fixRound ? [] : files.flatMap((file) =>
     file.tests.filter((test) => test.status === "passed" && isNew(test.name)).map((test) => ({ file: file.file, name: test.name, problem: "passed" as const })),
   );
   const tests = [...loadErrors(files), ...passedNew, ...failedTests(files, isNew)];
@@ -86,7 +95,8 @@ function redCheck(files: VitestFile[] | null, scenarios: readonly string[]): Gat
     }
   }
   const passed = missing.length === 0 && tests.length === 0;
-  if (passed) lines.push(`Every scenario of the task has a test, each fails while it runs, and every other test passes.`);
+  if (passed && fixRound) lines.push(`In a fix round: every scenario of the task has a test that ran, every test file loads, and every other test passes.`);
+  else if (passed) lines.push(`Every scenario of the task has a test, each fails while it runs, and every other test passes.`);
   return { name: "red", passed, exitCode: null, durationMs: Math.round(performance.now() - started), output: `${lines.join("\n")}\n`, missing, tests };
 }
 
@@ -107,7 +117,7 @@ function clean(result: GatesResult, secrets: readonly string[]): GatesResult {
 /**
  * Runs the red or green gates for one task in a worktree. Every check of the mode runs, even
  * after one fails. The checks are the target's own commands, run with a fixed environment (see
- * `checkEnv`); only the tests under its unit test path run.
+ * `checkEnv`); only the tests under its unit test paths run.
  */
 export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
   const { worktree, changeId, task, mode, commands } = options;
@@ -120,17 +130,18 @@ export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
   if (mode === "red") {
     // The unit run itself only has to produce a report: the red check judges its failures.
     results.push(commandCheck("unit", run, files !== null));
-    results.push(redCheck(files, task.scenarios));
+    results.push(redCheck(files, task.scenarios, options.fixRound === true));
   } else {
     const unitCheck = commandCheck("unit", run, run.exitCode === 0 && files !== null);
     results.push(files === null ? unitCheck : { ...unitCheck, tests: [...loadErrors(files), ...failedTests(files)] });
     results.push(commandCheck("spec", await checks.spec(worktree, commands, changeId)));
     const started = performance.now();
-    const coverage = await checkCoverage({ worktree, changeId, scenarios: task.coveredSoFar ?? task.scenarios, report: files ?? undefined, testsDir: options.coverageTestsDir });
+    const coverage = await checkCoverage({ worktree, changeId, scenarios: task.coveredSoFar ?? task.scenarios, report: files ?? undefined, testsDirs: options.coverageTestsDir });
     const output = coverage.passed ? "Every scenario has a test.\n" : coverage.missing.map((title) => `No test names the scenario: ${title}\n`).join("");
     results.push({ name: "coverage", passed: coverage.passed, exitCode: null, durationMs: Math.round(performance.now() - started), output, missing: coverage.missing });
   }
 
-  const result: GatesResult = { mode, changeId, taskId: task.id, passed: results.every((check) => check.passed), checks: results };
+  const fixRound = mode === "red" && options.fixRound === true ? { fixRound: true as const } : {};
+  const result: GatesResult = { mode, changeId, taskId: task.id, passed: results.every((check) => check.passed), ...fixRound, checks: results };
   return GatesResult.parse(clean(result, options.secrets ?? []));
 }

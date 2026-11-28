@@ -85,10 +85,25 @@ describe("target config", () => {
   );
 
   it("refuses a contracts path, unit test path or coverage directory outside the repository's own code", async () => {
-    for (const field of ["contracts", "unitTestPath", "coverageTestsDir"]) {
-      expect((await failure(await rootWith({ vocab: config({ [field]: "../elsewhere" }) }))).field).toBe(field);
-      expect((await failure(await rootWith({ vocab: config({ [field]: "openspec/specs" }) }))).field).toBe(field);
+    for (const path of ["../elsewhere", "openspec/specs"]) {
+      expect((await failure(await rootWith({ vocab: config({ contracts: path }) }))).field).toBe("contracts");
+      for (const field of ["unitTestPath", "coverageTestsDir"]) {
+        expect((await failure(await rootWith({ vocab: config({ [field]: ["app/", path] }) }))).field).toBe(`${field}.1`);
+      }
     }
+  });
+
+  it("Scenario: Test paths are lists", async () => {
+    for (const value of ["app/", []]) {
+      const error = await failure(await rootWith({ vocab: config({ unitTestPath: value }) }));
+      expect(error.target).toBe("vocab");
+      expect(error.field).toBe("unitTestPath");
+      expect(error.message).toContain("target vocab");
+    }
+    expect((await failure(await rootWith({ vocab: config({ coverageTestsDir: "app" }) }))).field).toBe("coverageTestsDir");
+    // Control: lists of paths load, in their order.
+    const loaded = await loadTarget("vocab", { root: await rootWith({ vocab: config({ unitTestPath: ["app/", "infra/"], coverageTestsDir: ["app", "infra"] }) }) });
+    expect(loaded).toMatchObject({ unitTestPath: ["app/", "infra/"], coverageTestsDir: ["app", "infra"] });
   });
 
   it("Scenario: Contracts writable by a build role are refused", async () => {

@@ -39,6 +39,11 @@ describe("GatesResult", () => {
     expect(GatesResult.safeParse({ ...valid, mode: "red", passed: false }).success).toBe(true);
   });
 
+  it("carries fixRound for a fix round's red gate, and only as true", () => {
+    expect(GatesResult.parse({ ...valid, mode: "red", fixRound: true })).toMatchObject({ fixRound: true });
+    expect(GatesResult.safeParse({ ...valid, mode: "red", fixRound: false }).success).toBe(false);
+  });
+
   it("is registered as gates-result", () => {
     expect(resultSchemas["gates-result"]).toBe(GatesResult);
   });

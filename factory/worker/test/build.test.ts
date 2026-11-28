@@ -329,7 +329,7 @@ describe("factory-build", () => {
     });
     expect(result.gates[0]?.secrets).toContain(TOKEN);
     // The gates run the target's commands, and the role was loaded for the target.
-    expect(result.gates[0]).toMatchObject({ commands: { typecheck: "pnpm typecheck", lint: "pnpm lint", unit: "pnpm exec vitest run", unitTestPath: "app/" }, coverageTestsDir: "app" });
+    expect(result.gates[0]).toMatchObject({ commands: { typecheck: "pnpm typecheck", lint: "pnpm lint", unit: "pnpm exec vitest run", unitTestPath: ["app/", "infra/"] }, coverageTestsDir: ["app", "infra"] });
     expect(result.roleTargets).toEqual(["vocab"]);
     expect(result.installCommands).toEqual(["pnpm install --frozen-lockfile"]);
 

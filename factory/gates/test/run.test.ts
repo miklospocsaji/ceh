@@ -90,9 +90,9 @@ describe("runGates", { timeout: 120_000 }, () => {
     const manifest = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as { scripts: Record<string, string> };
     manifest.scripts = { "typecheck:app": "node record.js typecheck:app", "lint:app": "node record.js lint:app", typecheck: "node record.js script-typecheck", lint: "node record.js script-lint" };
     await writeFile(join(dir, "package.json"), JSON.stringify(manifest));
-    const commands = { ...TARGET_GATES.commands, typecheck: "node record.js typecheck --strict", lint: "node record.js lint", unit: "node record.js unit run", unitTestPath: "packages/" };
+    const commands = { ...TARGET_GATES.commands, typecheck: "node record.js typecheck --strict", lint: "node record.js lint", unit: "node record.js unit run", unitTestPath: ["app/", "infra/"] };
 
-    const result = await runGates({ worktree: dir, changeId, task, mode: "green", commands, coverageTestsDir: "app" });
+    const result = await runGates({ worktree: dir, changeId, task, mode: "green", commands, coverageTestsDir: ["app"] });
 
     expect(GatesResult.parse(result)).toEqual(result);
     const ran = (await readFile(join(dir, "ran.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
@@ -100,7 +100,7 @@ describe("runGates", { timeout: 120_000 }, () => {
     expect(ran[0]).toEqual(["typecheck", "--strict"]);
     expect(ran[1]).toEqual(["lint"]);
     expect(ran[2]?.slice(0, 2)).toEqual(["unit", "run"]);
-    expect(ran[2]?.at(-1)).toBe("packages/");
+    expect(ran[2]?.slice(-2)).toEqual(["app/", "infra/"]);
     expect(checkOf(result, "typecheck")).toMatchObject({ passed: true, exitCode: 0 });
     expect(checkOf(result, "lint")).toMatchObject({ passed: true, exitCode: 0 });
     // The stand-in wrote no Vitest report, so the unit check ran and failed for that reason only.
@@ -122,7 +122,7 @@ describe("runGates", { timeout: 120_000 }, () => {
   });
 
   it("runs the unit tests under the target's unit test path only", async () => {
-    const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "green", ...TARGET_GATES, commands: { ...TARGET_GATES.commands, unitTestPath: "factory/" } });
+    const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "green", ...TARGET_GATES, commands: { ...TARGET_GATES.commands, unitTestPath: ["factory/"] } });
     // The fixture's factory test always fails: it runs only when the path names it.
     expect(checkOf(result, "unit")).toMatchObject({ passed: false });
     expect(checkOf(result, "unit").output).toContain("factory/demo");
@@ -173,6 +173,35 @@ describe("runGates", { timeout: 120_000 }, () => {
     expect(red.passed).toBe(false);
     expect(red.output).toContain("add Scenario: Adds two numbers");
     expect(red.tests).toEqual([{ file: "app/demo/test/add.test.ts", name: "add Scenario: Adds two numbers", problem: "failed" }]);
+  });
+
+  it("Scenario: Fix-round test that passes already passes the red gate", async () => {
+    // The green overlay: the task's tests name its scenarios and pass against the existing code.
+    const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "red", fixRound: true, ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result).toMatchObject({ mode: "red", fixRound: true, passed: true });
+    const red = checkOf(result, "red");
+    expect(red).toMatchObject({ passed: true, missing: [], tests: [] });
+    expect(red.output).toContain("fix round");
+  });
+
+  it("Scenario: Fix-round red gate still refuses a test that cannot load", async () => {
+    const result = await runGates({ worktree: await worktree("red", "red-load-error"), changeId, task, mode: "red", fixRound: true, ...TARGET_GATES });
+    expect(result).toMatchObject({ fixRound: true, passed: false });
+    const red = checkOf(result, "red");
+    expect(red.passed).toBe(false);
+    expect(red.output).toContain("app/demo/test/subtract.test.ts");
+    expect(red.tests).toContainEqual({ file: "app/demo/test/subtract.test.ts", name: "", problem: "load-error" });
+  });
+
+  it("the fix-round red gate still needs every scenario's test and every other test to pass", async () => {
+    const withExtra = { ...task, scenarios: [...task.scenarios, "Multiplies two numbers"] };
+    const missing = await runGates({ worktree: await worktree("green"), changeId, task: withExtra, mode: "red", fixRound: true, ...TARGET_GATES });
+    expect(checkOf(missing, "red")).toMatchObject({ passed: false, missing: ["Multiplies two numbers"] });
+    const broken = await runGates({ worktree: await worktree("red", "broken-add"), changeId, task, mode: "red", fixRound: true, ...TARGET_GATES });
+    expect(checkOf(broken, "red").tests).toEqual([{ file: "app/demo/test/add.test.ts", name: "add Scenario: Adds two numbers", problem: "failed" }]);
+    // A run outside a fix round carries no fixRound field.
+    expect(await runGates({ worktree: await worktree("red"), changeId, task, mode: "red", ...TARGET_GATES })).not.toHaveProperty("fixRound");
   });
 
   it("names the scenarios no test names in the red check", async () => {
