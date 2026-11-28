@@ -180,8 +180,29 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## Step 7: In the cloud
 
-- [ ] 7.1 `pnpm infra:diff` with the owner. It should show the state machine's new states and new images, and no replacement of the ledger or any stateful resource. Deploy once the owner confirms it, with no execution paused that must stay unchanged.
+- [x] 7.1 `pnpm infra:diff` with the owner. It should show the state machine's new states and new images, and no replacement of the ledger or any stateful resource. Deploy once the owner confirms it, with no execution paused that must stay unchanged.
+
+  Done by the owner (28 November 2026): the deployed `factory-work-item` has `Review` and `ReviewExit`.
+- [ ] 7.1a Fix: a finished review counts only for the branch head it read. Found in the first try of 7.2 (28 November 2026).
+  - **The gap.** Review reuses a finished reviewer attempt of the current review instead of running the session again (repeat safety, `review.ts`, `review()`), and OpenPullRequest accepts the latest approving review (`open-pr.ts`). Neither checks which commit that review read. An owner push to the change branch after a review, then `/resume`, therefore re-uses the old verdict: the new head is never reviewed, and an approval opens the pull request with the pushed code unreviewed.
+  - **How it showed.** On `vocab` #32 (`add-title-summarise-an-import-per-book`, one task), the owner commented `/abort` when the execution entered Review. The reviewer session took about 6 s and approved with no findings (`review/1/review.json`, 19:37:20 UTC); the `command` task took about 30 s to start, so the abort stopped the execution only in OpenPullRequest (19:37:28 UTC), before any pull request opened. The work item is `aborted`, `stopped_in: reviewing`, with task 1.1 done (`01b2c44`). A push of the seeded bug and a `/resume` now would enter Review, reuse that approval and open the pull request.
+  - **The fix (agreed with the owner).**
+    - Each reviewer attempt gets `storePrefix` = its `work-items/<change-id>/review/<n>` prefix (the column build attempts already use; no migration), and Review writes `<prefix>/commit.txt` with the head the review read (`ReviewInput.commit`), beside `review.json`.
+    - Review reuses a finished reviewer attempt only when its `commit.txt` exists and equals the current branch head. A review with no `commit.txt` (every review written before the fix, #32's included) or with another commit is stale: Review runs a new reviewer attempt. A stale review is not a failed attempt and does not count toward `MAX_REVIEW_ATTEMPTS`; a stale `changes-requested` review that was not routed yet is not routed.
+    - OpenPullRequest refuses an approving review whose `commit.txt` is missing or differs from the branch head (`NotApplicable`), so no pull request opens on an approval of another head.
+    - Check how a stale review should count toward `review_rounds`: a stale `changes-requested` review that was routed (its tasks reopened) still counts; one never routed should not.
+  - **Tests first** (orchestrator, on the work-item fixture), then the code:
+    - add a scenario to the orchestration delta spec, under "Review checks the built change" or a requirement of its own, such as "Scenario: Review of an older head is not reused" (WHEN a review approved, then the owner pushes a commit to the change branch and the work item is resumed in `reviewing`, THEN the reviewer runs again on the new head, and the pull request opens only on that review's approval)
+    - Review reruns the reviewer for a finished review with no `commit.txt`, and for one whose commit is not the head; it reuses one whose commit is the head (the existing repeat test)
+    - OpenPullRequest refuses an approval of another head, and one with no `commit.txt`
+    - `commit.txt` is written beside `review.json`, and the reviewer attempt names its prefix
+  - Update `design.md` ("Review handler", "OpenPullRequest after Review") and ADR 0017 with the rule. Then `pnpm check`, the coverage gate, `pnpm image:build` and `pnpm test:docker`, and a commit.
+  - Deploy with the owner (`pnpm infra:diff` first; it should show new images only). #32's execution is aborted, so nothing is paused across the deploy.
+  - Then 7.2 goes on with #32: the owner pushes the seeded bug (for example, `words` counted as lookups, so duplicates are not collapsed) to `add-title-summarise-an-import-per-book` and comments `/resume`. Adopt enters Review, the old approval is stale, and the reviewer runs on the new head.
 - [ ] 7.2 The proof (section 12): a seeded bug is sent back and fixed in the cloud, on a small `vocab` issue the owner files and labels.
+
+  In progress on `vocab` #32 (see 7.1a): Proposal, Plan and task 1.1 ran in the cloud; the first `/abort` came during Step after the test author's build, so the resume rebuilt the tests; the second came too late to stop the review. Waits for 7.1a.
+  Timing learned: abort while the execution is in Review, not during a build. A resumed build rebuilds the task from the branch head, so the implementer would likely remove a seeded bug before Review sees it.
   - During the last task's build, the owner `/abort`s and pushes a commit with a deliberate bug to the change branch, then `/resume`s.
   - The reviewer requests changes naming the bug; the issue gets the round's comment; the named task is reopened and rebuilt.
   - The second review approves, and the pull request opens with one `COMMENT` review and the review section in its body.
