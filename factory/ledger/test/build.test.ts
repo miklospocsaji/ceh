@@ -77,6 +77,7 @@ describe("tasks", () => {
         status: "pending",
         doneCommit: null,
         planAttemptId,
+        reopenedBy: null,
       },
       expect.objectContaining({
         taskId: "1.2",

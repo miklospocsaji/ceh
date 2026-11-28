@@ -86,13 +86,13 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## Step 3: Ledger and Forge
 
-- [ ] 3.1 Failing ledger tests:
+- [x] 3.1 Failing ledger tests:
   - migration `0008_review.sql`
   - `reopenTask` sets a done task pending with `reopened_by`, and is idempotent for the same attempt
   - `setReviewRounds`, `latestReview` and `listReviews`
   - `storePlan` carries `reopened_by` onto the re-planned row of the same task id
-- [ ] 3.2 Write the migration and the queries.
-- [ ] 3.3 Failing tests, then the code, for `createReview` and `listReviews` in `FakeForge` and `GitHubForge` (an injected `fetch`, as the existing GitHub tests do).
+- [x] 3.2 Write the migration and the queries.
+- [x] 3.3 Failing tests, then the code, for `createReview` and `listReviews` in `FakeForge` and `GitHubForge` (an injected `fetch`, as the existing GitHub tests do).
 
 ## Step 4: Orchestrator
 

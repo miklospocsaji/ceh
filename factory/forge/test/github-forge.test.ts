@@ -119,6 +119,20 @@ describe("GitHubForge", () => {
     expect(found).toEqual({ number: 100, url: `https://github.com/${OWNER}/${REPO}/pull/100`, head: "add-x", base: DEFAULT_BRANCH, title: "add-x", body: "Closes #12" });
   });
 
+  it("posts and lists reviews through the pull request reviews endpoints, with the event COMMENT", async () => {
+    const { api, forge } = setup();
+    api.branches.set("add-x", "1111111111111111111111111111111111111111");
+    const pr = await forge.openPullRequest({ head: "add-x", base: DEFAULT_BRANCH, title: "t", body: "b" });
+    api.requests.length = 0;
+
+    await forge.createReview({ number: pr.number, body: "Review body", event: "COMMENT" });
+    const reviews = await forge.listReviews(pr.number);
+
+    expect(api.requests.map((r) => `${r.method} ${r.path}`)).toEqual([`POST /repos/${OWNER}/${REPO}/pulls/${String(pr.number)}/reviews`, `GET /repos/${OWNER}/${REPO}/pulls/${String(pr.number)}/reviews`]);
+    expect(api.requests[0]?.body).toEqual({ body: "Review body", event: "COMMENT" });
+    expect(reviews).toEqual([{ id: expect.any(Number) as unknown, author: "ceh-app[bot]", body: "Review body", state: "COMMENTED" }]);
+  });
+
   it("finds no pull request once the open one is closed", async () => {
     const { api, forge } = setup();
     api.branches.set("add-x", "3333333333333333333333333333333333333333");

@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { Octokit } from "@octokit/rest";
-import { ForgeError, type CreatedBranch, type Forge, type ForgeErrorKind, type Issue, type IssueComment, type NewPullRequest, type PullRequest, type PushBranchOptions } from "./forge.ts";
+import { ForgeError, type CreatedBranch, type Forge, type ForgeErrorKind, type Issue, type IssueComment, type NewPullRequest, type NewReview, type PullRequest, type PullRequestReview, type PushBranchOptions } from "./forge.ts";
 import type { TokenProvider } from "./github-app.ts";
 
 /** Runs git; GitHubForge uses it only to push. */
@@ -200,6 +200,20 @@ export class GitHubForge implements Forge {
     return found === undefined ? undefined : toPullRequest(found);
   }
 
+  async createReview(review: NewReview): Promise<PullRequestReview> {
+    const { data } = await this.#call(`posting a review on pull request #${String(review.number)}`, () =>
+      this.#octokit.rest.pulls.createReview({ owner: this.#owner, repo: this.#repo, pull_number: review.number, body: review.body, event: review.event }),
+    );
+    return toReview(data);
+  }
+
+  async listReviews(number: number): Promise<PullRequestReview[]> {
+    const data = await this.#call(`listing the reviews of pull request #${String(number)}`, () =>
+      this.#octokit.paginate(this.#octokit.rest.pulls.listReviews, { owner: this.#owner, repo: this.#repo, pull_number: number, per_page: 100 }),
+    );
+    return data.map(toReview);
+  }
+
   #repositoryUrl(): string {
     return `${this.#gitBaseUrl}/${this.#owner}/${this.#repo}.git`;
   }
@@ -261,6 +275,10 @@ interface PullRequestData {
 
 function toPullRequest(data: PullRequestData): PullRequest {
   return { number: data.number, url: data.html_url, head: data.head.ref, base: data.base.ref, title: data.title, body: data.body ?? "" };
+}
+
+function toReview(data: { id: number; user: { login: string } | null; body: string; state: string }): PullRequestReview {
+  return { id: data.id, author: data.user?.login ?? "", body: data.body, state: data.state };
 }
 
 function statusOf(error: unknown): number | undefined {

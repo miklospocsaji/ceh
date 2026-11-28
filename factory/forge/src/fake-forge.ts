@@ -12,7 +12,18 @@
 import { execFile, execFileSync } from "node:child_process";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
-import { ForgeError, type CreatedBranch, type Forge, type NewPullRequest, type PullRequest, type Issue, type IssueComment, type PushBranchOptions } from "./forge.ts";
+import {
+  ForgeError,
+  type CreatedBranch,
+  type Forge,
+  type NewPullRequest,
+  type NewReview,
+  type PullRequest,
+  type PullRequestReview,
+  type Issue,
+  type IssueComment,
+  type PushBranchOptions,
+} from "./forge.ts";
 
 export interface FakeIssue {
   number: number;
@@ -68,6 +79,9 @@ export class FakeForge implements Forge {
   readonly comments: FakeComment[] = [];
   /** Every pull request opened, in order. */
   readonly pullRequests: PullRequest[] = [];
+  /** Every review posted, by pull request number, in order (add-reviewer). */
+  readonly reviews = new Map<number, PullRequestReview[]>();
+  #nextReviewId = 1;
 
   readonly #defaultBranch: string;
   readonly #issues = new Map<number, Issue>();
@@ -209,10 +223,27 @@ export class FakeForge implements Forge {
     return Promise.resolve(found === undefined ? undefined : { ...found });
   }
 
+  /** Posts a review as the bot; a pull request it does not hold is not-found, as on GitHub. */
+  createReview(review: NewReview): Promise<PullRequestReview> {
+    if (!this.pullRequests.some((pr) => pr.number === review.number)) return Promise.reject(pullNotFound(review.number));
+    const posted: PullRequestReview = { id: this.#nextReviewId++, author: this.#botLogin, body: review.body, state: "COMMENTED" };
+    this.reviews.set(review.number, [...(this.reviews.get(review.number) ?? []), posted]);
+    return Promise.resolve({ ...posted });
+  }
+
+  listReviews(number: number): Promise<PullRequestReview[]> {
+    if (!this.pullRequests.some((pr) => pr.number === number)) return Promise.reject(pullNotFound(number));
+    return Promise.resolve((this.reviews.get(number) ?? []).map((review) => ({ ...review })));
+  }
+
   async #headOf(branch: string): Promise<string | undefined> {
     if (this.#remote === undefined) return this.#branches.get(branch);
     return git(this.#remote, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).catch(() => undefined);
   }
+}
+
+function pullNotFound(number: number): ForgeError {
+  return new ForgeError(`pull request #${String(number)} not found`, "not-found", 404);
 }
 
 function notFound(issueNumber: number): ForgeError {
