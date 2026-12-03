@@ -318,3 +318,37 @@ None in the target. The factory's internal contracts change:
 
 - **vocab:** `add-app-foundations` far enough that `infra/test/` and `app/*/test/` exist on `master` before the first M4 work item. The seeded-bug run can use the current tree.
 - **AWS:** a deploy of the stack for the cloud proof, confirmed with the owner (`pnpm infra:diff` first).
+
+## Seeded-bug run (task 7.2, 2026-11-28)
+
+The proof of section 12 of `docs/m4-review-preview-qa-release.md` ran on `vocab` issue [#32](https://github.com/miklospocsaji/vocab/issues/32), "Summarise an import per book" (change `add-title-summarise-an-import-per-book`, `small`, one task). It ended in pull request [#33](https://github.com/miklospocsaji/vocab/pull/33), which was closed unmerged on 2026-12-03 at the owner's request, since the issue was only a test. Times are UTC.
+
+**Executions**
+
+| Execution | Start | End | What happened |
+|---|---|---|---|
+| `issue-32-2b93c8c6-eb5f-11f1-896c-c27471b4fdab` | 19:09:02 | 19:24:19, `ABORTED` | Proposal, approval and Plan; `/abort` in Build, after the test author's first build |
+| `issue-32-resume-7244551531` | 19:27:24 | 19:37:28, `ABORTED` | Task 1.1 built (`01b2c44`) and approved by the reviewer; `/abort` took effect in OpenPullRequest, before a pull request opened. This showed the gap of task 7.1a |
+| `issue-32-resume-7245076464` | 20:10:06 | 20:18:53, `SUCCEEDED` | The proof, on the deployed fix of 7.1a |
+
+**The proof**
+
+1. **The seeded bug.** The owner pushed `70e4d4b` to the change branch: `summariseImport` kept each book's word ids in an array instead of a `Set`, so `wordCount` counted lookups. The owner commented `/resume` at 20:09:23, answered at 20:10:07 (+44 s). Adopt entered Review directly.
+2. **The old approval was not reused.** `review/1/` has no `commit.txt`, as it was written before the fix. The reviewer ran again, and `review/2/commit.txt` is `70e4d4b`.
+3. **Round 1: `changes-requested`.** One blocker of kind `code` on task 1.1, at `summarise.ts:12-26`: `wordCount` counts lookups, not distinct words, and gives 4 instead of 2 for the spec's example. The classifier labelled it `bug`. The round's comment was on the issue at 20:11:26, 2 min 3 s after the `/resume`, and `8cbf75b` unticked task 1.1.
+4. **The fix round.** Step went straight to the implementer, with the finding in its `input.json` (`reviewFindings`, `fixRound: true`). It put the `Set` back, its gates passed, and `c755014` finished the task.
+5. **Round 2: `approve`,** with no findings, on `c755014` (`review/3/commit.txt`).
+6. **The pull request** opened 9 min after the `/resume`, with one `COMMENTED` review by `ceh-app`. Its `## Review` section says "Review approved in round 2" and lists round 1 (`changes-requested`, 1 blocker, `bug`) and round 2 (`approve`, no findings). The stale approval is not in it.
+
+**Cost,** from the pull request's table (`api-key` mode, the SDK's estimate), over all three executions: $0.54.
+
+| Role | Attempts | Estimated cost |
+|---|---:|---:|
+| proposal-author | 1 | $0.16 |
+| planner | 1 | $0.04 |
+| test-author | 2 | $0.11 |
+| implementer | 2 | $0.10 |
+| reviewer | 3 | $0.13 |
+| failure-classifier | 1 | under $0.01 |
+
+**Reviewer limits.** The three reviewer sessions cost $0.13 together, about $0.04 each, of the $0.75 each may spend. Their turns are not known: the factory stores a session's messages only for build attempts, its logs do not name the turns, and the laptop cannot read the ledger. All three finished normally, so within the 25 turns. This change was one small function, so it says little about the limits on a large one; the auth change (task 7.3) will.
