@@ -17,7 +17,52 @@ The stack SHALL take its auth mode, `subscription` or `api-key`, from one deploy
 - **WHEN** the stack's settings are read with the auth mode missing or set to `oauth`
 - **THEN** synthesis fails with an error that names the setting and the two allowed values
 
+### Requirement: The work-item budget follows the auth mode
+The budget check of `/revise` and `/question` SHALL use the target's per-work-item budget for the auth mode the command's session would run in, and SHALL count the estimated cost of all the work item's attempts, whatever mode they ran in. A refusal SHALL name the cost so far, the budget and its mode.
+
+#### Scenario: Subscription budget lets a revision through
+- **WHEN** the owner comments `/revise` with text in `subscription` mode, the work item's estimated cost is $4.00, the author's per-attempt budget is $3.00, and the target's budgets are $20 for `subscription` and $5 for `api-key`
+- **THEN** the revision is applied
+
+#### Scenario: Question over the subscription budget is refused
+- **WHEN** the owner comments `/question` with text in `subscription` mode, the work item's estimated cost is $19.80, the question session's budget is $0.60, and the target's `subscription` budget is $20
+- **THEN** the issue gets a reply naming $19.80, $20.00 and `subscription`, and no session runs
+
 ## MODIFIED Requirements
+
+### Requirement: Revisions are limited
+A `/revise` without text SHALL be refused with a reply. A stage SHALL take at most 5 applied revisions; a 6th `/revise` SHALL be refused with a reply that suggests a new issue. A `/revise` SHALL be refused when the work item's estimated cost so far plus the author's per-attempt budget exceeds the target's per-work-item budget. A refused `/revise` SHALL change nothing.
+
+#### Scenario: Revise without text is refused
+- **WHEN** the owner comments `/revise` with nothing after the verb
+- **THEN** the issue gets a reply saying `/revise` needs the answers or changes wanted, and the approval stays open
+
+#### Scenario: Sixth revision is refused
+- **WHEN** the owner comments `/revise …` on a proposal that has been revised 5 times
+- **THEN** the issue gets a reply saying the limit of 5 revisions is reached and suggesting a new issue, and the approval stays open
+
+#### Scenario: Revision over the budget is refused
+- **WHEN** the command runs in `api-key` mode, the work item's estimated cost is $4.00, the proposal author's per-attempt budget is $3.00 and the target's `api-key` budget is $5
+- **THEN** a `/revise` gets a reply naming the cost so far, the budget and `api-key`, and the approval stays open
+
+### Requirement: Questions are limited and one at a time
+A `/question` without text SHALL be refused. A work item SHALL answer one question at a time: a `/question` while another is being answered SHALL get the busy reply. A stage SHALL take at most 10 questions, and a `/question` SHALL be refused when the work item's cost so far plus the question session's budget exceeds the target's. A failed answer SHALL be a failed attempt with a reply to ask again.
+
+#### Scenario: Question without text is refused
+- **WHEN** the owner comments `/question` with nothing after the verb
+- **THEN** the issue gets a reply saying `/question` needs the question, and no session runs
+
+#### Scenario: Question while another is answered gets the busy reply
+- **WHEN** the owner comments a second `/question` while the first one's answer is being written
+- **THEN** the second gets the busy reply quoting its first line, and only one question session runs
+
+#### Scenario: Eleventh question is refused
+- **WHEN** the owner comments `/question …` on a proposal that has had 10 questions
+- **THEN** the issue gets a reply saying the limit of 10 questions is reached, and no session runs
+
+#### Scenario: Failed answer can be asked again
+- **WHEN** the question session ends without a valid answer
+- **THEN** the question's attempt is recorded as failed, the issue gets a reply saying the question was not answered and can be asked again, and the approval stays open
 
 ### Requirement: Proposal approval waits for the owner
 After a valid proposal is pushed, the execution SHALL pause in Proposal approval. The worker SHALL store the approval's task token in the ledger before it posts the summary comment. The summary SHALL list what M1's summary lists, plus the attempt's tokens, estimated cost and auth mode, and after a revision what changed, and SHALL end with the commands that apply: `/approve`, `/revise` and `/question`.

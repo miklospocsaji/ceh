@@ -8,6 +8,7 @@ See `proposal.md` for the motivation. What exists:
 - **The stack is fixed to `api-key`,** in two places in `infra/factory-stack.ts`: the worker's container settings (shared with the boundary check) and the build's (shared with the build boundary check). Both inject `ANTHROPIC_API_KEY` from `/factory/anthropic-api-key`.
 - **The build container is ready.** `factory/worker/src/build.ts` redacts both credentials' values, and its refusal list holds neither.
 - **Comments and pull requests are ready.** The summary's cost line prints the recorded mode, and the pull request's cost note has a wording for `subscription`, `api-key` and a mix.
+- **Two kinds of budget,** both on the SDK's estimate. A session's `maxBudgetUsd` (role YAML) stops that session. The target's `budgetUsd` is read in one place, `budgetRefusal` in `factory/orchestrator/src/commands/handle.ts`, before a `/revise` or `/question`; it never stops a run. A rule and its test tie the two: three Proposal attempts must fit the work-item budget.
 - **Three test files assume `api-key`:** the two cloud boundary tests, and `build-image.container.test.ts`, which runs inside the build container both locally and on Fargate.
 
 Anthropic's rules, read on 3 December 2026:
@@ -20,10 +21,12 @@ Anthropic's rules, read on 3 December 2026:
 **Goals:**
 - One setting decides the mode of every cloud task, and the tasks hold only that mode's credential.
 - Going back to the API key is one value and a deploy.
+- Budgets that leave room for real work items on the subscription, without raising the work-item budget that guards real money.
 
 **Non-Goals:**
 - Both credentials in one task, or choosing the mode at run time.
-- Any change under `factory/*/src`.
+- Any change to how a session is run or authenticated.
+- Enforcing the work-item budget during a run (M6).
 
 ## Decisions
 
@@ -65,25 +68,57 @@ Nothing new handles a plan's usage limit. From reading the code, not from a run:
 
 A `usage-limit` failure reason, escalating at once with the reset time, would be clearer. It touches the runner, the artifact schema and every state's retry rule, so it is a change of its own if limits turn out to matter. The SDK already reports what it needs (`rate_limit_event`).
 
+### D5. `budgetUsd` holds one amount per mode
+
+```yaml
+budgetUsd:
+  api-key: 5
+  subscription: 20
+```
+
+- Both are required, so a target cannot leave one out by accident. `vocab` is the only target, so the old single number is not accepted as well.
+- `budgetRefusal` picks the amount for the mode the session would run in: `FACTORY_AUTH_MODE` if set, otherwise the author's `authMode`. That is the runner's own rule, `effectiveAuthMode`, which is exported and reused, so the check and the session cannot disagree. The command context carries the environment, so tests set the mode without touching `process.env`.
+- The cost so far counts every attempt, whatever its mode. After a switch to `api-key`, a work item that used $12 on the subscription is refused `/revise` and `/question`. Counting per mode would need a new ledger query for a rare case.
+
+### D6. Session budgets double, in both modes
+
+| Role | Now | New |
+|---|---|---|
+| proposal-author, architect, implementer | $1.50 | $3.00 |
+| test-author | $1.00 | $2.00 |
+| planner, reviewer | $0.75 | $1.50 |
+| design-reviewer | $0.50 | $1.00 |
+| failure-classifier | $0.05 | $0.10 |
+| question sessions | $0.30 | $0.60 |
+
+- **One value for both modes** keeps "one line per limit" (M4, D9). These caps stop a runaway session, which hurts on a subscription too.
+- **Turn caps stay.** A larger session may now stop on `maxTurns` first; the escalation then names that line.
+- **The proposal rule holds for `subscription` only.** Three attempts at $3.00 are $9: within $20, not within $5. The alternatives were to raise the `api-key` budget to at least $9, or to leave the proposal author at $1.50. Both go against the owner's decision (4 December 2026), and `api-key` is now the fallback.
+- **In `api-key` mode a `/revise` is refused once the work item has cost over $2.00,** since $3.00 must still fit in $5. If that mode becomes the normal one again, revisit its budget.
+
 ### ADRs
 
-No new ADR. ADR 0006 is amended: cloud runs use the mode the deployment sets, now `subscription`, with the reason, the accepted risk and the paused Agent SDK credit. ADRs 0008 and 0011 get short amendments, since both name the spend-limited API key as what a cloud leak exposes.
+No new ADR. ADR 0006 is amended: cloud runs use the mode the deployment sets, now `subscription`, with the reason, the accepted risk and the paused Agent SDK credit. ADR 0015 is amended for the budget check per mode and the question budget. ADRs 0008 and 0011 get short amendments, since both name the spend-limited API key as what a cloud leak exposes.
 
 ## Risks / Trade-offs
 
 - **The token leaks from the build container** → accepted by the owner. Nothing new limits it. If it happens, revoke the token in the Claude account and store a new one.
 - **Cloud runs use up the owner's own Claude limits, or the other way round** → `/resume` after the reset, or deploy in `api-key` mode.
 - **The token expires after a year** → every session then fails with an authentication error and the work item escalates. `CLAUDE.md` gets the renewal steps. A new value needs no deploy, because ECS reads the parameter when a task starts.
-- **The estimated cost is no longer money** → the summary and the pull request already name the mode. The budgets still act on the estimate, so a work item can still be refused a command at its $5 budget although nothing is charged.
+- **The estimated cost is no longer money** → the summary and the pull request already name the mode. The budgets still act on the estimate, so a command can be refused at $20 although nothing is charged. That is the guard against a loop that uses up the plan.
 - **Estimates of the two modes differ slightly** → the SDK caches prompts for 1 hour on a subscription and 5 minutes on an API key, and prices the writes differently. Compare tokens, as ADR 0006 says.
+- **Doubled session budgets cost real money in `api-key` mode** → the workspace's $20 monthly limit stays the hard stop.
+- **Larger sessions reach the plan's usage limit sooner** → as above; the turn caps and retry limits are unchanged.
 - **Anthropic changes the terms or the billing** → the setting goes back to `api-key`.
 
 ## Migration Plan
 
 1. The owner runs `claude setup-token` and stores the token as the SecureString `/factory/claude-code-oauth-token` in eu-central-1, with the value kept out of the shell history. This comes first: tasks cannot start while the parameter is missing.
 2. Check that no execution is running or paused. One that is would continue on the new task definitions and mix both modes, which the records handle but which would blur the check in step 5.
-3. `pnpm infra:diff`. Expect the four task definitions, the execution roles' parameter access, and new images, since tests are in the build context.
+3. `pnpm infra:diff`. Expect the four task definitions, the execution roles' parameter access, and new images, which carry the role and target configs.
 4. `pnpm infra:deploy`, with the owner's confirmation, then `pnpm test:cloud`.
 5. One small `vocab` issue to a pull request. Every attempt shows `subscription`, and the factory's workspace in the Anthropic console shows no new spend.
 
-**Rollback:** set `factory:authMode` to `api-key` and deploy. The API key's parameter is never removed.
+Local runs need `pnpm image:build` after the change, since the build image holds the role and target configs.
+
+**Rollback:** set `factory:authMode` to `api-key` and deploy. The API key's parameter is never removed. The budgets need no rollback: the $5 applies again by itself.

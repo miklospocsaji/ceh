@@ -1,5 +1,5 @@
 schema: spec-driven
 created: 2026-12-03
 goal: "M4, support: cloud runs use the owner's Claude subscription instead of the API key, with the
-  auth mode as one deployment setting"
+  auth mode as one deployment setting, a work-item budget per mode and doubled session budgets"
 x-complexity: large
