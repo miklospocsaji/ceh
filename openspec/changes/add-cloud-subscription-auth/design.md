@@ -122,3 +122,31 @@ No new ADR. ADR 0006 is amended: cloud runs use the mode the deployment sets, no
 Local runs need `pnpm image:build` after the change, since the build image holds the role and target configs.
 
 **Rollback:** set `factory:authMode` to `api-key` and deploy. The API key's parameter is never removed. The budgets need no rollback: the $5 applies again by itself.
+
+## Cloud results
+
+Times are UTC, 2026-12-04. The owner ran both deploys, with no execution running.
+
+- **First deploy** (16:58). All four task definitions hold `CLAUDE_CODE_OAUTH_TOKEN` and not `ANTHROPIC_API_KEY`, with `FACTORY_AUTH_MODE=subscription`: worker and boundary check at revision 16, build and build boundary check at revision 10.
+- **First run of 5.3** (16:59): 4 of 5 tests passed. "Build boundaries hold in Fargate" failed because the test expected the token in the environment of the session's Bash commands, and the CLI withholds it (D3). The session itself succeeded on the token. The test and the scenario were corrected, and the corrected test passed in the build image on local Docker in `subscription` mode.
+- **Second deploy** (20:11), with the corrected test in the images: revisions 17 and 11, the same credentials.
+- **Second run of 5.3** (20:13): 3 files, 5 tests passed in 131 s, including "Boundaries hold in Fargate" and "Build boundaries hold in Fargate". The files were `boundaries.cloud.test.ts`, `build-boundaries.cloud.test.ts` and `webhook.cloud.test.ts`; `resume.cloud.test.ts` and `stop.cloud.test.ts` were not run.
+
+### Proof run (task 5.4)
+
+`vocab` issue [#39](https://github.com/miklospocsaji/vocab/issues/39), "List the words looked up more than once" (change `add-list-the-words-looked-up-more-than`, `small`, one task), ended in pull request [#41](https://github.com/miklospocsaji/vocab/pull/41).
+
+- **Execution:** `issue-39-13915638-f020-11f1-9799-e55df5c4d8c3`, 20:20:00 to 20:42:39, `SUCCEEDED`, with about 4 minutes of it waiting for the approval. Every role needed one attempt, and Review approved in round 1 with no findings.
+- **Auth mode:** the proposal summary says `subscription`. The pull request's cost note says "Every attempt ran in `subscription` mode, so no money was charged per token." Both build sessions' `messages.jsonl` report `apiKeySource: none`, so neither used an API key.
+- **Anthropic console:** the factory's workspace shows no spend for the run (checked by the owner).
+- **Tokens:** 321,312 (input 40, output 11,790, cache read 220,454, cache write 89,028).
+- **Estimated cost:** $0.63, of the $20 `subscription` budget.
+
+| Role | Attempts | Estimated cost |
+|---|---:|---:|
+| proposal-author | 1 | $0.25 |
+| planner | 1 | $0.08 |
+| test-author | 1 | $0.15 |
+| implementer | 1 | $0.09 |
+| reviewer | 1 | $0.06 |
+| **Total** | 5 | **$0.63** |
