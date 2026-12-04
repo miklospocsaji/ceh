@@ -364,7 +364,7 @@ The first real work item through Review: `vocab` issue [#34](https://github.com/
 3. **Review.** Round 1, on `7eb4f38` (`review/1/commit.txt`), took 57 s as a state and answered `approve` with three minor findings, so there was no fix round:
    - task 1.3: the `UserPoolId` and `UserPoolClientId` outputs that the design promises are missing;
    - task 1.4: the test of `config.json` does not assert its exact keys, as the design promises;
-   - task 1.6: in dev StrictMode the sign-in callback runs twice, and the second run signs the user out.
+   - task 1.6: in dev StrictMode the sign-in callback runs twice, and the second run signs the user out. This one is a false alarm: the effect runs twice, but its `cancelled` check stops the first run before the callback. A temporary test under StrictMode saw one callback, and the user stayed signed in.
 
 **Cost,** from the pull request's table (`api-key` mode, the SDK's estimate): $3.64, of the target's $5 per work item.
 
@@ -386,4 +386,4 @@ The first real work item through Review: `vocab` issue [#34](https://github.com/
 - **Fix:** [#36](https://github.com/miklospocsaji/vocab/pull/36), written outside the factory and merged on 2026-12-04, passes `client_id`, tests the URL the real `UserManager` builds, and corrects the design. The owner redeployed `test` (`372adfe`) and confirmed that signing out works.
 - **For the rest of M4:** this is the kind of bug that the test deploy and QA are for. Signing out on the deployed `test` environment is a good case for QA to cover.
 
-**Archive.** The owner archived the change in `vocab` with [#37](https://github.com/miklospocsaji/vocab/pull/37) on 2026-12-04. The reviewer's three minor findings were not part of #36 and are still open.
+**Archive.** The owner archived the change in `vocab` with [#37](https://github.com/miklospocsaji/vocab/pull/37) on 2026-12-04. The reviewer's minor findings were not part of #36. The two real ones, on tasks 1.3 and 1.4, are fixed in [#38](https://github.com/miklospocsaji/vocab/pull/38), opened the same day, also outside the factory.
