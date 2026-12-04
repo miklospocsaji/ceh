@@ -3,4 +3,4 @@
 # the only place the limits are set: the session, the command handler's budget check and the
 # limit message all read them from here.
 maxTurns: 10
-maxBudgetUsd: 0.3
+maxBudgetUsd: 0.6

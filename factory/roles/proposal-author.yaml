@@ -25,7 +25,8 @@ writable:
   - openspec/changes/{changeId}/.openspec.yaml
 skills: []
 maxTurns: 30
-# Times the three Proposal attempts, within the $5 work-item limit.
-maxBudgetUsd: 1.5
+# Times the three Proposal attempts, within the target's work-item budget for subscription mode;
+# not within the api-key one (add-cloud-subscription-auth design, D6).
+maxBudgetUsd: 3
 resultSchema: proposal-result
 authMode: subscription

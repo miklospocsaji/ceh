@@ -207,7 +207,7 @@ function sandboxFor(role: Role, item: WorkItem): NonNullable<Options["sandbox"]>
 }
 
 /** FACTORY_AUTH_MODE if set, otherwise the role's config. The value is not echoed, in case a secret was set there by mistake. */
-function effectiveAuthMode(role: Role, env: Record<string, string | undefined>): RoleConfig["authMode"] {
+export function effectiveAuthMode(role: Pick<Role, "authMode">, env: Record<string, string | undefined>): RoleConfig["authMode"] {
   const override = env["FACTORY_AUTH_MODE"];
   if (override === undefined) return role.authMode;
   if (override === "api-key" || override === "subscription") return override;

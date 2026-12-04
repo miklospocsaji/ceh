@@ -5,7 +5,7 @@
  * the cost figures, the commit read and the question session's answer. No error message ever
  * reaches a reply.
  */
-import type { WorkItemRow } from "@ceh/factory-ledger";
+import type { AuthMode, WorkItemRow } from "@ceh/factory-ledger";
 import { KNOWN_VERBS, type Command, type KnownVerb } from "./parse.ts";
 
 /** How much of a command's first line a reply quotes. */
@@ -166,8 +166,8 @@ export function questionLimitReply(command: Command, workItem: WorkItemRow, stag
   return `${quote(command)}\n\n${capital(subject(stage, workItem))} has reached the limit of ${String(limit)} questions, so no session ran. Reply \`/approve\` or \`/revise\`. The approval is still open.`;
 }
 
-export function overBudgetReply(command: Command, costUsd: number, sessionUsd: number, budgetUsd: number): string {
-  return `${quote(command)}\n\nThe work item's estimated cost so far is ${usd(costUsd)}. With this session's budget of ${usd(sessionUsd)} it could exceed the target's budget of ${usd(budgetUsd)} per work item, so your \`/${command.written}\` was not applied. The approval is still open.`;
+export function overBudgetReply(command: Command, costUsd: number, sessionUsd: number, budgetUsd: number, authMode: AuthMode): string {
+  return `${quote(command)}\n\nThe work item's estimated cost so far is ${usd(costUsd)}. With this session's budget of ${usd(sessionUsd)} it could exceed the target's budget of ${usd(budgetUsd)} per work item in \`${authMode}\` mode, so your \`/${command.written}\` was not applied. The approval is still open.`;
 }
 
 export function revisedReply(workItem: WorkItemRow, stage: StageName): string {

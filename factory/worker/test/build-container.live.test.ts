@@ -1,7 +1,8 @@
 /**
  * The Bash boundaries inside the build container (add-build-roles task 2.14). Builds vocab's
  * build image and runs `build-image.container.test.ts` in it, in a container started
- * with no added capabilities and Docker's default seccomp profile, in api-key mode. The container
+ * with no added capabilities and Docker's default seccomp profile, in api-key mode; the cloud run
+ * of the same file covers the deployed mode (add-cloud-subscription-auth design, D3). The container
  * gets the API key, and also the OAuth token and decoy factory and AWS credentials, so the test
  * can show that a session sees only the effective mode's credential. Values reach the container
  * through the environment only, and no value is printed. Needs Docker and ANTHROPIC_API_KEY in

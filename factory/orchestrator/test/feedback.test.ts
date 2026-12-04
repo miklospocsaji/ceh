@@ -19,7 +19,6 @@ import {
   type WorkItemRow,
 } from "@ceh/factory-ledger";
 import { AttemptFailed, loadRole, renderPrompt, type Role, type RunRole } from "@ceh/factory-roles";
-import { yamlLimits } from "@ceh/factory-roles/testing";
 import { testTarget } from "@ceh/factory-target/testing";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { approved, awaitApproval, cloudApprover, cloudReviser, type TaskTokens } from "../src/approval.ts";
@@ -87,19 +86,23 @@ function fake(steps: FakeStep[]): { runRole: RunRole; calls: FakeCall[] } {
   return createFakeRoleRunner(new LedgerRecorder(f.db.pool), steps);
 }
 
-function commandContext(runRole: RunRole = fake([]).runRole): CommandContext {
+type Env = NonNullable<CommandContext["env"]>;
+
+/** With no FACTORY_AUTH_MODE in `env`, sessions run in the authors' own mode, `subscription`. */
+function commandContext(runRole: RunRole = fake([]).runRole, env: Env = {}): CommandContext {
   return {
     ...base(),
     approve: cloudApprover({ ...base(), taskTokens }),
     revise: cloudReviser({ ...base(), taskTokens }),
     question: { runRole, proposalAuthor, architect, home: f.root },
+    env,
   };
 }
 
 /** Seeds the owner's comment on the forge and handles it as the `command` task would. */
-async function command(body: string, runRole?: RunRole): Promise<CommandOutcome> {
+async function command(body: string, runRole?: RunRole, env?: Env): Promise<CommandOutcome> {
   const { id } = f.forge.addComment({ issueNumber: ISSUE.number, author: OWNER, body });
-  return handleCommand(commandContext(runRole), ISSUE.number, id);
+  return handleCommand(commandContext(runRole, env), ISSUE.number, id);
 }
 
 function proposalContext(runRole: RunRole): ProposalContext {
@@ -137,6 +140,12 @@ async function awaitingDesign(): Promise<WorkItemRow> {
   if (designed.kind !== "advance") throw new Error("design did not advance");
   await awaitApproval(base(), designed.workItem, TOKEN, "design");
   return designed.workItem;
+}
+
+/** Makes the work item's one attempt so far cost `usd`. */
+async function spend(workItem: WorkItemRow, usd: number): Promise<void> {
+  await f.db.pool.query("UPDATE attempts SET cost_usd_estimate = $2 WHERE work_item_id = $1", [workItem.id, usd]);
+  expect(await workItemCost(f.db.pool, workItem.id)).toBe(usd);
 }
 
 /** The proposal author's revision step: an edited proposal.md, and a result that says what changed. */
@@ -444,19 +453,34 @@ describe("/revise refusals", { timeout: 60_000 }, () => {
 
   it("Scenario: Revision over the budget is refused", async () => {
     const workItem = await awaitingProposal();
-    // The proposal cost so far plus the author's per-attempt budget (from its YAML) is over the target's $5.
-    const spent = TARGET.budgetUsd - proposalAuthor.maxBudgetUsd / 2;
-    await f.db.pool.query("UPDATE attempts SET cost_usd_estimate = $2 WHERE work_item_id = $1", [workItem.id, spent]);
-    expect(proposalAuthor.maxBudgetUsd).toBe(yamlLimits("proposal-author.yaml").maxBudgetUsd);
-    expect(TARGET.budgetUsd).toBe(5);
+    // The attempt ran on the subscription; its cost counts all the same.
+    await spend(workItem, 4);
+    expect((await listAttempts(f.db.pool, workItem.id)).map((attempt) => attempt.authMode)).toEqual(["subscription"]);
 
-    const outcome = await command(`/revise ${REVISE}`);
+    const outcome = await command(`/revise ${REVISE}`, undefined, { FACTORY_AUTH_MODE: "api-key" });
 
     expect(outcome.outcome).toBe("refused");
-    expect(replies().at(-1)).toContain(`$${spent.toFixed(2)}`);
-    expect(replies().at(-1)).toContain("$5.00");
+    const reply = replies().at(-1) ?? "";
+    expect(reply).toContain("$4.00");
+    expect(reply).toContain("$5.00");
+    expect(reply).toContain("`api-key`");
+    expect(reply).not.toContain("`subscription`");
     expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ state: "open", taskToken: TOKEN });
     expect(taskTokens.successes).toEqual([]);
+  });
+
+  it.each([
+    ["FACTORY_AUTH_MODE", { FACTORY_AUTH_MODE: "subscription" }],
+    ["the author's own mode", {}],
+  ])("Scenario: Subscription budget lets a revision through (from %s)", async (_source, env) => {
+    const workItem = await awaitingProposal();
+    await spend(workItem, 4);
+
+    const outcome = await command(`/revise ${REVISE}`, undefined, env);
+
+    expect(outcome.outcome).toBe("applied");
+    expect(taskTokens.successes).toEqual([{ taskToken: TOKEN, output: JSON.stringify({ decision: "revise" }) }]);
+    expect((await current()).state).toBe("proposal");
   });
 
   it("reopens the approval and restores the state when resuming fails", async () => {
@@ -605,6 +629,22 @@ describe("/question", { timeout: 60_000 }, () => {
     expect(outcome.outcome).toBe("refused");
     expect(runner.calls).toEqual([]);
     expect(replies().at(-1)).toMatch(/limit of 10 questions/i);
+  });
+
+  it("Scenario: Question over the subscription budget is refused", async () => {
+    const workItem = await awaitingProposal();
+    await spend(workItem, 19.8);
+    const runner = fake([]);
+
+    const outcome = await command("/question Why?", runner.runRole, { FACTORY_AUTH_MODE: "subscription" });
+
+    expect(outcome.outcome).toBe("refused");
+    expect(runner.calls).toEqual([]);
+    const reply = replies().at(-1) ?? "";
+    expect(reply).toContain("$19.80");
+    expect(reply).toContain("$20.00");
+    expect(reply).toContain("`subscription`");
+    expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ state: "open", taskToken: TOKEN });
   });
 
   it("Scenario: Failed answer can be asked again", async () => {

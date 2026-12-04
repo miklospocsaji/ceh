@@ -106,6 +106,25 @@ describe("target config", () => {
     expect(loaded).toMatchObject({ unitTestPath: ["app/", "infra/"], coverageTestsDir: ["app", "infra"] });
   });
 
+  it.each([
+    ["a single number", 5, "budgetUsd"],
+    ["no subscription amount", { "api-key": 5 }, "budgetUsd.subscription"],
+    ["no api-key amount", { subscription: 20 }, "budgetUsd.api-key"],
+    ["an amount of zero", { "api-key": 5, subscription: 0 }, "budgetUsd.subscription"],
+    ["an unknown mode", { "api-key": 5, subscription: 20, oauth: 20 }, "budgetUsd"],
+  ])("Scenario: Budget without both auth modes is refused (%s)", async (_what, budgetUsd, field) => {
+    const error = await failure(await rootWith({ vocab: config({ budgetUsd }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe(field);
+    expect(error.message).toContain("target vocab: invalid budgetUsd");
+  });
+
+  it("loads a budget per auth mode", async () => {
+    const budgetUsd = { "api-key": 7.5, subscription: 30 };
+    expect((await loadTarget("vocab", { root: await rootWith({ vocab: config({ budgetUsd }) }) })).budgetUsd).toEqual(budgetUsd);
+    expect((await loadTarget("vocab")).budgetUsd).toEqual({ "api-key": 5, subscription: 20 });
+  });
+
   it("Scenario: Contracts writable by a build role are refused", async () => {
     const error = await failure(
       await rootWith({ vocab: config({ contracts: "app/contracts/src", writable: { ...TEST_TARGET_CONFIG.writable, implementer: ["app/*/src/**"] } }) }),

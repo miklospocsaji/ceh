@@ -51,7 +51,7 @@ import {
   type Stage,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
+import { effectiveAuthMode, questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
 import type { Approver, Reviser } from "../approval.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
@@ -111,6 +111,8 @@ export interface CommandContext extends HandlerContext {
   /** Applies a `/revise` that passed its checks: SendTaskSuccess with the decision `revise` in the cloud, the state alone locally. */
   revise: Reviser;
   question: QuestionContext;
+  /** Where the budget check reads FACTORY_AUTH_MODE, as the sessions' runner does; defaults to `process.env`, as there. */
+  env?: Record<string, string | undefined>;
 }
 
 /** A comment the task must not act on; the worker exits 2. */
@@ -382,7 +384,7 @@ async function decideApprove(ctx: CommandContext, workItem: WorkItemRow | undefi
 /**
  * `/revise` (add-approval-feedback design, "Command handler: /revise"): refused without text,
  * after the stage's 5th applied revision, or when the cost so far plus the author's per-attempt
- * budget exceeds the target's; otherwise the reviser closes the approval as `revise`, moves the
+ * budget exceeds the target's for the auth mode; otherwise the reviser closes the approval as `revise`, moves the
  * work item back and resumes the execution.
  */
 async function decideRevise(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined): Promise<Decision> {
@@ -394,7 +396,8 @@ async function decideRevise(ctx: CommandContext, command: Command, workItem: Wor
   if (command.text === "") return { outcome: "refused", reply: reviseNeedsTextReply(command) };
   const revisions = (await stageComments(ctx.db, workItem.id, stage)).filter((comment) => comment.verb === "revise");
   if (revisions.length >= MAX_REVISIONS) return { outcome: "refused", reply: revisionLimitReply(command, workItem, stage, MAX_REVISIONS) };
-  const overBudget = await budgetRefusal(ctx, command, workItem, authorOf(ctx, stage).maxBudgetUsd);
+  const author = authorOf(ctx, stage);
+  const overBudget = await budgetRefusal(ctx, command, workItem, author, author.maxBudgetUsd);
   if (overBudget !== undefined) return overBudget;
 
   const result = await ctx.revise(workItem, ctx.target.owner, ctx.db);
@@ -428,10 +431,10 @@ async function decideQuestion(ctx: CommandContext, command: Command, workItem: W
   }
   const asked = (await stageQuestions(ctx.db, workItem.id, stage)).filter(({ attempt }) => attempt?.outcome !== "failed");
   if (asked.length >= MAX_QUESTIONS) return { outcome: "refused", reply: questionLimitReply(command, workItem, stage, MAX_QUESTIONS) };
-  const overBudget = await budgetRefusal(ctx, command, workItem, questionLimits().maxBudgetUsd);
+  const author = authorOf(ctx, stage);
+  const overBudget = await budgetRefusal(ctx, command, workItem, author, questionLimits().maxBudgetUsd);
   if (overBudget !== undefined) return overBudget;
 
-  const author = authorOf(ctx, stage);
   const approval = await findOpenApproval(ctx.db, workItem.id);
   const attempt = await openAttempt(ctx.db, { workItemId: workItem.id, state: `${stage}-question`, role: author.name, commentIds: [recorded.id] });
   return { outcome: "applied", reply: undefined, question: { command, workItem, stage, author, attempt, approvalId: approval?.id } };
@@ -448,11 +451,17 @@ async function notAwaiting(ctx: CommandContext, workItem: WorkItemRow | undefine
   return undefined;
 }
 
-/** The refusal when the work item's cost so far plus a session's budget exceeds the target's budget. */
-async function budgetRefusal(ctx: CommandContext, command: Command, workItem: WorkItemRow, sessionUsd: number): Promise<Decision | undefined> {
+/**
+ * The refusal when the work item's cost so far plus a session's budget exceeds the target's budget
+ * for the auth mode `author`'s session would run in. The cost counts every attempt, whatever its
+ * mode (add-cloud-subscription-auth design, D5).
+ */
+async function budgetRefusal(ctx: CommandContext, command: Command, workItem: WorkItemRow, author: Role, sessionUsd: number): Promise<Decision | undefined> {
+  const authMode = effectiveAuthMode(author, ctx.env ?? process.env);
+  const budgetUsd = ctx.target.budgetUsd[authMode];
   const cost = await workItemCost(ctx.db, workItem.id);
-  if (cost + sessionUsd <= ctx.target.budgetUsd) return undefined;
-  return { outcome: "refused", reply: overBudgetReply(command, cost, sessionUsd, ctx.target.budgetUsd) };
+  if (cost + sessionUsd <= budgetUsd) return undefined;
+  return { outcome: "refused", reply: overBudgetReply(command, cost, sessionUsd, budgetUsd, authMode) };
 }
 
 function stageOf(workItem: WorkItemRow): Stage {

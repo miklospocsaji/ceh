@@ -309,7 +309,7 @@ describe("proposal-author budget", () => {
     for (const name of names) {
       const target = await loadTarget(name);
       const role = await loadRole("proposal-author", target);
-      expect(role.maxBudgetUsd * MAX_PROPOSAL_ATTEMPTS, name).toBeLessThanOrEqual(target.budgetUsd);
+      expect(role.maxBudgetUsd * MAX_PROPOSAL_ATTEMPTS, name).toBeLessThanOrEqual(target.budgetUsd.subscription);
     }
   });
 });

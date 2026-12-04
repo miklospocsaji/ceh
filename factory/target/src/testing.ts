@@ -20,7 +20,7 @@ export const TEST_TARGET_CONFIG = {
     "test-author": ["app/*/test/**", "infra/test/**"],
     implementer: ["app/*/src/**", "!app/contracts/**", "infra/src/app-stack.ts", "infra/src/app/**"],
   },
-  budgetUsd: 5,
+  budgetUsd: { "api-key": 5, subscription: 20 },
 } as const satisfies Target;
 
 /** The test target with `overrides` applied, checked by the schema like a loaded one. */

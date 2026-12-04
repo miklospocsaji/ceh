@@ -14,8 +14,8 @@ import { REVIEW_TIMEOUT_SECONDS } from "@ceh/factory-orchestrator/state-machine"
 import { WEBHOOK_ENV } from "@ceh/factory-orchestrator/webhook-env";
 import { testTarget } from "@ceh/factory-target/testing";
 import { workerConfig } from "@ceh/factory-worker/config";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BOUNDARY_CHECK_TARGET, FactoryStack, factoryContext, PARAMETERS, STATE_MACHINE_NAME, WORKER_CONTAINER } from "../factory-stack.ts";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { BOUNDARY_CHECK_TARGET, FactoryStack, factoryContext, PARAMETERS, STATE_MACHINE_NAME, WORKER_CONTAINER, type AuthMode } from "../factory-stack.ts";
 
 const ACCOUNT = "123456789012";
 const REGION = "eu-central-1";
@@ -24,24 +24,66 @@ const REPO_ROOT = join(import.meta.dirname, "../..");
 const GITHUB = { appId: 5586098, installationId: 177972181, slug: "ceh-app" };
 const TARGET = testTarget();
 
+const AUTH_MODES = ["subscription", "api-key"] as const;
+/** Each mode's model credential: the container's secret and the parameter it comes from. */
+const CREDENTIALS = {
+  subscription: { secret: "CLAUDE_CODE_OAUTH_TOKEN", parameter: "/factory/claude-code-oauth-token" },
+  "api-key": { secret: "ANTHROPIC_API_KEY", parameter: "/factory/anthropic-api-key" },
+} as const;
+const TASK_OUTPUTS = ["WorkerTaskDefinitionArn", "BoundaryCheckTaskDefinitionArn", "BuildTaskDefinitionArn", "BuildBoundaryCheckTaskDefinitionArn"];
+
 type Resource = { Type: string; Properties?: Record<string, unknown> };
 
+interface Synthesis {
+  outdir: string;
+  stack: FactoryStack;
+  template: Template;
+  resources: Record<string, Resource>;
+}
+
+/** The stack, synthesised once per auth mode; the tests read the one `use` selected. */
+let syntheses: Record<AuthMode, Synthesis>;
 let outdir: string;
 let stack: FactoryStack;
 let template: Template;
 let resources: Record<string, Resource>;
 
+function synthesise(authMode: AuthMode): Synthesis {
+  const directory = mkdtempSync(join(tmpdir(), "factory-stack-"));
+  const app = new App({ outdir: directory, context: { "aws:cdk:bundling-stacks": [] } });
+  const synthesised = new FactoryStack(app, "Factory", { env: { account: ACCOUNT, region: REGION }, target: TARGET, github: GITHUB, authMode, budgetEmail: BUDGET_EMAIL });
+  const result = Template.fromStack(synthesised);
+  return { outdir: directory, stack: synthesised, template: result, resources: (result.toJSON() as { Resources?: Record<string, Resource> }).Resources ?? {} };
+}
+
+function use(authMode: AuthMode): void {
+  ({ outdir, stack, template, resources } = syntheses[authMode]);
+}
+
 beforeAll(() => {
-  outdir = mkdtempSync(join(tmpdir(), "factory-stack-"));
-  const app = new App({ outdir, context: { "aws:cdk:bundling-stacks": [] } });
-  stack = new FactoryStack(app, "Factory", { env: { account: ACCOUNT, region: REGION }, target: TARGET, github: GITHUB, budgetEmail: BUDGET_EMAIL });
-  template = Template.fromStack(stack);
-  resources = (template.toJSON() as { Resources?: Record<string, Resource> }).Resources ?? {};
+  syntheses = { subscription: synthesise("subscription"), "api-key": synthesise("api-key") };
+});
+
+// The committed mode, unless the test selects one.
+beforeEach(() => {
+  use("subscription");
 });
 
 afterAll(() => {
-  rmSync(outdir, { recursive: true, force: true });
+  for (const synthesis of Object.values(syntheses)) rmSync(synthesis.outdir, { recursive: true, force: true });
 });
+
+/** A scope whose context is complete but for the auth mode, which is `authMode`; unset if undefined. */
+function contextWith(authMode: string | undefined): Stack {
+  const context = {
+    "factory:githubAppId": GITHUB.appId,
+    "factory:githubAppInstallationId": GITHUB.installationId,
+    "factory:githubAppSlug": GITHUB.slug,
+    budgetEmail: BUDGET_EMAIL,
+    ...(authMode === undefined ? {} : { "factory:authMode": authMode }),
+  };
+  return new Stack(new App({ context }), "Context");
+}
 
 function ofType(type: string): [string, Resource][] {
   return Object.entries(resources).filter(([, resource]) => resource.Type === type);
@@ -144,7 +186,7 @@ describe("factory stack: target", () => {
   it("follows another target", () => {
     const other = testTarget({ repository: "someone/other-repo", owner: "someone" });
     const app = new App({ outdir: mkdtempSync(join(tmpdir(), "factory-stack-other-")), context: { "aws:cdk:bundling-stacks": [] } });
-    const otherStack = new FactoryStack(app, "Factory", { env: { account: ACCOUNT, region: REGION }, target: other, github: GITHUB, budgetEmail: BUDGET_EMAIL });
+    const otherStack = new FactoryStack(app, "Factory", { env: { account: ACCOUNT, region: REGION }, target: other, github: GITHUB, authMode: "subscription", budgetEmail: BUDGET_EMAIL });
     const text = JSON.stringify(Template.fromStack(otherStack).toJSON());
     expect(text).toContain("someone/other-repo");
     expect(text).not.toContain("miklospocsaji/vocab");
@@ -170,7 +212,54 @@ describe("factory stack: target", () => {
     expect(context).not.toHaveProperty("factory:githubRepository");
     expect(context).not.toHaveProperty("factory:owner");
     const app = new App({ context: { ...context, budgetEmail: BUDGET_EMAIL } });
-    expect(factoryContext(new Stack(app, "Context"))).toEqual({ github: { appId: 5586098, installationId: 177972181, slug: "ceh-app" }, budgetEmail: BUDGET_EMAIL });
+    expect(factoryContext(new Stack(app, "Context"))).toEqual({
+      github: { appId: 5586098, installationId: 177972181, slug: "ceh-app" },
+      authMode: "subscription",
+      budgetEmail: BUDGET_EMAIL,
+    });
+  });
+
+  it("takes either auth mode, so `-c factory:authMode=api-key` overrides the committed one", () => {
+    for (const authMode of AUTH_MODES) expect(factoryContext(contextWith(authMode)).authMode).toBe(authMode);
+  });
+
+  it.each([["missing", undefined], ["oauth", "oauth"], ["an object's own property", "toString"]])("Scenario: Unknown auth mode is refused at synthesis (%s)", (_, authMode) => {
+    expect(() => factoryContext(contextWith(authMode))).toThrow("context factory:authMode must be subscription or api-key");
+  });
+});
+
+describe("factory stack: auth mode", () => {
+  /** Every task runs in `authMode` and holds its credential; nothing a task or its execution role has names the other's. */
+  const expectOnlyCredentialOf = (authMode: AuthMode): void => {
+    use(authMode);
+    const held = CREDENTIALS[authMode];
+    const other = CREDENTIALS[authMode === "subscription" ? "api-key" : "subscription"];
+    for (const output of TASK_OUTPUTS) {
+      const definition = taskDefinitionOf(output);
+      const container = onlyContainer(definition) as { Environment?: unknown[]; Secrets?: { Name: string; ValueFrom: unknown }[] };
+      expect(container.Environment, output).toContainEqual({ Name: "FACTORY_AUTH_MODE", Value: authMode });
+      const secret = container.Secrets?.find(({ Name }) => Name === held.secret);
+      expect(JSON.stringify(secret?.ValueFrom), output).toContain(`parameter${held.parameter}`);
+      expect(JSON.stringify(definition), output).not.toContain(other.secret);
+
+      const reads = JSON.stringify(policiesOf(target(definition["ExecutionRoleArn"]) ?? ""));
+      expect(reads, output).toContain(`parameter${held.parameter}`);
+      expect(reads, output).not.toContain(other.parameter);
+    }
+    // Nor does anything else in the stack.
+    expect(JSON.stringify(resources)).not.toContain(other.parameter);
+  };
+
+  it("Scenario: Subscription deployment holds no API key", () => {
+    expectOnlyCredentialOf("subscription");
+  });
+
+  it("Scenario: API key deployment holds no subscription token", () => {
+    expectOnlyCredentialOf("api-key");
+  });
+
+  it("names both parameters, which the owner creates", () => {
+    expect(PARAMETERS).toMatchObject({ anthropicApiKey: CREDENTIALS["api-key"].parameter, claudeCodeOauthToken: CREDENTIALS.subscription.parameter });
   });
 });
 
@@ -239,20 +328,22 @@ describe("factory stack: network and ledger", () => {
 });
 
 describe("factory stack: worker", () => {
-  it("takes secrets through `secrets` only", () => {
+  it.each(AUTH_MODES)("takes secrets through `secrets` only (%s mode)", (authMode) => {
+    use(authMode);
+    const credential = CREDENTIALS[authMode];
     const container = workerContainer();
     const secrets = (container["Secrets"] as { Name: string; ValueFrom: unknown }[] | undefined) ?? [];
     const environment = (container["Environment"] as { Name: string; Value: unknown }[] | undefined) ?? [];
 
-    expect(secrets.map((secret) => secret.Name).sort()).toEqual(["ANTHROPIC_API_KEY", "FACTORY_GITHUB_APP_PRIVATE_KEY", "FACTORY_LEDGER_SECRET"]);
+    expect(secrets.map((secret) => secret.Name).sort()).toEqual([credential.secret, "FACTORY_GITHUB_APP_PRIVATE_KEY", "FACTORY_LEDGER_SECRET"]);
     const valueFrom = (name: string) => JSON.stringify(secrets.find((secret) => secret.Name === name)?.ValueFrom);
-    expect(valueFrom("ANTHROPIC_API_KEY")).toContain(`parameter${PARAMETERS.anthropicApiKey}`);
+    expect(valueFrom(credential.secret)).toContain(`parameter${credential.parameter}`);
     expect(valueFrom("FACTORY_GITHUB_APP_PRIVATE_KEY")).toContain(`parameter${PARAMETERS.githubAppPrivateKey}`);
     expect(target(secrets.find((secret) => secret.Name === "FACTORY_LEDGER_SECRET")?.ValueFrom)).toBe(ofType("AWS::SecretsManager::SecretTargetAttachment")[0]?.[0]);
 
     // Configuration only: nothing secret, and nothing that names a secret's value.
     expect(Object.fromEntries(environment.map((variable) => [variable.Name, variable.Value]))).toEqual({
-      FACTORY_AUTH_MODE: "api-key",
+      FACTORY_AUTH_MODE: authMode,
       FACTORY_TARGET: "vocab",
       FACTORY_GITHUB_APP_ID: String(GITHUB.appId),
       FACTORY_GITHUB_APP_INSTALLATION_ID: String(GITHUB.installationId),
@@ -269,10 +360,11 @@ describe("factory stack: worker", () => {
     expect(worker).not.toContain(PARAMETERS.githubWebhookSecret.slice(1));
   });
 
-  it("gives the worker every variable its configuration needs", async () => {
+  it.each(AUTH_MODES)("gives the worker every variable its configuration needs (%s mode)", async (authMode) => {
+    use(authMode);
     // Stand-ins for what ECS injects from `secrets` at start; the names come from the template.
     const injected: Record<string, string> = {
-      ANTHROPIC_API_KEY: "sk-ant-api-stand-in",
+      [CREDENTIALS[authMode].secret]: "sk-ant-stand-in",
       FACTORY_GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nstand-in\n-----END RSA PRIVATE KEY-----\n",
       FACTORY_LEDGER_SECRET: JSON.stringify({ host: "ledger.example", port: 5432, username: "factory", password: "stand-in", dbname: "factory" }),
     };
@@ -383,7 +475,8 @@ describe("factory stack: worker", () => {
     expect(machine["StateMachineName"]).toBe(STATE_MACHINE_NAME);
   });
 
-  it("lets the execution role read only the worker's parameters and the ledger secret", () => {
+  it.each(AUTH_MODES)("lets the execution role read only the worker's parameters and the ledger secret (%s mode)", (authMode) => {
+    use(authMode);
     const taskDefinition = taskDefinitionOf("WorkerTaskDefinitionArn");
     const executionRole = target(taskDefinition["ExecutionRoleArn"]);
     if (executionRole === undefined) throw new Error("the task definition has no execution role");
@@ -391,7 +484,7 @@ describe("factory stack: worker", () => {
     const statements = policiesOf(executionRole).flatMap((policy) => policy.Statement);
     const reads = statements.filter((statement) => /ssm:|secretsmanager:/.test(JSON.stringify(statement["Action"])));
     const text = JSON.stringify(reads);
-    expect(text).toContain(`parameter${PARAMETERS.anthropicApiKey}`);
+    expect(text).toContain(`parameter${CREDENTIALS[authMode].parameter}`);
     expect(text).toContain(`parameter${PARAMETERS.githubAppPrivateKey}`);
     expect(text).not.toContain("parameter/*");
     for (const statement of reads) expect(statement["Resource"]).not.toBe("*");
@@ -790,17 +883,19 @@ describe("factory stack: artifact bucket", () => {
 });
 
 describe("factory stack: build task", () => {
-  it("Scenario: Build task cannot reach the factory's secrets", () => {
+  it.each(AUTH_MODES)("Scenario: Build task cannot reach the factory's secrets (%s mode)", (authMode) => {
+    use(authMode);
+    const credential = CREDENTIALS[authMode];
     const taskDefinition = taskDefinitionOf("BuildTaskDefinitionArn");
     const container = onlyContainer(taskDefinition);
 
-    // The only secret is the API key.
+    // The only secret is the mode's model credential.
     const secrets = (container["Secrets"] as { Name: string; ValueFrom: unknown }[] | undefined) ?? [];
-    expect(secrets.map((secret) => secret.Name)).toEqual(["ANTHROPIC_API_KEY"]);
-    expect(JSON.stringify(secrets[0]?.ValueFrom)).toContain(`parameter${PARAMETERS.anthropicApiKey}`);
+    expect(secrets.map((secret) => secret.Name)).toEqual([credential.secret]);
+    expect(JSON.stringify(secrets[0]?.ValueFrom)).toContain(`parameter${credential.parameter}`);
     const environment = (container["Environment"] as { Name: string; Value: unknown }[] | undefined) ?? [];
     expect(Object.fromEntries(environment.map((variable) => [variable.Name, variable.Value]))).toEqual({
-      FACTORY_AUTH_MODE: "api-key",
+      FACTORY_AUTH_MODE: authMode,
       FACTORY_STORE_BUCKET: { Ref: artifactBucket() },
       // A name, no credential: the target whose config the image holds.
       FACTORY_TARGET: "vocab",
@@ -815,10 +910,10 @@ describe("factory stack: build task", () => {
     expect(statementsOf(taskRole ?? "")).toEqual([{ Action: ["s3:GetObject", "s3:PutObject"], Resource: [bucketObjects()] }]);
     expect(resources[taskRole ?? ""]?.Properties?.["ManagedPolicyArns"]).toBeUndefined();
 
-    // Its execution role reads the API key parameter, and no other parameter or secret.
+    // Its execution role reads that credential's parameter, and no other parameter or secret.
     const reads = statementsOf(executionRole ?? "").filter((statement) => statement.Action.some((action) => /^(ssm|secretsmanager|kms):/.test(action)));
     const text = JSON.stringify(reads);
-    expect(text).toContain(`parameter${PARAMETERS.anthropicApiKey}`);
+    expect(text).toContain(`parameter${credential.parameter}`);
     expect(text).not.toContain(PARAMETERS.githubAppPrivateKey.slice(1));
     expect(text).not.toContain(PARAMETERS.githubWebhookSecret.slice(1));
     expect(text).not.toMatch(/secretsmanager:/);

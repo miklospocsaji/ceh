@@ -11,9 +11,9 @@
  *   `targets/<name>/target.yaml`: the webhook's repository and owner, `FACTORY_TARGET` on the
  *   worker and build tasks, and the build task's image
  * - builds (add-build-loop, ADR 0011): the artifact bucket the worker and the build task share,
- *   and the build task definition from the target's build image, holding only the API key,
- *   with a task role limited to `work-items/*` in the bucket and a security group the ledger does
- *   not admit; and a test-only build boundary check, the build task with an `sh -c` entry point
+ *   and the build task definition from the target's build image, holding only the model
+ *   credential of the deployment's auth mode (ADR 0006), with a task role limited to
+ *   `work-items/*` in the bucket and a security group the ledger does not admit; and a test-only build boundary check, the build task with an `sh -c` entry point
  * - orchestration: the work item's Step Functions state machine (JSONata, from `definition()`),
  *   which runs only the worker task definition, and the webhook Lambda behind a Function URL,
  *   outside the VPC and with no access to the ledger (ADR 0002, amendment of 2026-11-06)
@@ -73,6 +73,7 @@ const ARTIFACT_RETENTION_DAYS = 180;
 /** The SecureString parameters the owner creates with the AWS CLI; the stack only references them. */
 export const PARAMETERS = {
   anthropicApiKey: "/factory/anthropic-api-key",
+  claudeCodeOauthToken: "/factory/claude-code-oauth-token",
   githubAppPrivateKey: "/factory/github-app-private-key",
   githubWebhookSecret: "/factory/github-webhook-secret",
 } as const;
@@ -86,6 +87,19 @@ const LEDGER_PORT = 5432;
 const LEDGER_DATABASE = "factory";
 const MONTHLY_BUDGET_USD = 50;
 
+/** How the cloud's sessions authenticate (ADR 0006). One mode per deployment, from the context `factory:authMode`. */
+const AUTH_MODES = ["subscription", "api-key"] as const;
+export type AuthMode = (typeof AUTH_MODES)[number];
+
+/**
+ * Each mode's model credential: the container's secret, and the parameter it comes from. Only the
+ * deployed mode's parameter is referenced, so no execution role can read the other's.
+ */
+const MODEL_CREDENTIALS = {
+  subscription: { secret: "CLAUDE_CODE_OAUTH_TOKEN", constructId: "ClaudeCodeOauthToken", parameter: PARAMETERS.claudeCodeOauthToken },
+  "api-key": { secret: "ANTHROPIC_API_KEY", constructId: "AnthropicApiKey", parameter: PARAMETERS.anthropicApiKey },
+} as const satisfies Record<AuthMode, { secret: string; constructId: string; parameter: string }>;
+
 /** The factory's GitHub App. The repository and the owner are the target's. */
 export interface GitHubSettings {
   appId: number;
@@ -97,6 +111,8 @@ export interface FactoryStackProps extends StackProps {
   /** The repository the stack serves: one target, until a second is designed. */
   target: Target;
   github: GitHubSettings;
+  /** The auth mode every worker and build task runs its sessions in. */
+  authMode: AuthMode;
   /** Where the budget alarm emails; deploy-time context, never committed. */
   budgetEmail: string;
 }
@@ -125,7 +141,7 @@ export class FactoryStack extends Stack {
 
   constructor(scope: Construct, id: string, props: FactoryStackProps) {
     super(scope, id, props);
-    const { target } = props;
+    const { target, authMode } = props;
     Tags.of(this).add("project", "ceh");
 
     // Network: public subnets only (ADR 0008). Two AZs, because Aurora's subnet group needs two.
@@ -251,11 +267,12 @@ export class FactoryStack extends Stack {
       );
     const targetBuild = assembleBuildDockerfile(target.name);
 
-    const anthropicApiKey = EcsSecret.fromSsmParameter(parameter("AnthropicApiKey", PARAMETERS.anthropicApiKey));
+    const credential = MODEL_CREDENTIALS[authMode];
+    const modelSecret = { [credential.secret]: EcsSecret.fromSsmParameter(parameter(credential.constructId, credential.parameter)) };
     const container: Omit<ContainerDefinitionOptions, "image"> = {
       logging: LogDrivers.awsLogs({ logGroup, streamPrefix: "worker" }),
       environment: {
-        FACTORY_AUTH_MODE: "api-key",
+        FACTORY_AUTH_MODE: authMode,
         FACTORY_STORE_BUCKET: this.artifactBucket.bucketName,
         // The repository, its owner and its paths come from the target's config in the image.
         FACTORY_TARGET: target.name,
@@ -267,7 +284,7 @@ export class FactoryStack extends Stack {
       },
       // Secrets only through `secrets`, injected by ECS at start (ADR 0009).
       secrets: {
-        ANTHROPIC_API_KEY: anthropicApiKey,
+        ...modelSecret,
         FACTORY_GITHUB_APP_PRIVATE_KEY: EcsSecret.fromSsmParameter(parameter("GitHubAppPrivateKey", PARAMETERS.githubAppPrivateKey)),
         FACTORY_LEDGER_SECRET: EcsSecret.fromSecretsManager(ledgerSecret),
       },
@@ -282,7 +299,7 @@ export class FactoryStack extends Stack {
     });
     this.boundaryCheckTaskDefinition.addContainer(WORKER_CONTAINER, { ...container, image: image("BoundaryCheckImage", BOUNDARY_CHECK_TARGET) });
 
-    // The build container (ADR 0011): only the API key, only work-items/* in the bucket, and a
+    // The build container (ADR 0011): only the model credential, only work-items/* in the bucket, and a
     // security group the ledger does not admit. Its own roles, so none of the worker's grants reach it.
     const buildSecurityGroup = new SecurityGroup(this, "BuildSecurityGroup", {
       vpc,
@@ -298,8 +315,8 @@ export class FactoryStack extends Stack {
     const buildContainer: ContainerDefinitionOptions = {
       image: image("BuildImage", targetBuild.stage, targetBuild.file),
       logging: LogDrivers.awsLogs({ logGroup, streamPrefix: "build" }),
-      environment: { FACTORY_AUTH_MODE: "api-key", FACTORY_STORE_BUCKET: this.artifactBucket.bucketName, FACTORY_TARGET: target.name, NODE_OPTIONS: "--max-old-space-size=4096" },
-      secrets: { ANTHROPIC_API_KEY: anthropicApiKey },
+      environment: { FACTORY_AUTH_MODE: authMode, FACTORY_STORE_BUCKET: this.artifactBucket.bucketName, FACTORY_TARGET: target.name, NODE_OPTIONS: "--max-old-space-size=4096" },
+      secrets: modelSecret,
       ulimits: [{ name: UlimitName.CORE, softLimit: 0, hardLimit: 0 }],
     };
     this.buildTaskDefinition.addContainer(BUILD_CONTAINER, buildContainer);
@@ -445,7 +462,7 @@ function dockerignore(path: string): string[] {
 }
 
 /** The stack's settings from the app's context (cdk.json, and `-c budgetEmail=…` at deploy). The repository and the owner are the target's. */
-export function factoryContext(scope: Construct): Pick<FactoryStackProps, "github" | "budgetEmail"> {
+export function factoryContext(scope: Construct): Pick<FactoryStackProps, "github" | "authMode" | "budgetEmail"> {
   const get = (key: string): unknown => scope.node.tryGetContext(key);
   const text = (key: string): string => {
     const value = get(key);
@@ -457,6 +474,9 @@ export function factoryContext(scope: Construct): Pick<FactoryStackProps, "githu
     if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`context ${key} must be a positive integer`);
     return value;
   };
+  // No default: a typo must never choose how runs are billed.
+  const authMode = AUTH_MODES.find((mode) => mode === get("factory:authMode"));
+  if (authMode === undefined) throw new Error(`context factory:authMode must be ${AUTH_MODES.join(" or ")}`);
   const budgetEmail = get("budgetEmail");
   if (typeof budgetEmail !== "string" || !/^[^@\s]+@[^@\s]+$/.test(budgetEmail)) {
     throw new Error("context budgetEmail is not set: pass -c budgetEmail=<address> to cdk");
@@ -467,6 +487,7 @@ export function factoryContext(scope: Construct): Pick<FactoryStackProps, "githu
       installationId: integer("factory:githubAppInstallationId"),
       slug: text("factory:githubAppSlug"),
     },
+    authMode,
     budgetEmail,
   };
 }

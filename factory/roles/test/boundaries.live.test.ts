@@ -194,8 +194,8 @@ function expectReadGuardDenied(attempt: LiveAttempt, calls: ToolCall[], what: st
 }
 
 /**
- * The credential of the run's auth mode: the OAuth token locally, the API key in the
- * boundary-check task on Fargate (FACTORY_AUTH_MODE=api-key, ADR 0006).
+ * The credential of the run's auth mode (ADR 0006): the OAuth token locally, and FACTORY_AUTH_MODE's
+ * in the boundary-check task on Fargate.
  */
 const CREDENTIAL = process.env["FACTORY_AUTH_MODE"] === "api-key" ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN";
 

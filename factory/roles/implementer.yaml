@@ -27,6 +27,6 @@ writable:
   - "{target.writable}"
 skills: []
 maxTurns: 60
-maxBudgetUsd: 1.5
+maxBudgetUsd: 3
 resultSchema: implementation-result
 authMode: subscription

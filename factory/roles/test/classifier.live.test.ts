@@ -1,6 +1,6 @@
 /**
  * Live failure-classifier run (add-build-roles task 2.13): the real role (Haiku, no tools, its own
- * $0.05 cap) in api-key mode, on a fixture green-gate failure: the unit check failed on an
+ * cap) in api-key mode, on a fixture green-gate failure: the unit check failed on an
  * assertion in the task's own test, while the implementation ignores case. The session's turn
  * count is printed so `maxTurns` in failure-classifier.yaml can be set from it (task 2.8).
  */
