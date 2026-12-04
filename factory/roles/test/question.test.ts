@@ -10,7 +10,9 @@ import { QuestionAnswer } from "@ceh/factory-artifacts";
 import { testTarget } from "@ceh/factory-target/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadRole } from "../src/config.ts";
-import { questionRole, QUESTION_BUDGET_USD, QUESTION_MAX_TURNS, renderQuestionPrompt } from "../src/question.ts";
+import { questionRole, renderQuestionPrompt } from "../src/question.ts";
+import { limitMessage } from "../src/limits.ts";
+import { yamlLimits } from "../src/testing.ts";
 import { createRunner } from "../src/runner.ts";
 import { fakeQuery, success } from "./fake-session.ts";
 
@@ -66,10 +68,7 @@ describe("questionRole", () => {
     expect([...role.tools].sort()).toEqual(["Glob", "Grep", "Read"]);
     expect([...role.allow].sort()).toEqual(["Glob", "Grep", "Read"]);
     expect(role.writable).toEqual([]);
-    expect(role.maxTurns).toBe(10);
-    expect(QUESTION_MAX_TURNS).toBe(10);
-    expect(role.maxBudgetUsd).toBe(0.3);
-    expect(QUESTION_BUDGET_USD).toBe(0.3);
+    expect(role).toMatchObject(yamlLimits("overlays/question.yaml"));
     expect(role.runsIn).toBe("worker");
     expect(role.resultSchema).toBe("question-answer");
     expect(role.schema).toBe(QuestionAnswer);
@@ -87,15 +86,37 @@ describe("questionRole", () => {
     const options = fake.calls[0]?.options;
     expect([...(options?.tools as string[])].sort()).toEqual(["Glob", "Grep", "Read"]);
     expect(options?.allowedTools?.some((rule) => rule.startsWith("WebFetch"))).toBe(false);
-    expect(options?.maxTurns).toBe(10);
-    expect(options?.maxBudgetUsd).toBe(0.3);
+    expect(options?.maxTurns).toBe(yamlLimits("overlays/question.yaml").maxTurns);
+    expect(options?.maxBudgetUsd).toBe(yamlLimits("overlays/question.yaml").maxBudgetUsd);
     expect(options?.model).toBe(author.model);
+  });
+
+  it("Scenario: Question limits come from their YAML", async () => {
+    const architect = await loadRole("architect", TARGET);
+    const role = questionRole(architect);
+    const limits = yamlLimits("overlays/question.yaml");
+    expect(role).toMatchObject({ name: "architect", model: architect.model, writable: [], ...limits, resultSchema: "question-answer" });
+    // Not the architect's own limits, and named by the overlay's file when it stops on one.
+    expect([role.maxTurns, role.maxBudgetUsd]).not.toEqual([architect.maxTurns, architect.maxBudgetUsd]);
+    expect(limitMessage(role, "max-turns")).toContain("`factory/roles/overlays/question.yaml`");
+
+    // A changed line in a copy of the overlay's YAML changes the session's limits.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "question-limits-")));
+    try {
+      mkdirSync(join(root, "factory/roles/overlays"), { recursive: true });
+      writeFileSync(join(root, "factory/roles/overlays/question.yaml"), `maxTurns: ${String(limits.maxTurns + 3)}\nmaxBudgetUsd: ${String(limits.maxBudgetUsd)}\n`);
+      expect(questionRole(architect, { root })).toMatchObject({ maxTurns: limits.maxTurns + 3, maxBudgetUsd: limits.maxBudgetUsd });
+      writeFileSync(join(root, "factory/roles/overlays/question.yaml"), "maxTurns: many\n");
+      expect(() => questionRole(architect, { root })).toThrow("overlays/question.yaml");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("builds the architect's question mode from the architect", async () => {
     const architect = await loadRole("architect", TARGET);
     const role = questionRole(architect);
-    expect(role).toMatchObject({ name: "architect", model: architect.model, writable: [], maxTurns: 10, maxBudgetUsd: 0.3, resultSchema: "question-answer" });
+    expect(role).toMatchObject({ name: "architect", model: architect.model, writable: [], resultSchema: "question-answer" });
     expect([...role.tools].sort()).toEqual(["Glob", "Grep", "Read"]);
     expect(role.prompt.startsWith(architect.prompt)).toBe(true);
   });

@@ -23,6 +23,9 @@ export type DesignResult = z.infer<typeof DesignResult>;
 export const QuestionAnswer = z.strictObject({ answer: text });
 export type QuestionAnswer = z.infer<typeof QuestionAnswer>;
 
+/** A task id as `tasks.md` numbers it: `1.1`, `2.13`. */
+const TaskId = z.string().regex(/^\d+(\.\d+)+$/, "a numbered task id such as 1.1");
+
 const Finding = z.strictObject({
   severity: z.enum(["blocker", "major", "minor"]),
   location: text,
@@ -41,8 +44,30 @@ export const ReviewResult = z
   });
 export type ReviewResult = z.infer<typeof ReviewResult>;
 
-/** A task id as `tasks.md` numbers it: `1.1`, `2.13`. */
-const TaskId = z.string().regex(/^\d+(\.\d+)+$/, "a numbered task id such as 1.1");
+/**
+ * A finding of the reviewer's code review (add-reviewer): a design review's finding, plus the task
+ * of the plan it belongs to (or null for none) and whether it is about a test or the code. Review
+ * checks that the task is in the plan.
+ */
+export const CodeReviewFinding = Finding.extend({
+  task: TaskId.nullable(),
+  kind: z.enum(["code", "test"]),
+});
+export type CodeReviewFinding = z.infer<typeof CodeReviewFinding>;
+
+/** The reviewer's result (`review.json`): `changes-requested` needs a blocker or major finding, `approve` allows minor ones only. */
+export const CodeReviewResult = z
+  .strictObject({
+    verdict: z.enum(["approve", "changes-requested"]),
+    findings: z.array(CodeReviewFinding),
+  })
+  .superRefine((review, ctx) => {
+    const serious = review.findings.some((finding) => finding.severity !== "minor");
+    if (review.verdict === "changes-requested" && !serious) ctx.addIssue({ code: "custom", path: ["findings"], message: "changes-requested needs at least one blocker or major finding" });
+    if (review.verdict === "approve" && serious) ctx.addIssue({ code: "custom", path: ["findings"], message: "approve allows minor findings only" });
+  });
+export type CodeReviewResult = z.infer<typeof CodeReviewResult>;
+
 
 const PlanTask = z.strictObject({
   id: TaskId,

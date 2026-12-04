@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadRole, writableFor } from "../src/config.ts";
 import { createPathGuard } from "../src/guard.ts";
 import { AttemptFailed, createRunner, type QueryFn } from "../src/runner.ts";
+import { yamlLimits } from "../src/testing.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
 const TARGET = testTarget();
@@ -51,8 +52,7 @@ describe("proposal-author role", () => {
       name: ROLE,
       model: "claude-opus-5-5",
       runsIn: "worker",
-      maxTurns: 30,
-      maxBudgetUsd: 1.5,
+      ...yamlLimits("proposal-author.yaml"),
       authMode: "subscription",
       resultSchema: "proposal-result",
       skills: [],

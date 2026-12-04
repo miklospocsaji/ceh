@@ -19,7 +19,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { ProposalResult } from "@ceh/factory-artifacts";
 import { closeAttempt, listAttempts, openAttempt, setWorkItemState, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
-import { AttemptFailed, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
 import { changeFiles, currentSpecs, exists } from "./change-files.ts";
 import { renderEvidence } from "./evidence.ts";
 import { NO_WHAT_CHANGED, revisionRun, saysWhatChanged, stageFeedback, type AttemptFailure } from "./feedback.ts";
@@ -143,7 +143,7 @@ async function escalate(ctx: ProposalContext, item: WorkItemRow, used: number, l
   const summary =
     last?.reason === "auth-mode-mismatch"
       ? `The proposal attempt failed with \`auth-mode-mismatch\`, which is never retried.`
-      : `The proposal failed ${String(used)} attempts in a row${last === undefined ? "" : `; the last one failed with \`${last.reason}\``}.`;
+      : `The proposal failed ${String(used)} attempts in a row${last === undefined ? "" : `; the last one failed with \`${last.reason}\``}.${limitSentence(ctx.role, last?.reason)}`;
   const body = [
     `The factory escalated \`${item.changeId}\` to the owner. ${summary}`,
     ...(last === undefined ? [] : ["Evidence from the last attempt:", renderEvidence(last.evidence)]),
@@ -151,6 +151,11 @@ async function escalate(ctx: ProposalContext, item: WorkItemRow, used: number, l
   await ctx.forge.comment(item.issueNumber, body);
   const workItem = await setWorkItemState(ctx.db, item.id, ESCALATED, { from: item.state });
   return { kind: "escalate", workItem, reason: `proposal escalated after ${String(used)} attempt(s): ${reason}` };
+}
+
+function limitSentence(role: Role, reason: string | undefined): string {
+  const limit = limitMessage(role, reason);
+  return limit === undefined ? "" : ` ${limit}`;
 }
 
 /** How the result's capabilities differ from the folders under the change's `specs/`; undefined if they agree. */

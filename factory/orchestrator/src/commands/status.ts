@@ -1,13 +1,30 @@
 /**
  * `/status` (add-owner-commands design, "/status"): where the work item stands, from the ledger
- * only. No Step Functions call, so it answers the same in the cloud and locally.
+ * only. No Step Functions call, so it answers the same in the cloud and locally. With add-reviewer
+ * it names the review rounds, and the limit the last failed attempt stopped on, if it did: the
+ * role is loaded by name for its limits (D9).
  */
-import { listAttempts, listTasks, workItemCost, type WorkItemRow } from "@ceh/factory-ledger";
+import { listAttempts, listTasks, workItemCost, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
+import { limitMessage, loadRole, questionRole } from "@ceh/factory-roles";
 import type { HandlerContext } from "../handler.ts";
+import { MAX_REVIEW_ROUNDS } from "../review.ts";
 import type { StatusFigures } from "./replies.ts";
 
+/** What the last failed attempt's limit was, if it stopped on one; a role that cannot be loaded names none. */
+async function lastLimit(ctx: Pick<HandlerContext, "target">, attempts: readonly AttemptRow[]): Promise<string | undefined> {
+  const failed = attempts.filter((attempt) => attempt.outcome === "failed").at(-1);
+  const reason = failed?.failureReason ?? undefined;
+  if (failed === undefined || (reason !== "max-turns" && reason !== "budget")) return undefined;
+  try {
+    const role = await loadRole(failed.role, ctx.target);
+    return limitMessage(failed.state.endsWith("-question") ? questionRole(role) : role, reason);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The figures `/status` reports; undefined without a work item. */
-export async function statusFigures(ctx: Pick<HandlerContext, "db">, workItem: WorkItemRow | undefined): Promise<StatusFigures | undefined> {
+export async function statusFigures(ctx: Pick<HandlerContext, "db" | "target">, workItem: WorkItemRow | undefined): Promise<StatusFigures | undefined> {
   if (workItem === undefined) return undefined;
   const [tasks, attempts, costUsd] = await Promise.all([listTasks(ctx.db, workItem.id), listAttempts(ctx.db, workItem.id), workItemCost(ctx.db, workItem.id)]);
   const pending = tasks.find((task) => task.status === "pending");
@@ -18,6 +35,8 @@ export async function statusFigures(ctx: Pick<HandlerContext, "db">, workItem: W
     state: workItem.state,
     step,
     tasks: tasks.length === 0 ? undefined : { done: tasks.filter((task) => task.status === "done").length, total: tasks.length },
+    reviewRounds: { done: workItem.reviewRounds, limit: MAX_REVIEW_ROUNDS },
+    limit: await lastLimit(ctx, attempts),
     attempts: attempts.length,
     costUsd,
   };

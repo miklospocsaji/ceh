@@ -26,6 +26,8 @@ export interface WorkItemRow {
   designFlaws: number;
   /** The state an `aborted` or `escalated` work item stopped in; null otherwise (migration 0007). */
   stoppedIn: string | null;
+  /** The `changes-requested` reviews counted toward the round limit (migration 0008). */
+  reviewRounds: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -142,6 +144,8 @@ export interface TaskRow {
   doneCommit: string | null;
   /** The planner attempt whose plan it came from. */
   planAttemptId: string;
+  /** The review attempt that reopened it for a fix round; null if it never was (migration 0008). */
+  reopenedBy: string | null;
 }
 
 export interface NewPlan {
@@ -207,6 +211,7 @@ interface WorkItemRecord {
   execution_arn: string | null;
   design_flaws: number;
   stopped_in: string | null;
+  review_rounds: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -256,6 +261,7 @@ interface TaskRecord {
   status: TaskStatus;
   done_commit: string | null;
   plan_attempt_id: string;
+  reopened_by: string | null;
 }
 
 interface MessageRecord {
@@ -270,11 +276,11 @@ interface MessageRecord {
   raw: unknown;
 }
 
-const WORK_ITEM_COLUMNS = "id, repository, issue_number, change_id, branch, state, execution_arn, design_flaws, stopped_in, created_at, updated_at";
+const WORK_ITEM_COLUMNS = "id, repository, issue_number, change_id, branch, state, execution_arn, design_flaws, stopped_in, review_rounds, created_at, updated_at";
 const ATTEMPT_COLUMNS =
   "id, work_item_id, state, role, n, started_at, ended_at, outcome, failure_reason, auth_mode, cost_usd_estimate, result, task_id, store_prefix, classification, gates, comment_ids";
 const APPROVAL_COLUMNS = "id, work_item_id, kind, state, task_token, requested_at, resolved_at, resolved_by, outcome";
-const TASK_COLUMNS = "id, work_item_id, task_id, position, title, depends_on, files, scenarios, tests, status, done_commit, plan_attempt_id";
+const TASK_COLUMNS = "id, work_item_id, task_id, position, title, depends_on, files, scenarios, tests, status, done_commit, plan_attempt_id, reopened_by";
 
 function toWorkItem(row: WorkItemRecord): WorkItemRow {
   return {
@@ -287,6 +293,7 @@ function toWorkItem(row: WorkItemRecord): WorkItemRow {
     executionArn: row.execution_arn,
     designFlaws: row.design_flaws,
     stoppedIn: row.stopped_in,
+    reviewRounds: row.review_rounds,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -329,6 +336,7 @@ function toTask(row: TaskRecord): TaskRow {
     status: row.status,
     doneCommit: row.done_commit,
     planAttemptId: row.plan_attempt_id,
+    reopenedBy: row.reopened_by,
   };
 }
 
@@ -646,18 +654,23 @@ export async function incrementDesignFlaws(db: Db, workItemId: string): Promise<
 /**
  * Stores an accepted plan's tasks and returns the work item's live tasks. The unfinished rows of
  * an earlier plan are superseded; done rows stay as they are, and a plan entry with a done
- * task's id keeps that row. Runs in one transaction.
+ * task's id keeps that row. A superseded row that a review reopened passes its `reopened_by` to
+ * the new row of the same task id (add-reviewer). Runs in one transaction.
  */
 export async function storePlan(db: Db, plan: NewPlan): Promise<TaskRow[]> {
   await inTransaction(db, async (client) => {
-    await client.query("UPDATE tasks SET status = 'superseded' WHERE work_item_id = $1 AND status = 'pending'", [plan.workItemId]);
+    const superseded = await client.query<{ task_id: string; reopened_by: string | null }>(
+      "UPDATE tasks SET status = 'superseded' WHERE work_item_id = $1 AND status = 'pending' RETURNING task_id, reopened_by",
+      [plan.workItemId],
+    );
+    const reopenedBy = new Map(superseded.rows.filter((row) => row.reopened_by !== null).map((row) => [row.task_id, row.reopened_by]));
     const { rows } = await client.query<{ task_id: string }>("SELECT task_id FROM tasks WHERE work_item_id = $1 AND status = 'done'", [plan.workItemId]);
     const done = new Set(rows.map((row) => row.task_id));
     for (const [index, task] of plan.tasks.entries()) {
       if (done.has(task.id)) continue;
       await client.query(
-        `INSERT INTO tasks (work_item_id, task_id, position, title, depends_on, files, scenarios, tests, status, plan_attempt_id)
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, 'pending', $9)`,
+        `INSERT INTO tasks (work_item_id, task_id, position, title, depends_on, files, scenarios, tests, status, plan_attempt_id, reopened_by)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, 'pending', $9, $10)`,
         [
           plan.workItemId,
           task.id,
@@ -668,6 +681,7 @@ export async function storePlan(db: Db, plan: NewPlan): Promise<TaskRow[]> {
           JSON.stringify(task.scenarios),
           JSON.stringify(task.tests),
           plan.planAttemptId,
+          reopenedBy.get(task.id) ?? null,
         ],
       );
     }
@@ -692,6 +706,47 @@ export async function markTaskDone(db: Db, workItemId: string, taskId: string, c
   );
   if (rows[0] === undefined) throw new Error(`task ${taskId} of work item ${workItemId} is not pending`);
   return toTask(rows[0]);
+}
+
+/**
+ * Reopens a done task for a fix round (add-reviewer): it becomes pending, with no commit and the
+ * review attempt that reopened it. A task this attempt reopened already is returned as it is; any
+ * other task that is not done is an error.
+ */
+export async function reopenTask(db: Db, workItemId: string, taskId: string, attemptId: string): Promise<TaskRow> {
+  const { rows } = await db.query<TaskRecord>(
+    `UPDATE tasks SET status = 'pending', done_commit = NULL, reopened_by = $3
+     WHERE work_item_id = $1 AND task_id = $2 AND status = 'done' RETURNING ${TASK_COLUMNS}`,
+    [workItemId, taskId, attemptId],
+  );
+  if (rows[0] !== undefined) return toTask(rows[0]);
+  const again = await db.query<TaskRecord>(
+    `SELECT ${TASK_COLUMNS} FROM tasks WHERE work_item_id = $1 AND task_id = $2 AND status = 'pending' AND reopened_by = $3`,
+    [workItemId, taskId, attemptId],
+  );
+  if (again.rows[0] !== undefined) return toTask(again.rows[0]);
+  throw new Error(`task ${taskId} of work item ${workItemId} is not done, and attempt ${attemptId} did not reopen it`);
+}
+
+/** Stores the work item's review round count; a missing work item is an error. */
+export async function setReviewRounds(db: Db, workItemId: string, rounds: number): Promise<WorkItemRow> {
+  const { rows } = await db.query<WorkItemRecord>(`UPDATE work_items SET review_rounds = $2, updated_at = now() WHERE id = $1 RETURNING ${WORK_ITEM_COLUMNS}`, [workItemId, rounds]);
+  if (rows[0] === undefined) throw new Error(`work item ${workItemId} not found`);
+  return toWorkItem(rows[0]);
+}
+
+/** The work item's finished reviews: its succeeded reviewer attempts, oldest first. */
+export async function listReviews(db: Db, workItemId: string): Promise<AttemptRow[]> {
+  const { rows } = await db.query<AttemptRecord>(
+    `SELECT ${ATTEMPT_COLUMNS} FROM attempts WHERE work_item_id = $1 AND role = 'reviewer' AND outcome = 'succeeded' ORDER BY id`,
+    [workItemId],
+  );
+  return rows.map(toAttempt);
+}
+
+/** The newest finished review of the work item, or undefined if there is none. */
+export async function latestReview(db: Db, workItemId: string): Promise<AttemptRow | undefined> {
+  return (await listReviews(db, workItemId)).at(-1);
 }
 
 /** Runs `fn` in a transaction: on a client of its own for a pool, or in the caller's for a client. */

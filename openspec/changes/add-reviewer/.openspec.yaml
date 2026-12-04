@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-11-27
+goal: "M4, change 1 of 4: a fresh-context reviewer checks the whole change after Build, fix rounds
+  reopen the tasks it names, and the pull request opens only once it approves"
+x-complexity: large

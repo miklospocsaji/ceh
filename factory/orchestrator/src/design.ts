@@ -27,7 +27,7 @@
 import { join } from "node:path";
 import { ReviewResult } from "@ceh/factory-artifacts";
 import { closeAttempt, listAttempts, openAttempt, setWorkItemState, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
-import { AttemptFailed, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { changeFiles, changeFolder, currentSpecs, readComplexity, readIfExists } from "./change-files.ts";
 import { pendingDesignFlaw } from "./design-flaw.ts";
@@ -156,7 +156,7 @@ export async function design(ctx: DesignContext, item: WorkItemRow): Promise<Tra
     if (!outcome.ok) {
       reviewFailures += 1;
       if (outcome.failure.reason === "auth-mode-mismatch" || reviewFailures >= MAX_REVIEW_FAILURES) {
-        return escalate(ctx, workItem, architectAttempts, { reason: outcome.failure.reason, evidence: outcome.failure.evidence }, "design review");
+        return escalate(ctx, workItem, architectAttempts, { reason: outcome.failure.reason, evidence: outcome.failure.evidence }, "design review", ctx.designReviewer);
       }
       needsDesign = false;
       continue;
@@ -204,14 +204,15 @@ async function runAttempt(
   }
 }
 
-async function escalate(ctx: DesignContext, item: WorkItemRow, used: number, last: RetryEvidence | undefined, what = "design"): Promise<Transition> {
+async function escalate(ctx: DesignContext, item: WorkItemRow, used: number, last: RetryEvidence | undefined, what = "design", role: Role = ctx.architect): Promise<Transition> {
   const reason = last?.reason ?? "no attempts left";
+  const limit = limitMessage(role, last?.reason);
   const summary =
     last?.reason === "auth-mode-mismatch"
       ? `The ${what} attempt failed with \`auth-mode-mismatch\`, which is never retried.`
       : last?.reason === "changes-requested"
         ? `The design reviewer requested changes to each of ${String(used)} designs.`
-        : `The ${what} failed after ${String(used)} architect attempt(s)${last === undefined ? "" : `; the last one failed with \`${last.reason}\``}.`;
+        : `The ${what} failed after ${String(used)} architect attempt(s)${last === undefined ? "" : `; the last one failed with \`${last.reason}\``}.${limit === undefined ? "" : ` ${limit}`}`;
   const body = [
     `The factory escalated \`${item.changeId}\` to the owner. ${summary}`,
     ...(last === undefined ? [] : [last.reason === "changes-requested" ? "The last findings:" : "Evidence from the last attempt:", last.reason === "changes-requested" ? last.evidence : renderEvidence(last.evidence)]),

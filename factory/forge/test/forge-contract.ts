@@ -151,6 +151,17 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
       });
     });
 
+    describe("branchHead", () => {
+      it("is the branch's head commit, or undefined for a branch that does not exist", async () => {
+        const h = setup();
+        h.setBranch("fix-something", h.otherSha);
+
+        expect(await h.forge.branchHead(h.defaultBranch)).toBe(h.defaultSha);
+        expect(await h.forge.branchHead("fix-something")).toBe(h.otherSha);
+        expect(await h.forge.branchHead("add-import-kindle-vocab-db")).toBeUndefined();
+      });
+    });
+
     describe("createBranch", () => {
       it("creates the branch at the default branch's head", async () => {
         const h = setup();
@@ -217,6 +228,33 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
         expect(error).toMatchObject({ kind: "failed" });
         expect(h.pullRequests()).toEqual([request]);
         expect(await h.forge.findPullRequest(opened.head)).toEqual(first);
+      });
+
+      it("posts a COMMENT review on a pull request and lists it as the bot's, in order", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+        expect(await h.forge.listReviews(pr.number)).toEqual([]);
+
+        const first = await h.forge.createReview({ number: pr.number, body: "Approved with one minor finding.\n\n<!-- factory-review: 7 -->", event: "COMMENT" });
+        await h.forge.createReview({ number: pr.number, body: "Second.", event: "COMMENT" });
+
+        expect(first).toMatchObject({ id: expect.any(Number) as unknown, state: "COMMENTED", body: "Approved with one minor finding.\n\n<!-- factory-review: 7 -->" });
+        const reviews = await h.forge.listReviews(pr.number);
+        expect(reviews.map((review) => [review.body, review.state])).toEqual([
+          ["Approved with one minor finding.\n\n<!-- factory-review: 7 -->", "COMMENTED"],
+          ["Second.", "COMMENTED"],
+        ]);
+        expect(reviews[0]).toEqual(first);
+        expect(reviews.every((review) => review.author === reviews[0]?.author && review.author.endsWith("[bot]"))).toBe(true);
+      });
+
+      it("rejects a review on a pull request that does not exist with a not-found ForgeError", async () => {
+        const h = setup();
+        const error = await h.forge.createReview({ number: 4242, body: "x", event: "COMMENT" }).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ForgeError);
+        expect(error).toMatchObject({ kind: "not-found" });
+        await expect(h.forge.listReviews(4242)).rejects.toMatchObject({ kind: "not-found" });
       });
 
       it("rejects a pull request from a branch that does not exist", async () => {

@@ -364,6 +364,12 @@ describe("runRole", () => {
       });
     });
 
+    it("passes additionalDirectories only when the work item has an input folder", async () => {
+      expect(onlyOptions(await run([init(), success(VALID_RESULT)]))).not.toHaveProperty("additionalDirectories");
+      const inputDir = join(worktree, "..", "review-input");
+      expect(onlyOptions(await run([init(), success(VALID_RESULT)], { item: { inputDir } })).additionalDirectories).toEqual([inputDir]);
+    });
+
     // The CLI validates --json-schema against draft-07 and exits on zod's default 2020-12
     // `$schema` (found by the first live run). Literal expectations, not z.toJSONSchema, so
     // the test cannot share the runner's mistake.

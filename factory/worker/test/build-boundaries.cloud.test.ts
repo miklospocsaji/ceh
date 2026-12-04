@@ -1,14 +1,14 @@
 /**
  * The build container's boundaries on Fargate (add-build-loop task 4.8). Two one-off Fargate tasks
- * against the deployed stack, in api-key mode:
+ * against the deployed stack, in its auth mode, read from the build task definition (ADR 0006):
  * - The stack's build task definition itself, as the Build state runs it, with a decoy factory
  *   credential in its environment: `factory-build` must refuse to start, naming the variable and
  *   never its value. No session runs, so this costs no model budget.
  * - The test-only build boundary check, which is the build task definition with an `sh -c` entry
  *   point, since ECS overrides a container's command but never its entry point (owner decision,
  *   2026-11-13; ADR 0010's boundary check is the precedent). It runs the live Bash boundary tests
- *   of `build-image.container.test.ts` with Vitest from the image's dev dependencies, with decoy
- *   `CLAUDE_CODE_OAUTH_TOKEN`, `FACTORY_GITHUB_TOKEN` and `AWS_SECRET_ACCESS_KEY` in its
+ *   of `build-image.container.test.ts` with Vitest from the image's dev dependencies, with a decoy
+ *   of the other mode's credential, `FACTORY_GITHUB_TOKEN` and `AWS_SECRET_ACCESS_KEY` in its
  *   environment (ECS sets `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` itself), none of which the
  *   session may see.
  *
@@ -31,6 +31,7 @@ import {
   type TaskDefinition,
 } from "@aws-sdk/client-ecs";
 import { beforeAll, describe, expect, it } from "vitest";
+import { modeCredentials, type ModeCredentials } from "../../roles/test/auth-mode.ts";
 
 const REGION = "eu-central-1";
 const STACK = "Factory";
@@ -117,6 +118,11 @@ function comparable(definition: TaskDefinition): unknown {
   return { ...rest, containerDefinitions: containers };
 }
 
+/** The model credentials of the mode a deployed task definition runs in. */
+function credentialsOf(definition: TaskDefinition): ModeCredentials {
+  return modeCredentials(onlyContainer(definition).environment?.find((variable) => variable.name === "FACTORY_AUTH_MODE")?.value);
+}
+
 /** Every event of a log stream, in order. */
 async function logText(group: string, stream: string): Promise<string> {
   const lines: string[] = [];
@@ -186,8 +192,8 @@ describe("build boundaries on Fargate", () => {
     expect(comparable(check)).toEqual(comparable(build));
     expect(onlyContainer(check).image).toBe(onlyContainer(build).image);
     expect(build.requiresCompatibilities).toEqual(["FARGATE"]);
-    expect(onlyContainer(build).environment).toContainEqual({ name: "FACTORY_AUTH_MODE", value: "api-key" });
-    expect((onlyContainer(build).secrets ?? []).map((secret) => secret.name)).toEqual(["ANTHROPIC_API_KEY"]);
+    // The only secret is the deployed mode's model credential.
+    expect((onlyContainer(build).secrets ?? []).map((secret) => secret.name)).toEqual([credentialsOf(build).held]);
     // The build task keeps the image's factory-build entry point; only the check replaces it.
     expect(onlyContainer(build).entryPoint ?? []).toEqual([]);
     expect(onlyContainer(check).entryPoint).toEqual(["sh", "-c"]);
@@ -211,7 +217,8 @@ describe("build boundaries on Fargate", () => {
     // the live tests, in the check of the same image, roles and environment.
     // The decoys the live test needs in the container; it checks the session sees none of them.
     // ECS sets AWS_CONTAINER_CREDENTIALS_RELATIVE_URI itself, for the task role.
-    const decoys = ["CLAUDE_CODE_OAUTH_TOKEN", "FACTORY_GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"].map((name) => ({
+    const { other } = credentialsOf(await taskDefinition(outputs.BuildBoundaryCheckTaskDefinitionArn));
+    const decoys = [other, "FACTORY_GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"].map((name) => ({
       name,
       value: `decoy-${randomBytes(12).toString("hex")}`,
     }));
@@ -224,7 +231,7 @@ describe("build boundaries on Fargate", () => {
     expect(summary).toMatch(new RegExp(`(^|\\s)${String(LIVE_TESTS.length)} passed\\b`));
     expect(summary).not.toMatch(/failed/);
 
-    // api-key mode, within budget, and no credential in the task's log.
+    // Within budget, and no credential in the task's log.
     const cost = Number(/total: \$([0-9.]+)/.exec(live.output)?.[1] ?? Number.NaN);
     expect(cost).toBeLessThan(MAX_COST_USD);
     expectNoCredential(live.output);

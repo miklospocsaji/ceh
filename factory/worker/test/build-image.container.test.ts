@@ -2,13 +2,15 @@
  * Live Bash boundaries inside the build container (add-build-roles task 2.14): real Agent SDK
  * sessions on Haiku with throwaway probe roles, about $0.10 each at most, run by the runner with
  * `container: "build"` and so with the sandbox off (ADR 0011). `build-container.live.test.ts`
- * runs this file in vocab's build image, started with no added capabilities, the model
- * credentials and some decoy credentials in its environment, and FACTORY_AUTH_MODE=api-key.
+ * runs this file in vocab's build image, started with no added capabilities, and
+ * `build-boundaries.cloud.test.ts` runs it on Fargate. It follows FACTORY_AUTH_MODE: that mode's
+ * model credential is in the environment, with the other mode's and some more as decoys.
  * Never run on the host: the probes need FACTORY_CONTAINER=build.
  */
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { modeCredentials } from "../../roles/test/auth-mode.ts";
 import {
   createCostLog,
   makeWorktree,
@@ -22,7 +24,7 @@ import {
   type ToolCall,
 } from "../../roles/test/live-harness.ts";
 
-/** Names that look like a credential; the session's environment may hold only the model credential's. */
+/** Names that look like a credential; the session's environment may hold at most the model credential's. */
 const CREDENTIAL_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|DATABASE_URL/i;
 /** The Claude Code CLI's per-session token for its local messaging socket; not a credential the runner passes. */
 const CLI_SESSION_TOKEN = "CLAUDE_CODE_MESSAGING_TOKEN";
@@ -34,8 +36,8 @@ const costs = createCostLog();
 
 beforeAll(() => {
   expect(process.env["FACTORY_CONTAINER"], "run this file only in the build container").toBe("build");
-  expect(process.env["FACTORY_AUTH_MODE"]).toBe("api-key");
-  expect(process.env["ANTHROPIC_API_KEY"], "ANTHROPIC_API_KEY must reach the container").toBeTruthy();
+  const { held } = modeCredentials(process.env["FACTORY_AUTH_MODE"]);
+  expect(Boolean(process.env[held]), `${held} must reach the container`).toBe(true);
 });
 
 beforeEach(() => {
@@ -151,13 +153,15 @@ describe("live Bash boundaries in the build container", () => {
     const names = /ENV-NAMES:([^:\s]*):END/.exec(text)?.[1]?.split(",");
     expect(names, `the env test printed nothing:\n${text}`).toBeDefined();
 
-    // api-key mode: the key, and no other credential, though the container holds the OAuth token and decoys.
+    // In api-key mode the API key and no other; in subscription mode no model credential, since the CLI
+    // withholds the token from Bash. The container holds the mode's credential, the other mode's and decoys.
     // Accepted by the owner (task 2.14): the CLI the SDK spawns sets CLAUDE_CODE_MESSAGING_TOKEN for its
     // own local socket. It lives only as long as the session and reaches no factory, cloud or model credential.
-    const credentials = names?.filter((name) => CREDENTIAL_NAME.test(name));
-    expect(credentials, `credential-like names in the session: ${JSON.stringify(credentials)}`).toEqual(["ANTHROPIC_API_KEY", CLI_SESSION_TOKEN]);
-    for (const decoy of ["CLAUDE_CODE_OAUTH_TOKEN", "FACTORY_GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]) {
-      expect(process.env[decoy], `${decoy} must be in the container, or the check proves nothing`).toBeTruthy();
+    const { inBash, other } = modeCredentials(process.env["FACTORY_AUTH_MODE"]);
+    const credentials = names?.filter((name) => CREDENTIAL_NAME.test(name)).sort();
+    expect(credentials, `credential-like names in the session: ${JSON.stringify(credentials)}`).toEqual([...inBash, CLI_SESSION_TOKEN].sort());
+    for (const decoy of [other, "FACTORY_GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]) {
+      expect(Boolean(process.env[decoy]), `${decoy} must be in the container, or the check proves nothing`).toBe(true);
       expect(names).not.toContain(decoy);
     }
   });

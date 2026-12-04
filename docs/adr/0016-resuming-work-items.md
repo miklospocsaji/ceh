@@ -50,3 +50,11 @@ The container gets SIGTERM, then SIGKILL after the default 30 s stop timeout (ex
 - The worker may stop any task in the factory's cluster, not only its own execution's. The code stops only the task named in that execution's history.
 - A stopped build task's late outcome is ignored: its attempt is closed `aborted`, and a resumed Step writes a new build. A stopped worker's last commit, if any, stays on the branch, and the next role starts from the branch head.
 - After an escalated resume, the proposal author, architect and planner get the owner's guidance but not the last failed attempt's evidence: the ledger keeps their failure reasons, not their evidence. Build roles get both.
+
+## Amendment 2026-11-28: resuming in and after Review
+
+M4 (add-reviewer, ADR 0017):
+- **A new entry, `review`.** A work item stopped in `reviewing` (aborted, or escalated because the reviewer stopped on a limit or crashed) resumes at Review. Adopt closes the open reviewer attempt `aborted`, as any open attempt, and the reviewer runs again; no task is rebuilt.
+- **After a review escalation, a fix round.** A work item escalated on a `changes-requested` review (labelled `spec-ambiguity`, or over the round limit) resumes as a fix round on that review's findings. Adopt first reopens that review's tasks (an untick commit and pending rows, repeat-safe), then sets `review_rounds` to 0 and moves the work item to `build`, entering BuildTasks with the reopened tasks. The `/resume` text reaches the first build role, as for any resume. In the cloud, Adopt clones the repository for this only.
+- **That `/resume` needs text.** A `/resume` without guidance of such a work item is refused, with a reply asking what the builders should change; nothing starts.
+- `reviewing` is a running state: commands that need the owner's turn get the busy reply, `/abort` stops it, and `/resume` answers "running".

@@ -1,7 +1,7 @@
 /**
  * The role boundaries on Fargate (add-cloud-proposal-run task 2.7). Runs the stack's
- * boundary-check task definition as one-off Fargate task, in api-key mode, with a command
- * override that runs the live boundary tests and the Bash-free unit test inside it.
+ * boundary-check task definition as one-off Fargate task, in the deployment's auth mode, with a
+ * command override that runs the live boundary tests and the Bash-free unit test inside it.
  *
  * The check image is the worker image plus Vitest (owner decision, 2026-11-06; ADR 0010). Before
  * anything runs, this test checks against the deployed stack that the check stands for the
@@ -25,6 +25,7 @@ import {
   type TaskDefinition,
 } from "@aws-sdk/client-ecs";
 import { beforeAll, describe, expect, it } from "vitest";
+import { modeCredentials } from "./auth-mode.ts";
 
 const REGION = "eu-central-1";
 const STACK = "Factory";
@@ -167,7 +168,11 @@ describe("role boundaries on Fargate", () => {
     // Same roles, secrets, environment, size, platform and logs: only the image differs.
     expect(comparable(check)).toEqual(comparable(worker));
     expect(worker.requiresCompatibilities).toEqual(["FARGATE"]);
-    expect(onlyContainer(check).environment).toContainEqual({ name: "FACTORY_AUTH_MODE", value: "api-key" });
+    // The deployed mode's model credential, and not the other's.
+    const { held, other } = modeCredentials(onlyContainer(check).environment?.find((variable) => variable.name === "FACTORY_AUTH_MODE")?.value);
+    const secrets = (onlyContainer(check).secrets ?? []).map((secret) => secret.name);
+    expect(secrets).toContain(held);
+    expect(secrets).not.toContain(other);
 
     // The check image is the worker image with layers added on top, none changed or removed.
     const workerLayers = await layers(onlyContainer(worker).image ?? "");
@@ -212,7 +217,7 @@ describe("role boundaries on Fargate", () => {
     expect(unit).toMatch(/(^|\s)1 passed\b/);
     expect(unit).not.toMatch(/failed/);
 
-    // api-key mode, within budget, and no credential in the task's log.
+    // Within budget, and no credential in the task's log.
     const cost = Number(/total: \$([0-9.]+)/.exec(output)?.[1] ?? Number.NaN);
     expect(cost).toBeLessThan(MAX_COST_USD);
     expect(output).not.toMatch(/sk-ant-[A-Za-z0-9_-]{8,}/);

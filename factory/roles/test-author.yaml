@@ -27,6 +27,6 @@ writable:
   - "{taskStubs}"
 skills: []
 maxTurns: 40
-maxBudgetUsd: 1
+maxBudgetUsd: 2
 resultSchema: test-result
 authMode: subscription

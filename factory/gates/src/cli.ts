@@ -9,9 +9,10 @@ import { runGates, targetGates } from "./run.ts";
 
 const USAGE = `Usage:
   pnpm gates red|green --target <name> --change <id> --task <id> --scenarios <file.json> [--worktree <dir>]
-  pnpm gates coverage --change <id> (--tests <dir> | --target <name>) [--worktree <dir>]
+  pnpm gates coverage --change <id> (--tests <dir> [--tests <dir> …] | --target <name>) [--worktree <dir>]
 
---target names a folder under targets/: the gates run its commands. --tests is for ceh's own changes.
+--target names a folder under targets/: the gates run its commands. --tests is for ceh's own changes,
+and may be given more than once.
 
 <file.json> holds { "scenarios": [titles], "coveredSoFar": [titles] }; coveredSoFar is for green.
 Prints gates.json to stdout. Exits 0 when the gates pass, 1 when they fail, 2 on bad input.
@@ -37,7 +38,7 @@ async function main(argv: string[]): Promise<number> {
       change: { type: "string" },
       task: { type: "string" },
       scenarios: { type: "string" },
-      tests: { type: "string" },
+      tests: { type: "string", multiple: true },
       target: { type: "string" },
       worktree: { type: "string" },
     },
@@ -58,9 +59,9 @@ async function main(argv: string[]): Promise<number> {
     result = await runGates({ worktree, changeId, mode: command, task: { id: taskId, ...parsed.data }, ...targetGates(target) });
   } else if (command === "coverage") {
     // Scenario coverage of the whole change, outside any task: under --tests (ceh's own changes) or the target's coverage test directory.
-    const testsDir = values.tests ?? (await loadTarget(required(values.target, "--tests or --target"))).coverageTestsDir;
+    const testsDirs = values.tests ?? (await loadTarget(required(values.target, "--tests or --target"))).coverageTestsDir;
     const started = performance.now();
-    const coverage = await checkCoverage({ worktree, changeId, testsDir });
+    const coverage = await checkCoverage({ worktree, changeId, testsDirs });
     const output = coverage.passed ? "Every scenario has a test.\n" : coverage.missing.map((title) => `No test names the scenario: ${title}\n`).join("");
     result = GatesResult.parse({
       mode: "green",

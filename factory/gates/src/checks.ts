@@ -65,10 +65,10 @@ export function runCommand(worktree: string, command: string, args: readonly str
 export type GateCommands = {
   typecheck: string;
   lint: string;
-  /** A Vitest run: the gates append their reporters and `unitTestPath`. */
+  /** A Vitest run: the gates append their reporters and every `unitTestPath`. */
   unit: string;
-  /** What the unit command runs: its last argument. */
-  unitTestPath: string;
+  /** What the unit command runs: its last arguments, in this order. */
+  unitTestPath: readonly string[];
   /** `{changeId}` is replaced by the change id. */
   specValidate: string;
 };
@@ -104,7 +104,7 @@ export async function unit(worktree: string, commands: GateCommands): Promise<Un
   const dir = await mkdtemp(join(tmpdir(), "gates-vitest-"));
   try {
     const reportFile = join(dir, "report.json");
-    const result = await runTargetCommand(worktree, commands.unit, ["--reporter=default", "--reporter=json", `--outputFile.json=${reportFile}`, commands.unitTestPath]);
+    const result = await runTargetCommand(worktree, commands.unit, ["--reporter=default", "--reporter=json", `--outputFile.json=${reportFile}`, ...commands.unitTestPath]);
     const report: unknown = await readFile(reportFile, "utf8").then((text) => JSON.parse(text) as unknown, () => null);
     return { ...result, report };
   } finally {

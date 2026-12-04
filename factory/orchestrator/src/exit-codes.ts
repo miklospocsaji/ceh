@@ -17,8 +17,10 @@ export const WORKER_EXIT = {
   skipDesign: 10,
   /** Design: a `large` change's design waits for the owner. */
   ownerDesignReview: 11,
-  /** Step: the task failed with a design flaw; the work item goes back to Design. */
+  /** Step or Review: a design flaw; the work item goes back to Design. */
   designFlaw: 13,
+  /** Review: changes requested; the reopened tasks are built again, then Review runs again (add-reviewer). */
+  fixRound: 14,
   /** Step: the next build's input is written. */
   build: 20,
   /** Step: an infrastructure failure; build again after a wait. */

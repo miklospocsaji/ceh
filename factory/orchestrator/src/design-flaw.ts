@@ -2,14 +2,17 @@
  * The design-flaw path (add-build-loop spec, "Design flaws send the change back to Design"): a
  * build attempt the failure classifier labelled `design-flaw` sends the work item back to Design.
  * Design and Plan find that attempt in the ledger, so a retried task re-derives it: Design puts its
- * evidence in the architect's first prompt, and both count their attempts from it.
+ * evidence in the architect's first prompt, and both count their attempts from it. A review the
+ * classifier labelled `design-flaw` (add-reviewer) does the same, with the review's findings as
+ * the evidence.
  */
+import { CodeReviewResult } from "@ceh/factory-artifacts";
 import { listAttempts, type AttemptRow, type Db } from "@ceh/factory-ledger";
-import type { RetryEvidence } from "@ceh/factory-roles";
+import { renderFindings, type RetryEvidence } from "@ceh/factory-roles";
 import { fence } from "./evidence.ts";
 
 export interface DesignFlaw {
-  /** The failed build attempt the classifier labelled. */
+  /** The failed build attempt, or the review attempt, the classifier labelled. */
   attempt: AttemptRow;
   /** For the architect's first attempt after the flaw. */
   evidence: RetryEvidence;
@@ -37,14 +40,24 @@ export function failedChecks(gates: unknown): string {
 }
 
 /**
- * The work item's design flaw that has not been planned for yet: the latest build attempt
- * labelled `design-flaw`, if no plan succeeded after it.
+ * The work item's design flaw that has not been planned for yet: the latest build or review
+ * attempt labelled `design-flaw`, if no plan succeeded after it.
  */
 export async function pendingDesignFlaw(db: Db, workItemId: string): Promise<DesignFlaw | undefined> {
   const attempts = await listAttempts(db, workItemId);
   const flawed = attempts.filter((attempt) => classificationOf(attempt)?.kind === "design-flaw").at(-1);
   if (flawed === undefined) return undefined;
   if (attempts.some((attempt) => attempt.state === "plan" && attempt.outcome === "succeeded" && BigInt(attempt.id) > BigInt(flawed.id))) return undefined;
+  if (flawed.state === "review") {
+    const findings = CodeReviewResult.safeParse(flawed.result);
+    const evidence = [
+      "The review of the change as built found a flaw in the design, and the failure classifier agreed:",
+      classificationOf(flawed)?.evidence ?? "",
+      ...(findings.success ? ["The review's findings (severity, kind, task, location: summary):", fence(renderFindings(findings.data.findings))] : []),
+      "Revise the design so the reopened tasks can be built.",
+    ].join("\n\n");
+    return { attempt: flawed, evidence: { reason: "design-flaw", evidence } };
+  }
   const checks = failedChecks(flawed.gates);
   const evidence = [
     `Task ${flawed.taskId ?? "?"} failed its green gates, and the failure classifier found a flaw in the design:`,

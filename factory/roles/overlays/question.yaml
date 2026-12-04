@@ -1,0 +1,6 @@
+# The limits of a question session (add-approval-feedback; add-reviewer, D9). A question runs the
+# awaiting stage's author with the question overlay (question.md), read-only. These two lines are
+# the only place the limits are set: the session, the command handler's budget check and the
+# limit message all read them from here.
+maxTurns: 10
+maxBudgetUsd: 0.6

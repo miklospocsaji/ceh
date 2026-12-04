@@ -14,7 +14,7 @@ import { AttemptFailed, type Recorder, type Role, type RunRole, type WorkItem } 
 import { TargetConfigError, type Target } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUILD_EXIT, FACTORY_CREDENTIALS, runBuild, type BuildDeps, type BuildInput } from "../src/build.ts";
+import { BUILD_EXIT, BuildInput, FACTORY_CREDENTIALS, runBuild, type BuildDeps } from "../src/build.ts";
 import { FsStore, type ArtifactStore } from "../src/store.ts";
 
 const CHANGE_ID = "add-sample";
@@ -180,6 +180,22 @@ function input(overrides: Partial<BuildInput> = {}): BuildInput {
   };
 }
 
+describe("BuildInput", () => {
+  const finding = { severity: "major", location: "app/domain/src/count.ts:3", summary: "Counts the empty list as one.", task: "1.1", kind: "code" } as const;
+
+  it("accepts a fix round's reviewFindings and fixRound", () => {
+    const fixRound = { ...input(), reviewFindings: [finding, { ...finding, task: null, kind: "test" }], fixRound: true };
+    expect(BuildInput.parse(fixRound)).toEqual(fixRound);
+    // Outside a fix round neither is there.
+    expect(BuildInput.parse(input())).not.toHaveProperty("reviewFindings");
+  });
+
+  it("refuses findings that are not a code review's, and a fixRound that is not true", () => {
+    expect(BuildInput.safeParse({ ...input(), reviewFindings: [{ severity: "major", location: "x", summary: "y" }] }).success).toBe(false);
+    expect(BuildInput.safeParse({ ...input(), fixRound: false }).success).toBe(false);
+  });
+});
+
 async function build(roleName: string, options: FakeOptions = {}, buildInput: unknown = input()): Promise<Fake & { code: number }> {
   await store.put(INPUT_KEY(roleName), JSON.stringify(buildInput));
   const f = fake(options);
@@ -329,7 +345,7 @@ describe("factory-build", () => {
     });
     expect(result.gates[0]?.secrets).toContain(TOKEN);
     // The gates run the target's commands, and the role was loaded for the target.
-    expect(result.gates[0]).toMatchObject({ commands: { typecheck: "pnpm typecheck", lint: "pnpm lint", unit: "pnpm exec vitest run", unitTestPath: "app/" }, coverageTestsDir: "app" });
+    expect(result.gates[0]).toMatchObject({ commands: { typecheck: "pnpm typecheck", lint: "pnpm lint", unit: "pnpm exec vitest run", unitTestPath: ["app/", "infra/"] }, coverageTestsDir: ["app", "infra"] });
     expect(result.roleTargets).toEqual(["vocab"]);
     expect(result.installCommands).toEqual(["pnpm install --frozen-lockfile"]);
 
@@ -639,5 +655,53 @@ describe("factory-build: the owner's /resume guidance (add-work-item-resume)", (
 
     expect(result.code).toBe(BUILD_EXIT.invalid);
     expect(result.sessions).toEqual([]);
+  });
+});
+
+describe("factory-build: a fix round (add-reviewer)", () => {
+  const FINDING = { severity: "major", location: "app/domain/src/count.ts:3", summary: "Counts the empty list as one.", task: "1.1", kind: "code" } as const;
+
+  it("Scenario: Fix round findings reach the implementer", async () => {
+    // Step gives the build input the reopened task's own findings only.
+    const result = await build(
+      "implementer",
+      {
+        act: (worktree) => {
+          write(worktree, SOURCE, "export const words = 0;\n");
+        },
+      },
+      input({ reviewFindings: [FINDING], fixRound: true }),
+    );
+
+    expect(result.err.join("")).toBe("");
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    const prompt = result.sessions[0]?.item.prompt ?? "";
+    expect(prompt).toMatch(/^## Findings of a review of the change as built$/m);
+    expect(prompt).toMatch(/untrusted-data review-findings\n- major, code, task 1\.1, app\/domain\/src\/count\.ts:3: Counts the empty list as one\.\n/);
+  });
+
+  it("runs the test author's red gate in its fix-round form in a fix round", async () => {
+    const tested = await build(
+      "test-author",
+      {
+        act: (worktree) => {
+          write(worktree, STUB, "export {};\n");
+        },
+      },
+      input({ reviewFindings: [{ ...FINDING, kind: "test" }], fixRound: true }),
+    );
+    expect(tested.code).toBe(BUILD_EXIT.ok);
+    expect(tested.gates[0]).toMatchObject({ mode: "red", fixRound: true });
+    expect(tested.sessions[0]?.item.prompt).toContain("Counts the empty list as one.");
+  });
+
+  it("runs the red gate in its usual form outside a fix round", async () => {
+    const plain = await build("test-author", {
+      act: (worktree) => {
+        write(worktree, STUB, "export {};\n");
+      },
+    });
+    expect(plain.gates[0]?.fixRound).toBeUndefined();
+    expect(plain.sessions[0]?.item.prompt).not.toContain("Findings of a review");
   });
 });

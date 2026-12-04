@@ -17,12 +17,14 @@
  *
  * | Work item state                  | /approve                       | /revise, /question             | /abort              | /resume                  | /status, /help |
  * | none                             | refused: nothing awaits        | refused: nothing awaits        | refused: nothing runs | refused: no work item  | applied        |
- * | intake … plan (a role runs)      | busy                           | busy                           | applied: stops      | refused: running         | applied        |
+ * | intake … plan, reviewing         | busy                           | busy                           | applied: stops      | refused: running         | applied        |
  * | awaiting-{proposal,design}-appr. | applied (refused if none open) | applied, or refused (limits)   | applied: stops      | refused: running         | applied        |
  * | build                            | refused: nothing awaits        | refused: `/abort`, a new issue | applied: stops      | refused: running         | applied        |
  * | aborted, escalated               | refused: `/resume`             | refused: `/resume`             | refused: nothing runs | applied: starts        | applied        |
  * | pr-open                          | refused: the PR is open        | refused: the PR is open        | refused: nothing runs | refused: the PR is open | applied        |
  *
+ * A `/resume` with no text of a work item escalated after a `changes-requested` review is refused:
+ * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer).
  * An unknown verb is `unknown` in every state. `/resume` is "running" while DescribeExecution says
  * so, whatever the state; a work item in a running state whose execution ended (stopped or failed
  * outside the factory) can be resumed. A local run's work item, with no execution, answers `/abort`
@@ -49,10 +51,11 @@ import {
   type Stage,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { QUESTION_BUDGET_USD, type Role, type RunRole } from "@ceh/factory-roles";
+import { effectiveAuthMode, questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
 import type { Approver, Reviser } from "../approval.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
+import { reviewEscalation } from "../review.ts";
 import { ABORT_ERROR, clusterOf, latestOpenTask, resumeExecutionName, type EcsTasks, type Executions } from "./executions.ts";
 import { parseCommand, type Command, type KnownVerb } from "./parse.ts";
 import { answerQuestion, type PendingQuestion } from "./question.ts";
@@ -72,6 +75,7 @@ import {
   questionNeedsTextReply,
   resumeClosedIssueReply,
   resumeFailedReply,
+  resumeNeedsGuidanceReply,
   resumeNoWorkItemReply,
   resumePullRequestOpenReply,
   resumeRunningReply,
@@ -107,6 +111,8 @@ export interface CommandContext extends HandlerContext {
   /** Applies a `/revise` that passed its checks: SendTaskSuccess with the decision `revise` in the cloud, the state alone locally. */
   revise: Reviser;
   question: QuestionContext;
+  /** Where the budget check reads FACTORY_AUTH_MODE, as the sessions' runner does; defaults to `process.env`, as there. */
+  env?: Record<string, string | undefined>;
 }
 
 /** A comment the task must not act on; the worker exits 2. */
@@ -222,7 +228,7 @@ function requireAws(ctx: ClosedContext): { executions: Executions; ecsTasks: Ecs
 }
 
 /** The states in which a role runs, so a command that needs the owner's turn is busy. */
-const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan"];
+const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing"];
 /** The commands the busy reply covers; the others have their own answer in a running state. */
 const BUSY_VERBS: readonly KnownVerb[] = ["approve", "revise", "question"];
 const AWAITING: readonly string[] = ["awaiting-proposal-approval", "awaiting-design-approval"];
@@ -347,6 +353,7 @@ async function decideResume(ctx: CommandContext, command: Command, workItem: Wor
   if (ctx.executions === undefined) throw new Error("no Step Functions client configured");
   const { executions } = ctx;
   if ((await executions.describe(workItem.executionArn)).status === "RUNNING") return { outcome: "refused", reply: resumeRunningReply(command, workItem) };
+  if (command.text === "" && (await reviewEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
   try {
     await executions.start(resumeExecutionName(workItem.issueNumber, recorded.githubCommentId), JSON.stringify({ issueNumber: workItem.issueNumber, resume: true }));
   } catch (error) {
@@ -377,7 +384,7 @@ async function decideApprove(ctx: CommandContext, workItem: WorkItemRow | undefi
 /**
  * `/revise` (add-approval-feedback design, "Command handler: /revise"): refused without text,
  * after the stage's 5th applied revision, or when the cost so far plus the author's per-attempt
- * budget exceeds the target's; otherwise the reviser closes the approval as `revise`, moves the
+ * budget exceeds the target's for the auth mode; otherwise the reviser closes the approval as `revise`, moves the
  * work item back and resumes the execution.
  */
 async function decideRevise(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined): Promise<Decision> {
@@ -389,7 +396,8 @@ async function decideRevise(ctx: CommandContext, command: Command, workItem: Wor
   if (command.text === "") return { outcome: "refused", reply: reviseNeedsTextReply(command) };
   const revisions = (await stageComments(ctx.db, workItem.id, stage)).filter((comment) => comment.verb === "revise");
   if (revisions.length >= MAX_REVISIONS) return { outcome: "refused", reply: revisionLimitReply(command, workItem, stage, MAX_REVISIONS) };
-  const overBudget = await budgetRefusal(ctx, command, workItem, authorOf(ctx, stage).maxBudgetUsd);
+  const author = authorOf(ctx, stage);
+  const overBudget = await budgetRefusal(ctx, command, workItem, author, author.maxBudgetUsd);
   if (overBudget !== undefined) return overBudget;
 
   const result = await ctx.revise(workItem, ctx.target.owner, ctx.db);
@@ -423,10 +431,10 @@ async function decideQuestion(ctx: CommandContext, command: Command, workItem: W
   }
   const asked = (await stageQuestions(ctx.db, workItem.id, stage)).filter(({ attempt }) => attempt?.outcome !== "failed");
   if (asked.length >= MAX_QUESTIONS) return { outcome: "refused", reply: questionLimitReply(command, workItem, stage, MAX_QUESTIONS) };
-  const overBudget = await budgetRefusal(ctx, command, workItem, QUESTION_BUDGET_USD);
+  const author = authorOf(ctx, stage);
+  const overBudget = await budgetRefusal(ctx, command, workItem, author, questionLimits().maxBudgetUsd);
   if (overBudget !== undefined) return overBudget;
 
-  const author = authorOf(ctx, stage);
   const approval = await findOpenApproval(ctx.db, workItem.id);
   const attempt = await openAttempt(ctx.db, { workItemId: workItem.id, state: `${stage}-question`, role: author.name, commentIds: [recorded.id] });
   return { outcome: "applied", reply: undefined, question: { command, workItem, stage, author, attempt, approvalId: approval?.id } };
@@ -443,11 +451,17 @@ async function notAwaiting(ctx: CommandContext, workItem: WorkItemRow | undefine
   return undefined;
 }
 
-/** The refusal when the work item's cost so far plus a session's budget exceeds the target's budget. */
-async function budgetRefusal(ctx: CommandContext, command: Command, workItem: WorkItemRow, sessionUsd: number): Promise<Decision | undefined> {
+/**
+ * The refusal when the work item's cost so far plus a session's budget exceeds the target's budget
+ * for the auth mode `author`'s session would run in. The cost counts every attempt, whatever its
+ * mode (add-cloud-subscription-auth design, D5).
+ */
+async function budgetRefusal(ctx: CommandContext, command: Command, workItem: WorkItemRow, author: Role, sessionUsd: number): Promise<Decision | undefined> {
+  const authMode = effectiveAuthMode(author, ctx.env ?? process.env);
+  const budgetUsd = ctx.target.budgetUsd[authMode];
   const cost = await workItemCost(ctx.db, workItem.id);
-  if (cost + sessionUsd <= ctx.target.budgetUsd) return undefined;
-  return { outcome: "refused", reply: overBudgetReply(command, cost, sessionUsd, ctx.target.budgetUsd) };
+  if (cost + sessionUsd <= budgetUsd) return undefined;
+  return { outcome: "refused", reply: overBudgetReply(command, cost, sessionUsd, budgetUsd, authMode) };
 }
 
 function stageOf(workItem: WorkItemRow): Stage {

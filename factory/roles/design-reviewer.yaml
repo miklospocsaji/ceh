@@ -10,6 +10,6 @@ allow: [Read, Grep, Glob]
 writable: []
 skills: []
 maxTurns: 20
-maxBudgetUsd: 0.5
+maxBudgetUsd: 1
 resultSchema: review-result
 authMode: subscription

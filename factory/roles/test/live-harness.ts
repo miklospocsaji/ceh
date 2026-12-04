@@ -138,6 +138,8 @@ export interface ProbeOptions {
   prompt?: string;
   /** Where the runner runs; a probe with Bash needs `build`, and only inside the build container (ADR 0011). */
   container?: "worker" | "build";
+  /** A read-only folder beside the worktree the role may also read, as the reviewer's input folder (add-reviewer). */
+  inputDir?: string;
 }
 
 /** One real runner attempt for the probe role; every message the recorder saw is kept. */
@@ -173,6 +175,7 @@ export async function runProbe(role: Role, worktree: string, probe: ProbeOptions
         changeFiles: probe.changeFiles ?? [],
         specs: probe.specs ?? [],
         ...(probe.prompt === undefined ? {} : { prompt: probe.prompt }),
+        ...(probe.inputDir === undefined ? {} : { inputDir: probe.inputDir }),
       },
       probe.evidence,
     );
