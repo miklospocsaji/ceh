@@ -13,6 +13,6 @@ writable: []
 skills: []
 # D9: the only place these limits are set. Raise a line here when an escalation names it.
 maxTurns: 25
-maxBudgetUsd: 0.75
+maxBudgetUsd: 1.5
 resultSchema: code-review-result
 authMode: subscription

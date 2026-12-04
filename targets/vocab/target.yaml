@@ -32,5 +32,9 @@ writable:
     - "!app/contracts/**"
     - infra/src/app-stack.ts
     - infra/src/app/**
-# Model spend per work item, in USD (brief, section 8). Not enforced before M6.
-budgetUsd: 5
+# Estimated model cost per work item, in USD, per auth mode (brief, section 8): real money in
+# api-key mode, only the SDK's estimate in subscription mode. Checked before a /revise or
+# /question; not enforced during a run before M6.
+budgetUsd:
+  api-key: 5
+  subscription: 20

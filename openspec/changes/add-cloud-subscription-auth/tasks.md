@@ -6,36 +6,36 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 1. Stack
 
-- [ ] 1.1 Auth mode setting, tests first: `factoryContext` reads `factory:authMode`, `FactoryStackProps` gains `authMode`, and `infra/cdk.json` sets `subscription`. Verify with `infra/test/factory-stack.test.ts`. Scenario: Unknown auth mode is refused at synthesis.
-- [ ] 1.2 Model credential per mode, tests first: the mode's secret and parameter (design, D2) in the worker and build containers, and the new name in `PARAMETERS`. The tests synthesise the stack once per mode; the existing assertions on `ANTHROPIC_API_KEY` and `FACTORY_AUTH_MODE` follow the mode. Verify with `infra/test/factory-stack.test.ts`. Scenarios:
+- [x] 1.1 Auth mode setting, tests first: `factoryContext` reads `factory:authMode`, `FactoryStackProps` gains `authMode`, and `infra/cdk.json` sets `subscription`. Verify with `infra/test/factory-stack.test.ts`. Scenario: Unknown auth mode is refused at synthesis.
+- [x] 1.2 Model credential per mode, tests first: the mode's secret and parameter (design, D2) in the worker and build containers, and the new name in `PARAMETERS`. The tests synthesise the stack once per mode; the existing assertions on `ANTHROPIC_API_KEY` and `FACTORY_AUTH_MODE` follow the mode. Verify with `infra/test/factory-stack.test.ts`. Scenarios:
   - Subscription deployment holds no API key
   - API key deployment holds no subscription token
   - Build task cannot reach the factory's secrets
 
 ## 2. Tests that assume the API key
 
-- [ ] 2.1 Extend the summary test to both auth modes, and add a stand-in subscription token to the values the execution history test looks for. No source change is expected; if one is needed, record why here. Verify with `pnpm test`. Scenarios:
+- [x] 2.1 Extend the summary test to both auth modes, and add a stand-in subscription token to the values the execution history test looks for. No source change is expected; if one is needed, record why here. Verify with `pnpm test`. Scenarios:
   - Summary shows the cost
   - Execution history holds no artifacts or secrets
-- [ ] 2.2 Make `build-image.container.test.ts` follow `FACTORY_AUTH_MODE`, with the other mode's credential as the decoy (design, D3). Verify with the local Docker run, `build-container.live.test.ts`, in `api-key` mode (about $0.01; confirm with the owner).
-- [ ] 2.3 Make `boundaries.cloud.test.ts` and `build-boundaries.cloud.test.ts` read the mode from the deployed task definition and derive the expected secret and the decoy from it. Verify with `pnpm typecheck` and `pnpm lint` here; they run in 5.3. Scenarios:
+- [x] 2.2 Make `build-image.container.test.ts` follow `FACTORY_AUTH_MODE`, with the other mode's credential as the decoy (design, D3). Verify with the local Docker run, `build-container.live.test.ts`, in `api-key` mode (about $0.01; confirm with the owner).
+- [x] 2.3 Make `boundaries.cloud.test.ts` and `build-boundaries.cloud.test.ts` read the mode from the deployed task definition and derive the expected secret and the decoy from it. Verify with `pnpm typecheck` and `pnpm lint` here; they run in 5.3. Scenarios:
   - Boundaries hold in Fargate
   - Build boundaries hold in Fargate
 
 ## 3. Budgets
 
-- [ ] 3.1 Budget per auth mode in the target config, tests first: the schema of `budgetUsd`, `targets/vocab/target.yaml` ($5 and $20), the test target and the budget check that reads it, kept compiling with the `api-key` amount until 3.2. Verify with the tests of `factory/target`. Scenario: Budget without both auth modes is refused.
-- [ ] 3.2 Budget check per mode, tests first: export `effectiveAuthMode`, use it in `budgetRefusal`, and name the mode in `overBudgetReply` (design, D5). Verify with `factory/orchestrator/test/feedback.test.ts`. Scenarios:
+- [x] 3.1 Budget per auth mode in the target config, tests first: the schema of `budgetUsd`, `targets/vocab/target.yaml` ($5 and $20), the test target and the budget check that reads it, kept compiling with the `api-key` amount until 3.2. Verify with the tests of `factory/target`. Scenario: Budget without both auth modes is refused.
+- [x] 3.2 Budget check per mode, tests first: export `effectiveAuthMode`, use it in `budgetRefusal`, and name the mode in `overBudgetReply` (design, D5). Verify with `factory/orchestrator/test/feedback.test.ts`. Scenarios:
   - Subscription budget lets a revision through
   - Question over the subscription budget is refused
   - Revision over the budget is refused
-- [ ] 3.3 Double the session budgets (design, D6): the eight role configs and `overlays/question.yaml`, with the comment in `proposal-author.yaml`. The proposal rule's test reads the `subscription` budget, and `proposal-author.live.test.ts` reads its limit from the YAML instead of repeating $1.50. Verify with `pnpm test`, and that `git diff` shows no changed `maxTurns`. Scenario: Three attempts stay within the work-item limit.
+- [x] 3.3 Double the session budgets (design, D6): the eight role configs and `overlays/question.yaml`, with the comment in `proposal-author.yaml`. The proposal rule's test reads the `subscription` budget, and `proposal-author.live.test.ts` reads its limit from the YAML instead of repeating $1.50. Verify with `pnpm test`, and that `git diff` shows no changed `maxTurns`. Scenario: Three attempts stay within the work-item limit.
 
 ## 4. Documents
 
-- [ ] 4.1 Amend ADR 0006 (the decision, the accepted risk, the paused Agent SDK credit), ADR 0015 (the budget check per mode, the question budget), and ADRs 0008 and 0011 (what a cloud leak exposes). Update the brief: the Agents row of the stack table, the egress paragraph of section 5, and dated decisions in section 8 on the auth mode and the budgets. Update the reviewer's budget and the cost paragraph in `docs/m4-review-preview-qa-release.md`. Verify that no document still says cloud runs always use the API key: `grep -rniE "api.key" docs CLAUDE.md`, each hit read.
-- [ ] 4.2 Update `CLAUDE.md`: the build task's credential, the question budget, the work-item budget per mode, reading cloud cost in each mode, switching the mode, renewing the token, and a run that hit the plan's usage limit (how to recognise it, then `/resume`). Verify that each command in it matches the code.
-- [ ] 4.3 Run `pnpm check` and `pnpm gates coverage --change add-cloud-subscription-auth --tests factory --tests infra`; both are green.
+- [x] 4.1 Amend ADR 0006 (the decision, the accepted risk, the paused Agent SDK credit), ADR 0015 (the budget check per mode, the question budget), and ADRs 0008 and 0011 (what a cloud leak exposes). Update the brief: the Agents row of the stack table, the egress paragraph of section 5, and dated decisions in section 8 on the auth mode and the budgets. Update the reviewer's budget and the cost paragraph in `docs/m4-review-preview-qa-release.md`. Verify that no document still says cloud runs always use the API key: `grep -rniE "api.key" docs CLAUDE.md`, each hit read.
+- [x] 4.2 Update `CLAUDE.md`: the build task's credential, the question budget, the work-item budget per mode, reading cloud cost in each mode, switching the mode, renewing the token, and a run that hit the plan's usage limit (how to recognise it, then `/resume`). Verify that each command in it matches the code.
+- [x] 4.3 Run `pnpm check` and `pnpm gates coverage --change add-cloud-subscription-auth --tests factory --tests infra`; both are green.
 
 ## 5. Deploy and proof
 

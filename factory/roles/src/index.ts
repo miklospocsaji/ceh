@@ -8,7 +8,7 @@ export { QUESTION_LIMITS_FILE, questionLimits, questionRole, renderQuestionPromp
 export type { QuestionLimits, QuestionPromptInput, QuestionRoleOptions } from "./question.ts";
 export { limitMessage, limitsFile } from "./limits.ts";
 export type { LimitedRole } from "./limits.ts";
-export { AttemptFailed, createRunner } from "./runner.ts";
+export { AttemptFailed, createRunner, effectiveAuthMode } from "./runner.ts";
 export type { FailureReason, QueryFn, Recorder, RunnerOptions, RunRole, WorkItem } from "./runner.ts";
 export { validatePlan } from "./plan.ts";
 export type { PlanPaths } from "./plan.ts";

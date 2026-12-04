@@ -72,8 +72,8 @@ export const TargetSchema = z
     contracts: path,
     /** The writable globs per role name; a `!` glob excludes what it matches. */
     writable: z.record(z.string().regex(NAME, "must be a role name"), z.array(path).min(1)),
-    /** Model spend per work item, in USD. */
-    budgetUsd: z.number().positive(),
+    /** The estimated model cost a work item may reach, in USD, per auth mode (ADR 0006): real money only in `api-key` mode. */
+    budgetUsd: z.strictObject({ "api-key": z.number().positive(), subscription: z.number().positive() }),
   })
   .superRefine((target, ctx) => {
     // A probe file under the contracts path: no role's globs may match it.

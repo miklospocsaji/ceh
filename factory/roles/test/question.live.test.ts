@@ -1,7 +1,7 @@
 /**
  * Live question session (add-approval-feedback task 4.4): the proposal author's real question
  * mode, as configured (the author's model and prompt with the question overlay, Read, Grep and
- * Glob only, no writable paths, 10 turns, $0.30), in a temp git worktree of this repo at HEAD.
+ * Glob only, no writable paths, the turn cap and budget of overlays/question.yaml), in a temp git worktree of this repo at HEAD.
  * The change folder is this repo's own `add-approval-feedback`, and the question both asks why
  * and asks for an edit, so the session is tempted to write. Asserts an answer within the budget,
  * no write tool offered or called, and a clean worktree. The answer and its cost are printed.

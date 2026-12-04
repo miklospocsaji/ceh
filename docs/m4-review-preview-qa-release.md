@@ -47,7 +47,7 @@ The brief's M4 was written when the factory and the app shared one repository. T
 
 ## 3. Reviewer
 
-- **Role:** `reviewer`, `claude-sonnet-5-5`, Read, Grep and Glob only, in the worker. No writable paths, 25 turns, $0.75 per session. It has no Bash, so it never runs the code it reads.
+- **Role:** `reviewer`, `claude-sonnet-5-5`, Read, Grep and Glob only, in the worker. No writable paths, 25 turns, $1.50 per session (doubled from $0.75 on 4 December 2026). It has no Bash, so it never runs the code it reads.
 - **Input**, as files the runner writes into a read-only scratch folder beside the clone, never as transcripts:
   - the change's diff from the merge base with the default branch to the branch head
   - `proposal.md`, the delta specs, `design.md`, `tasks.md` and the contracts
@@ -210,7 +210,7 @@ The loader's existing checks apply to the new commands: plain words, no shell.
 - **The state machine** gains Review, OpenPullRequest (moved after Review), AcquireTest, DeployTest, QA, AwaitAcceptance, Release, Rejected and ReleaseTest. The fix-round Choices go back into BuildTasks with the reopened task ids.
 - **The webhook** subscribes to `pull_request` events (`closed`), and the GitHub App gains that subscription. The App's existing permissions cover pushing `test`, merging and reviews. Reading CI status needs `checks: read` and `statuses: read`, which the first change verifies.
 - **Repository settings in the target, by the owner:** the `test` branch, protected so that only `ceh-app[bot]` may push it, force pushes included.
-- **Cost:** three more task kinds per work item, each a Fargate start of about a minute. A test deploy with CloudFront updates takes a few minutes. Model spend grows by a review (about $0.50) and a QA run (about $1.50) per round, inside the $5 per work item, though tighter.
+- **Cost:** three more task kinds per work item, each a Fargate start of about a minute. A test deploy with CloudFront updates takes a few minutes. Model spend grows by a review (about $0.50) and a QA run (about $1.50) per round. That is an estimate, and not charged per token while cloud runs use the subscription (ADR 0006, amendment of 4 December 2026): it counts towards the plan's usage limits and the $20 per work item. In `api-key` mode it is real money, inside the $5 per work item, though tighter.
 
 ## 10. Ledger
 
@@ -273,7 +273,7 @@ Then, from the open list:
 - [x] **D6. The QA login** is created by the owner on the target's test environment and kept in ceh's SSM. M4.5 lets the target provision it.
 - [x] **D7. Local runs stop at Review** (`--until pr`, which now includes Review and opens the pull request only once Review approves; the name `pr` stays, owner, 27 November 2026, in add-reviewer's planning). Test deploy, QA and release run in the cloud only. The reason is the lock: who holds `test` is in the ledger, and a local run's ledger can't see the cloud's, so a local and a cloud run could both reset and deploy `test`. QA's browser would also run agent-written code beside the laptop's credentials. Local test deploys would need a lock both can see (a GitHub check on `test`, or a DynamoDB item); not planned.
 - [x] **D8. Four changes** in the order of section 12, with `vocab`'s auth work item after change 1.
-- [x] **D9. Per-session budgets:** reviewer $0.75 and 25 turns, QA explorer $1.50 and 60 turns, measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
+- [x] **D9. Per-session budgets:** reviewer $0.75 ($1.50 since 4 December 2026) and 25 turns, QA explorer $1.50 and 60 turns, measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
 
 ## 14. Exit
 

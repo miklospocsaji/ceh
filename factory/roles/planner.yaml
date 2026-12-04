@@ -10,6 +10,6 @@ writable:
   - openspec/changes/{changeId}/tasks.md
 skills: []
 maxTurns: 25
-maxBudgetUsd: 0.75
+maxBudgetUsd: 1.5
 resultSchema: plan-result
 authMode: subscription
