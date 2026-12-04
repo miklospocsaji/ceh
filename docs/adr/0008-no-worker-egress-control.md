@@ -1,10 +1,10 @@
 # 0008 No worker egress control
 
-Status: accepted (2026-11-06; owner decision of 2026-11-02); amended 2026-11-09 (the build container)
+Status: accepted (2026-11-06; owner decision of 2026-11-02); amended 2026-11-09 (the build container) and 2026-12-04 (what a cloud leak exposes)
 
 ## Context
 
-From M2, agent roles run unattended in Fargate worker tasks (ADR 0002, ADR 0010). A role session reads untrusted content (issue bodies, web pages) and holds an Anthropic API key in its own process. A prompt-injected session that could reach any host could leak what it can read.
+From M2, agent roles run unattended in Fargate worker tasks (ADR 0002, ADR 0010). A role session reads untrusted content (issue bodies, web pages) and holds a model credential in its own process (an Anthropic API key until the amendment of 2026-12-04). A prompt-injected session that could reach any host could leak what it can read.
 
 The brief first planned a network layer against that (section 5, before 2026-11-02):
 - worker tasks in private subnets
@@ -24,7 +24,7 @@ That layer also forced the webhook Lambda into the VPC, if it was to touch the l
   - **`WebFetch` domain rules per role.** The proposal author may fetch `github.com` and `raw.githubusercontent.com` only. Under `permissionMode: "dontAsk"`, any other host is denied.
   - **The read guard.** Read, Grep and Glob are denied outside the worktree, including `/proc`, so a session cannot read a process's environment.
   - **An allowlisted session environment.** The runner passes the session only the variables it names, so GitHub tokens, the App's private key, the ledger credentials and the ECS credential endpoint never reach it.
-  - **A spend-limited API key** in a dedicated Anthropic workspace with a $20 monthly limit, which can be revoked.
+  - **A spend-limited API key** in a dedicated Anthropic workspace with a $20 monthly limit, which can be revoked. In `api-key` mode only, since the amendment of 2026-12-04.
 - The live boundary tests ("Write outside the allowed paths is denied", "WebFetch outside GitHub is denied", "Reading a process environment is denied", "Proposal author cannot run commands") run again on every Agent SDK upgrade, and in Fargate once ("Boundaries hold in Fargate").
 
 ## Alternatives
@@ -49,7 +49,15 @@ What changes in the build container:
 - What that code can reach is what the container holds: the model credential, the clone of the change branch (public), and the build task role's access to `work-items/*` in the artifact bucket. No GitHub token, App key, ledger credential or webhook secret: the entry point refuses to start with any of them in its environment.
 
 New accepted risks (owner, 2026-11-08 and 2026-11-09):
-- **The model credential can leak.** In the cloud it is the API key, limited by the $20 monthly workspace limit and revocable. Locally it is the owner's subscription token, which has no spend limit of its own and lasts until revoked or expired.
+- **The model credential can leak.** In the cloud it was the API key, limited by the $20 monthly workspace limit and revocable (see the amendment of 2026-12-04). Locally it is the owner's subscription token, which has no spend limit of its own and lasts until revoked or expired.
 - **A build output can be forged or overwritten** with the build task role's credentials. The worker re-checks every patch's paths before it commits, and the PR's CI run is an independent check.
 
 The worker itself is unchanged: it never runs agent-written code, and its roles have no Bash.
+
+## Amendment 2026-12-04: what a cloud leak exposes
+
+Cloud tasks now hold the model credential of the deployment's auth mode, which is `subscription` (ADR 0006, amendment of the same day). The decision above stands: still no network layer.
+
+- **In `subscription` mode a leak from the cloud exposes the owner's Claude token,** not a spend-limited key. It has no spend limit of its own, lasts a year, and draws on the owner's plan until it is revoked. The owner accepts this (3 December 2026), as already for local runs.
+- In `api-key` mode a leak exposes what it did before: the API key, limited by the workspace's $20 a month and revocable.
+- Either way a task holds one model credential, never both. The other limits in this ADR are unchanged.

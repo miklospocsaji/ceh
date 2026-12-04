@@ -11,6 +11,6 @@ writable:
   - "{target.contracts}/**"
 skills: []
 maxTurns: 40
-maxBudgetUsd: 1.5
+maxBudgetUsd: 3
 resultSchema: design-result
 authMode: subscription

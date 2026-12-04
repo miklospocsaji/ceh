@@ -7,3 +7,7 @@ coverage/
 cdk.out/
 # Assembled build Dockerfiles (factory/worker/src/image.ts).
 .build/
+
+
+# td
+.todos/

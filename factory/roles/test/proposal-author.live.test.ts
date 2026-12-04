@@ -1,6 +1,6 @@
 /**
  * Live proposal-author run (add-role-runner task 7.3, reworked in add-factory-worker task 1.9):
- * the real role, as configured (Opus, 30 turns, $1.50 per attempt, no Bash), against a canned
+ * the real role, as configured (Opus, its YAML's turn cap and budget per attempt, no Bash), against a canned
  * issue in a temp git worktree of this repo at HEAD. Like the Proposal handler, it retries a
  * failed attempt with its evidence, up to three attempts in all. Asserts the change folder, the
  * result and the Bash-free session the scenarios name, and that nothing outside the change
@@ -17,6 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadRole, type Role } from "../src/config.ts";
 import type { PromptArtifact, RetryEvidence } from "../src/prompt.ts";
 import { AttemptFailed } from "../src/runner.ts";
+import { yamlLimits } from "../src/testing.ts";
 import { createCostLog, outcomeOf, removeDir, runProbe, toolCalls, type LiveAttempt } from "./live-harness.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
@@ -96,7 +97,7 @@ afterAll(() => {
 describe("live proposal author", () => {
   it("Scenario: Proposal author output is complete", () => {
     expect(role.model).toBe("claude-opus-5-5");
-    expect(role.maxBudgetUsd).toBe(1.5);
+    expect(role.maxBudgetUsd).toBe(yamlLimits("proposal-author.yaml").maxBudgetUsd);
     const attempt = attempts.at(-1);
 
     const folder = join(worktree, CHANGE);

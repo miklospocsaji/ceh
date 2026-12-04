@@ -503,7 +503,13 @@ describe("state machine definition", () => {
 
     // Overrides carry state names, the issue number, the change id, task ids, the execution ARN, a
     // fixed reason code and, for waitForTaskToken tasks, the task token: nothing else.
-    const leaky = { approvedBy: "miklospocsaji", proposal: "## Why …", patch: "diff --git a/x b/x" };
+    const leaky = {
+      approvedBy: "miklospocsaji",
+      proposal: "## Why …",
+      patch: "diff --git a/x b/x",
+      apiKey: "sk-ant-api-stand-in",
+      subscriptionToken: "sk-ant-oat-stand-in",
+    };
     const simulations = [
       await run(),
       await run({ intake: [{ exit: 4 }] }),
@@ -559,12 +565,12 @@ describe("state machine definition", () => {
             expect(Array.isArray(value), key).toBe(true);
             for (const id of value as unknown[]) expect(id).toMatch(/^\d+(\.\d+)*$/);
           } else expect(["number", "string"], key).toContain(typeof value);
-          expect(JSON.stringify(value)).not.toMatch(/task-token|Containers|approvedBy|## Why|diff --git/);
+          expect(JSON.stringify(value)).not.toMatch(/task-token|Containers|approvedBy|## Why|diff --git|sk-ant-/);
         }
       }
       // A state's error output (with the task description) never becomes a later state's input.
       for (const record of simulation.records.slice(1)) {
-        expect(JSON.stringify(record.input ?? null), record.state).not.toMatch(/Containers|task-token|approvedBy|## Why|diff --git/);
+        expect(JSON.stringify(record.input ?? null), record.state).not.toMatch(/Containers|task-token|approvedBy|## Why|diff --git|sk-ant-/);
       }
     }
   });

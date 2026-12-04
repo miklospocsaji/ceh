@@ -401,8 +401,8 @@ const approve = (n = ISSUE.number) => commandFor("/approve", n);
 const approved = (n = ISSUE.number) => ["approved", "--issue", String(n)];
 const escalate = (reason: string, n = ISSUE.number) => ["escalate", "--issue", String(n), "--reason", reason];
 
-/** The proposal author in api-key mode, as the worker runs it in the cloud. */
-const apiKeyRole = (): Role => ({ ...role, authMode: "api-key" });
+/** The proposal author as the worker runs it in the cloud, in the deployment's auth mode. */
+const cloudRole = (authMode: Role["authMode"]): Role => ({ ...role, authMode });
 
 async function approvals(): Promise<Omit<ApprovalRow, "outcome">[]> {
   const workItem = await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number);
@@ -424,15 +424,15 @@ async function approvals(): Promise<Omit<ApprovalRow, "outcome">[]> {
 }
 
 /** Intake and a valid proposal in the cloud: the work item is awaiting-proposal-approval. */
-async function proposed(w: Worker, steps: FakeStep[] = [VALID]): Promise<void> {
+async function proposed(w: Worker, steps: FakeStep[] = [VALID], authMode: Role["authMode"] = "subscription"): Promise<void> {
   expect((await w.run(cloudIntake())).code).toBe(WORKER_EXIT.ok);
-  expect((await w.run(propose(), steps, { role: apiKeyRole() })).code).toBe(WORKER_EXIT.ok);
+  expect((await w.run(propose(), steps, { role: cloudRole(authMode) })).code).toBe(WORKER_EXIT.ok);
   expect((await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number))?.state).toBe("awaiting-proposal-approval");
 }
 
 /** Then AwaitApproval, which stores the approval and posts the summary. */
-async function awaiting(w: Worker, steps: FakeStep[] = [VALID]): Promise<void> {
-  await proposed(w, steps);
+async function awaiting(w: Worker, steps: FakeStep[] = [VALID], authMode: Role["authMode"] = "subscription"): Promise<void> {
+  await proposed(w, steps, authMode);
   expect((await w.run(awaitApproval(), [], { taskToken: TOKEN })).code).toBe(WORKER_EXIT.ok);
 }
 
@@ -526,16 +526,20 @@ describe("factory-worker await-approval", () => {
     expect(body).not.toContain(TOKEN);
   });
 
-  it("Scenario: Summary shows the cost", async () => {
+  it.each([
+    ["subscription", "api-key"],
+    ["api-key", "subscription"],
+  ] as const)("Scenario: Summary shows the cost (%s mode)", async (authMode, other) => {
     const w = worker();
     // Two attempts: the summary counts both.
-    await awaiting(w, [{ ...INVALID, costUsd: 0.25 }, { ...VALID, costUsd: 0.5 }]);
+    await awaiting(w, [{ ...INVALID, costUsd: 0.25 }, { ...VALID, costUsd: 0.5 }], authMode);
 
     const body = forge.comments.at(-1)?.body ?? "";
     // Each fake attempt reports 1,000 input and 500 output tokens.
     expect(body).toContain("3,000 tokens");
     expect(body).toContain("$0.75");
-    expect(body).toContain("`api-key`");
+    expect(body).toContain(`\`${authMode}\``);
+    expect(body).not.toContain(`\`${other}\``);
     const last = body.trim().split("\n\n").at(-1) ?? "";
     expect(last).toBe("Reply `/approve`, `/revise` with your answers or the changes you want, or `/question` to ask about it.");
     expect(last).toBe(COMMANDS_INSTRUCTION);
