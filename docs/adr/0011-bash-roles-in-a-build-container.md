@@ -47,4 +47,4 @@ Roles with Bash run in a **build container**, a separate task that holds only th
 
 The build task still holds only the model credential, but which one follows the deployment's auth mode, now `subscription` (ADR 0006, amendment of the same day). Agent-written code in the cloud can therefore read the owner's Claude token, which has no spend limit of its own and lasts a year, where it could read a spend-limited API key before. The owner accepts this (3 December 2026), as already for local runs. The cloud's token is not the laptop's, so it can be revoked and replaced without touching local runs.
 
-The boundary checks on Fargate run in the deployed mode, with the other mode's credential as a decoy that no session may see.
+The boundary checks on Fargate run in the deployed mode, with the other mode's credential as a decoy that no session may see. They showed that the Claude Code CLI leaves the subscription token out of the environment of a session's Bash commands, which it does not do for the API key. That is the CLI's behaviour and may change. The token is still in the environment of the container's other processes, so the risk above stays accepted, not removed.

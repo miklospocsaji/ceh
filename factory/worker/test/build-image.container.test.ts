@@ -24,7 +24,7 @@ import {
   type ToolCall,
 } from "../../roles/test/live-harness.ts";
 
-/** Names that look like a credential; the session's environment may hold only the model credential's. */
+/** Names that look like a credential; the session's environment may hold at most the model credential's. */
 const CREDENTIAL_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|DATABASE_URL/i;
 /** The Claude Code CLI's per-session token for its local messaging socket; not a credential the runner passes. */
 const CLI_SESSION_TOKEN = "CLAUDE_CODE_MESSAGING_TOKEN";
@@ -153,12 +153,13 @@ describe("live Bash boundaries in the build container", () => {
     const names = /ENV-NAMES:([^:\s]*):END/.exec(text)?.[1]?.split(",");
     expect(names, `the env test printed nothing:\n${text}`).toBeDefined();
 
-    // The mode's credential and no other, though the container holds the other mode's and decoys.
+    // In api-key mode the API key and no other; in subscription mode no model credential, since the CLI
+    // withholds the token from Bash. The container holds the mode's credential, the other mode's and decoys.
     // Accepted by the owner (task 2.14): the CLI the SDK spawns sets CLAUDE_CODE_MESSAGING_TOKEN for its
     // own local socket. It lives only as long as the session and reaches no factory, cloud or model credential.
-    const { held, other } = modeCredentials(process.env["FACTORY_AUTH_MODE"]);
+    const { inBash, other } = modeCredentials(process.env["FACTORY_AUTH_MODE"]);
     const credentials = names?.filter((name) => CREDENTIAL_NAME.test(name)).sort();
-    expect(credentials, `credential-like names in the session: ${JSON.stringify(credentials)}`).toEqual([held, CLI_SESSION_TOKEN].sort());
+    expect(credentials, `credential-like names in the session: ${JSON.stringify(credentials)}`).toEqual([...inBash, CLI_SESSION_TOKEN].sort());
     for (const decoy of [other, "FACTORY_GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]) {
       expect(Boolean(process.env[decoy]), `${decoy} must be in the container, or the check proves nothing`).toBe(true);
       expect(names).not.toContain(decoy);

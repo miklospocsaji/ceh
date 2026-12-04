@@ -54,7 +54,7 @@ The cloud gets its own token from a separate `claude setup-token` run, not a cop
 ### D3. Boundary checks follow the deployed mode
 
 - The cloud tests read `FACTORY_AUTH_MODE` from the deployed task definition and derive the expected secret from it.
-- `build-image.container.test.ts` reads it from its own environment and expects that mode's credential in the session, and no other.
+- `build-image.container.test.ts` reads it from its own environment. In `api-key` mode it expects the API key in the environment of the session's Bash commands, and no other credential. In `subscription` mode it expects no model credential there: the Claude Code CLI withholds `CLAUDE_CODE_OAUTH_TOKEN` from the processes it starts, but not `ANTHROPIC_API_KEY`. The first run of 5.3 showed this (2026-12-04); the test had expected the token. This is the CLI's behaviour, not a boundary of the factory, so the accepted risk in ADRs 0008 and 0011 stays as it is.
 - **The decoy is the other mode's credential.** The build check passes a fake `CLAUDE_CODE_OAUTH_TOKEN` today. In `subscription` mode that name is the real secret, so the decoy must be `ANTHROPIC_API_KEY`.
 - The credential names are compared without regard to order.
 - `build-container.live.test.ts`, the local Docker run of the same file, stays in `api-key` mode. Between it and the cloud run, both modes are covered.

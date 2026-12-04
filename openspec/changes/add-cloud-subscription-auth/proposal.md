@@ -33,7 +33,7 @@ Out of scope:
 
 ### Modified Capabilities
 - `orchestration`: the stack's auth mode setting, the model credential the worker and build tasks receive, and the auth mode in the proposal summary and the execution history's exclusions; the budget check of `/revise` and `/question` per auth mode.
-- `roles`: the Fargate boundary checks run in the deployed auth mode instead of always in `api-key` mode; targets set a budget per auth mode; the rule that three Proposal attempts fit the work-item budget holds for the subscription budget.
+- `roles`: the Fargate boundary checks run in the deployed auth mode instead of always in `api-key` mode; in `subscription` mode a build session's Bash commands see no model credential in their environment; targets set a budget per auth mode; the rule that three Proposal attempts fit the work-item budget holds for the subscription budget.
 
 ## Impact
 

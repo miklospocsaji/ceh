@@ -39,9 +39,9 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 5. Deploy and proof
 
-- [ ] 5.1 The owner creates the token with `claude setup-token` and stores it as the SecureString `/factory/claude-code-oauth-token` in eu-central-1. Verify with `aws ssm describe-parameters`, which shows the name and type and never the value.
-- [ ] 5.2 With no execution running or paused, run `pnpm infra:diff`, compare it with the design's migration plan, and deploy once the owner confirms. Verify that the deployed worker and build task definitions name `CLAUDE_CODE_OAUTH_TOKEN` and not `ANTHROPIC_API_KEY`.
-- [ ] 5.3 Run `pnpm test:cloud` against the deployed stack, and record the result in `design.md`. Scenarios:
+- [x] 5.1 The owner creates the token with `claude setup-token` and stores it as the SecureString `/factory/claude-code-oauth-token` in eu-central-1. Verify with `aws ssm describe-parameters`, which shows the name and type and never the value.
+- [x] 5.2 With no execution running or paused, run `pnpm infra:diff`, compare it with the design's migration plan, and deploy once the owner confirms. Verify that the deployed worker and build task definitions name `CLAUDE_CODE_OAUTH_TOKEN` and not `ANTHROPIC_API_KEY`.
+- [ ] 5.3 Run the boundary and webhook files of `pnpm test:cloud` (`resume.cloud.test.ts` and `stop.cloud.test.ts` test nothing this change touches, and write to GitHub and IAM) against the deployed stack, and record the result in `design.md`. Scenarios:
   - Boundaries hold in Fargate
   - Build boundaries hold in Fargate
 - [ ] 5.4 Run one small `vocab` issue, filed and labelled by the owner, to a pull request. Verify that the summary shows the auth mode `subscription`, the pull request's cost note says no money was charged per token, and the factory's workspace in the Anthropic console shows no spend for the run. Record the execution, tokens and estimated cost in `design.md`.
