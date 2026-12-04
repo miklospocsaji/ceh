@@ -352,3 +352,38 @@ The proof of section 12 of `docs/m4-review-preview-qa-release.md` ran on `vocab`
 | failure-classifier | 1 | under $0.01 |
 
 **Reviewer limits.** The three reviewer sessions cost $0.13 together, about $0.04 each, of the $0.75 each may spend. Their turns are not known: the factory stores a session's messages only for build attempts, its logs do not name the turns, and the laptop cannot read the ledger. All three finished normally, so within the 25 turns. This change was one small function, so it says little about the limits on a large one; the auth change (task 7.3) will.
+
+## Auth run (task 7.3, 2026-11-28 to 2026-12-04)
+
+The first real work item through Review: `vocab` issue [#34](https://github.com/miklospocsaji/vocab/issues/34), "Sign in with Cognito" (change `add-sign-in-with-cognito`, `large`, six tasks). It ended in pull request [#35](https://github.com/miklospocsaji/vocab/pull/35), which the owner merged on 2026-12-03. Times are UTC.
+
+**Execution.** One, `issue-34-01874d04-eb6a-11f1-92a7-f4d563a99cf4`, from 2026-11-28 20:26:36 to 2026-12-03 15:13:41, `SUCCEEDED`. Most of that time it waited for the owner.
+
+1. **Proposal and design.** The owner sent the proposal back twice and the design once with `/revise`, asked one `/question` on the design, and approved both.
+2. **Build.** From the design's approval to the pull request took 1 h 13 min (14:00:58 to 15:13:41). Every task passed on its first attempt, except that task 1.5's test author failed the red gate once and passed on its second.
+3. **Review.** Round 1, on `7eb4f38` (`review/1/commit.txt`), took 57 s as a state and answered `approve` with three minor findings, so there was no fix round:
+   - task 1.3: the `UserPoolId` and `UserPoolClientId` outputs that the design promises are missing;
+   - task 1.4: the test of `config.json` does not assert its exact keys, as the design promises;
+   - task 1.6: in dev StrictMode the sign-in callback runs twice, and the second run signs the user out.
+
+**Cost,** from the pull request's table (`api-key` mode, the SDK's estimate): $3.64, of the target's $5 per work item.
+
+| Role | Attempts | Estimated cost |
+|---|---:|---:|
+| proposal-author | 3 | $0.73 |
+| architect | 3 | $1.00 |
+| planner | 1 | $0.10 |
+| test-author | 7 | $0.91 |
+| implementer | 6 | $0.75 |
+| reviewer | 1 | $0.15 |
+
+**Reviewer limits.** The session cost $0.15 of the $0.75 it may spend, on an 80 KB diff, so the budget is ample for a `large` change of this size. Its turns are again not known, for the reason given in the seeded-bug run; it finished normally, so within the 25 turns.
+
+**What Review missed.** After the owner deployed #35 to `test` by hand, "Sign out" ended on an HTTP 400 from Cognito.
+
+- **Cause:** Cognito's `/logout` needs `client_id`, and `oidc-client-ts` leaves it out when it sends the stored ID token as `id_token_hint`. The app passed only `logout_uri`.
+- **Why nothing caught it:** the mistake was in `design.md`, which gave that exact call. The code followed the design, the test used a fake client and asserted the same arguments, and the reviewer found the code in line with the design. No step compared the design with how Cognito and the library behave.
+- **Fix:** [#36](https://github.com/miklospocsaji/vocab/pull/36), written outside the factory and merged on 2026-12-04, passes `client_id`, tests the URL the real `UserManager` builds, and corrects the design. The owner redeployed `test` (`372adfe`) and confirmed that signing out works.
+- **For the rest of M4:** this is the kind of bug that the test deploy and QA are for. Signing out on the deployed `test` environment is a good case for QA to cover.
+
+**Archive.** The owner archived the change in `vocab` with [#37](https://github.com/miklospocsaji/vocab/pull/37) on 2026-12-04. The reviewer's three minor findings were not part of #36 and are still open.
