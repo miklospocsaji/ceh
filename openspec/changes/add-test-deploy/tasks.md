@@ -12,9 +12,24 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 1. Check the assumptions first
 
-- [ ] 1.1 With the owner: add `ceh-app` as a bypass actor on `vocab`'s `test` ruleset, then force-push `test` to its current head plus an empty commit with an installation token, and back. Verify both pushes succeed, and that a push to `master` is still refused. Record the result here. If a GitHub App can't bypass the ruleset, stop and settle the protection with the owner.
-- [ ] 1.2 Check that the deploy role of account 100159507559 allows `cloudformation:DescribeStacks` (its policies, read-only), and that its trust policy accepts a role of the factory's account. Record the result here. If `DescribeStacks` is missing, stop and change `design.md`, "The deployer task", with the owner.
-- [ ] 1.3 In `ceh-build-vocab:local`, with no credentials, clone `vocab`'s `master`, install, and run `pnpm infra:synth --env test --out <dir>`. Verify it succeeds, and record the time, the size and the artifact types in `manifest.json`. A missing tool goes into `targets/vocab/build.Dockerfile`.
+- [x] 1.1 With the owner: add `ceh-app` as a bypass actor on `vocab`'s `test` ruleset, then force-push `test` to its current head plus an empty commit with an installation token, and back. Verify both pushes succeed, and that a push to `master` is still refused. Record the result here. If a GitHub App can't bypass the ruleset, stop and settle the protection with the owner.
+  - Result (6 December 2026): the owner added the `ceh-app` App to the `test` ruleset's bypass list, so a GitHub App can bypass a ruleset on a user-owned repository. The pushes used an installation token minted with the worker's provider (`createInstallationTokenProvider`, the worker's four permissions, `vocab` only), as the only credential helper, and commits by `ceh-app[bot]` (user id 351697687).
+    - An empty commit on top of `test` (`f15edbd..f1dc3c1`) was accepted, GitHub reporting "Bypassed rule violations: Cannot update this protected ref".
+    - The forced push back (`f1dc3c1...f15edbd`) was accepted, bypassing "Cannot force-push to this branch" and "Cannot update this protected ref". `test` is at `f15edbd` again.
+    - An empty commit fast-forwarding `master` was refused: `! [remote rejected] HEAD -> master (protected branch hook declined)`.
+  - Found on the way: installation tokens are now about 390 characters (`ghs_…`), not 40. Nothing in the factory assumes a length.
+- [x] 1.2 Check that the deploy role of account 100159507559 allows `cloudformation:DescribeStacks` (its policies, read-only), and that its trust policy accepts a role of the factory's account. Record the result here. If `DescribeStacks` is missing, stop and change `design.md`, "The deployer task", with the owner.
+  - Result (6 December 2026, read-only, bootstrap version 32): the deploy role `cdk-hnb659fds-deploy-role-100159507559-eu-central-1` has `DescribeStacks` through its attached managed policy `AWSCloudFormationReadOnlyAccess` (`cloudformation:Describe*`, `Get*`, `List*` on `*`), not through its inline `default` policy, which is why the read of 3 December did not show it. The design stands.
+  - Both the deploy role and the file-publishing role trust `arn:aws:iam::943081072466:root` for `sts:AssumeRole`, on the condition that no `sts:ExternalId` is passed, and for `sts:TagSession`. So the deployer must assume them without an external id. The file-publishing role may read and write only the assets bucket `cdk-hnb659fds-assets-100159507559-eu-central-1`.
+  - The CloudFormation execution role (`AdministratorAccess`) trusts only `cloudformation.amazonaws.com`, as task 8.2 expects. The deploy role may pass only that role.
+  - The account is also bootstrapped in us-east-1. `VocabApp-test` doesn't use it (task 1.3), so the deployer's role stays on the eu-central-1 roles.
+- [x] 1.3 In `ceh-build-vocab:local`, with no credentials, clone `vocab`'s `master`, install, and run `pnpm infra:synth --env test --out <dir>`. Verify it succeeds, and record the time, the size and the artifact types in `manifest.json`. A missing tool goes into `targets/vocab/build.Dockerfile`.
+  - Result (6 December 2026, `master` at `c3f8fd6`, image rebuilt the same day): it succeeded with the environment `factory-build` gives the target's commands (`toolEnv`: `PATH`, `HOME`, `TMPDIR`, `CI`, `GIT_TERMINAL_PROMPT`; no `AWS_*`, no `NODE_ENV`). `build.Dockerfile` needs no new tool.
+  - Times: clone 2 s, install 20 s, synth 8 s. The Lambda bundles are built by `vocab`'s own esbuild, with no Docker.
+  - Assembly: 24 MB, 22 regular files, no links or special files. `manifest.json` version 55.0.0, no `missing` context.
+  - Artifacts: `aws:cloudformation:stack` `VocabApp-test` (`aws://100159507559/eu-central-1`), `cdk:asset-manifest` `VocabApp-test.assets`, `cdk:tree` `Tree`, `cdk:feature-flag-report` `aws-cdk-lib/feature-flag-report`: exactly the deployer's allowed types.
+  - Assets: 10 file assets (packaging `zip` and `file`), none with an `executable`, no Docker images.
+  - For task 3.3: the stack artifact has no `properties.stackName`, so `checkAssembly` must take the stack's name from the artifact id when that property is missing.
 
 ## 2. Target config and ledger
 
