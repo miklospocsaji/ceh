@@ -123,11 +123,12 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
     - The synth and deployer tasks exited 0 with passed outcomes, and neither log nor outcome held a credential. CloudFormation updated `VocabApp-test` (`UPDATE_COMPLETE`, 18:43:10 UTC); `cdk deploy` took 16 s, 28 s in all.
     - The smoke URL answered 200 with `c3f8fd6`.
     - IAM's policy simulator: the deployer's task role is not allowed `sts:AssumeRole` on `cdk-hnb659fds-cfn-exec-role-100159507559-eu-central-1`, and is allowed it on the deploy and file-publishing roles. The execution role trusts only `cloudformation.amazonaws.com` besides (task 1.2).
-- [ ] 8.3 The proof, on two small `vocab` issues the owner files and labels. Record the executions, times and cost in `design.md`. Verify that:
+- [x] 8.3 The proof, on two small `vocab` issues the owner files and labels. Record the executions, times and cost in `design.md`. Verify that:
   - the first is live on `test.vocab.logtion.app`, with one comment each on its issue and its pull request
   - the second waits, and its comment names the first
   - closing the first issue hands `test` to the second, and the `test` branch then holds `master` plus the second change only
   - an `/abort` during the second's deploy and a `/resume` end in a good deploy
+  - Result (6 December 2026): all four held, on `vocab` issues #42 (pull request #44) and #43 (pull request #45); the executions, times and cost are in `design.md`, "Proof run". One finding: a resumed execution's OpenPullRequest comments "opened a pull request" again for the open one.
 
 ## Workflow follow-up
 

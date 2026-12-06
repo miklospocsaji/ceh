@@ -217,3 +217,23 @@ It is required: the only target has one. `origins` and the QA settings come with
 2. Deploy the stack with no execution running. An execution on the old definition still ends at `pr-open`, undeployed.
 3. The migration only adds tables.
 4. Rollback: redeploy the previous commit. The tables stay unused. A work item left in `awaiting-test` or `deploying-test` must be aborted first.
+
+## Proof run (task 8.3, 6 December 2026)
+
+Two throwaway `vocab` issues, both `small`, in `subscription` mode, on the stack deployed in task 8.1, with `test` serving `master` (`c3f8fd6`) from task 8.2. Times are UTC.
+
+| | #42 "Say what the app is for on the home page" | #43 "List the books with no lookups" |
+| --- | --- | --- |
+| Executions | `issue-42-51c4e984-…` | `issue-43-151ccf06-…` (aborted), `issue-43-resume-7464276351` |
+| Proposal approved | 18:52 | 20:01 |
+| Pull request | #44, 19:09 | #45, 20:14 |
+| AcquireTest | 19:09, `test` free: held at once | 20:15, waited behind #42 until 20:20 |
+| Deployed | 19:15, `11333cb` | 20:30, `b4889ac` (after the abort and resume) |
+| Estimated cost | $0.58 (proposal $0.23, plan $0.08, tests $0.16, code $0.05, review $0.06) | $0.56 (proposal $0.25, plan $0.08, tests $0.11, code $0.07, review $0.06) |
+
+- **The first is live.** `https://test.vocab.logtion.app` served the new line and the health URL answered `11333cb`, a merge commit by `ceh-app[bot]` whose parents are `master` and the change's reviewed head `5c5f596`. One "Deployed … to `test`" comment each on #42 and #44.
+- **The second waits.** #43 entered AcquireTest at 20:15 and stayed there; its one comment named #42 as the holder and how `test` is freed. `test` kept serving `11333cb`.
+- **Closing the first hands `test` over.** The owner closed #42 (and #44, unmerged) at 20:20:06; #42 got one comment that `test` was freed and goes to #43, with nothing pushed or deployed. #43 left AcquireTest 24 s later. `test` then held `a5dc88b`: parents `master` and #43's reviewed head `829a787`, so `master` plus the second change only.
+- **Abort during the deploy, then resume.** `/abort` at 20:21:05, while SynthTest ran: the execution was aborted at 20:21:42, the synth task stopped ("Aborted by the owner's comment 7464238287"), the work item `aborted` in `deploying-test`, and the reply said `test` was free. `/resume` at 20:23:07 started `issue-43-resume-7464276351`: Adopt entered at Review, which reused the approval of the unchanged head with no session, then AcquireTest took the free `test`, and the deploy passed at 20:30 with `b4889ac` (parents `master` and `829a787`, a new merge commit as designed). One comment each on #43 and #45.
+- **Deploy timings:** PrepareTest about 1 minute, synth 1.5, deploy 1.5 to 2, smoke check under a minute: 5 to 6 minutes from AcquireTest to Done.
+- **Found:** on the resumed execution, OpenPullRequest posted "The factory opened a pull request … #45" on #43 a second time, though #45 was already open. The pull request itself was not duplicated. Every resume that enters at Review now passes through OpenPullRequest, so this repeats on each one; left for a follow-up.
