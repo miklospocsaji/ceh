@@ -31,13 +31,21 @@
  *   closed (exit 0 either way; a failed StopTask is logged). `intake --resume --execution <arn>` is
  *   Adopt, a waitForTaskToken task that resumes the execution with `{ exitCode, entry, changeId,
  *   tasks }`: exit 0 and the entry state, or exit 4 with nothing to resume.
+ * - The test deploy (add-test-deploy): `acquire-test`, a waitForTaskToken task answered through
+ *   the lock of the target's `test` environment; `prepare-test`, which force-pushes the reviewed
+ *   change merged into the default branch to `test`; and `check-test`, which reads the synth and
+ *   deploy outcomes and runs the smoke check: exit 0 deployed, 22 deploy again after a wait, 3
+ *   escalated. `escalate` frees `test` too.
  */
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { ForgeError, type Forge } from "@ceh/factory-forge";
 import { findWorkItemByIssue, migrate, waitForLedger, type WorkItemRow } from "@ceh/factory-ledger";
 import {
+  acquireTestState,
   adopt,
+  checkTest,
+  freeTest,
   approve,
   approved,
   awaitApproval,
@@ -55,14 +63,17 @@ import {
   NotApplicable,
   openPr,
   plan,
+  prepareTest,
   proposal,
   review,
   reviewReopener,
   step,
   WORKER_EXIT,
   type ArtifactStore,
+  type CheckTestOutcome,
   type EcsTasks,
   type Executions,
+  type Fetch,
   type GitIdentity,
   type ReviewOutcome,
   type StepContext,
@@ -85,9 +96,16 @@ export const PLAN_FAILURE = { error: "factory.PlanFailed", cause: "The plan work
 export const ADOPT_FAILURE = { error: "factory.AdoptFailed", cause: "The intake --resume worker task failed; see its log." } as const;
 /** What Review reports with SendTaskFailure: fixed text, never an error's message. */
 export const REVIEW_FAILURE = { error: "factory.ReviewFailed", cause: "The review worker task failed; see its log." } as const;
+/** What AcquireTest reports with SendTaskFailure: fixed text, never an error's message. */
+export const ACQUIRE_TEST_FAILURE = { error: "factory.AcquireTestFailed", cause: "The acquire-test worker task failed; see its log." } as const;
 
 /** The states the state machine runs as waitForTaskToken tasks, and what they report on failure. */
-const TOKEN_STATES: Partial<Record<WorkerState, { error: string; cause: string }>> = { "await-approval": AWAIT_APPROVAL_FAILURE, plan: PLAN_FAILURE, review: REVIEW_FAILURE };
+const TOKEN_STATES: Partial<Record<WorkerState, { error: string; cause: string }>> = {
+  "await-approval": AWAIT_APPROVAL_FAILURE,
+  plan: PLAN_FAILURE,
+  review: REVIEW_FAILURE,
+  "acquire-test": ACQUIRE_TEST_FAILURE,
+};
 
 export type WorkerIdentity = GitIdentity;
 
@@ -129,6 +147,10 @@ export interface WorkerDeps {
   executions?: Executions;
   /** ECS, for stopping the task a stopped execution leaves running. */
   ecsTasks?: EcsTasks;
+  /** CheckTest's smoke check; default the global fetch, the clock and a timer. */
+  fetch?: Fetch;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
   out: (text: string) => void;
   err: (text: string) => void;
 }
@@ -234,9 +256,46 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
     }
     case "open-pr":
       return report(state, issueNumber, await openPr({ db, forge, target, store: deps.store }, await requireWorkItem(deps, issueNumber)), deps);
+    case "acquire-test":
+      return runAcquireTest(args, deps, token);
+    case "prepare-test": {
+      const workItem = await requireWorkItem(deps, issueNumber);
+      const repo = await freshClone(deps);
+      const transition = await prepareTest(
+        { db, forge, target, store: deps.store, taskTokens: requireTaskTokens(deps), repo, home: deps.home, cloneUrl: deps.cloneUrl, ...committer(deps) },
+        workItem,
+      );
+      return report(state, issueNumber, transition, deps);
+    }
+    case "check-test": {
+      const workItem = await requireWorkItem(deps, issueNumber);
+      const outcome = await checkTest(
+        {
+          db,
+          forge,
+          target,
+          store: deps.store,
+          taskTokens: requireTaskTokens(deps),
+          runRole: deps.runRole,
+          classifier: deps.roles.classifier,
+          home: deps.home,
+          fetch: deps.fetch ?? ((url, init) => fetch(url, init)),
+          now: deps.now ?? Date.now,
+          sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+        },
+        workItem,
+      );
+      return checkTestExit(issueNumber, outcome, deps);
+    }
     case "escalate": {
       if (args.reason === undefined) throw new InvalidInput("escalate needs --reason");
       const workItem = await escalateWorkItem({ db, forge, target }, issueNumber, args.reason);
+      // A crashed task of a work item that holds or waits for test frees it (add-test-deploy).
+      if (workItem !== undefined) {
+        const freed = await freeTest({ db, target, taskTokens: requireTaskTokens(deps) }, workItem);
+        if (freed.held) deps.out(`factory-worker: escalate for ${issue}: test is freed${freed.next === undefined ? "" : ` and handed to #${String(freed.next.issueNumber)}`}\n`);
+        if (freed.handoverError !== undefined) deps.err(`factory-worker: escalate for ${issue}: handing test over failed, and the next free or acquire hands it over: ${messageOf(freed.handoverError)}\n`);
+      }
       deps.out(`factory-worker: escalate for ${issue}: ${workItem === undefined ? "no work item" : `work item ${workItem.changeId} is ${workItem.state}`} (${args.reason})\n`);
       return WORKER_EXIT.ok;
     }
@@ -274,10 +333,13 @@ async function runAdopt(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
 async function runClosed(args: WorkerArgs, deps: WorkerDeps): Promise<number> {
   const { db, forge, target, executions, ecsTasks } = deps;
   const subject = `command for issue #${String(args.issueNumber)}, closed`;
-  const outcome = await handleIssueClosed({ db, forge, target, ...aws({ executions, ecsTasks }) }, args.issueNumber);
+  const tokens = deps.taskTokens === undefined ? {} : { taskTokens: deps.taskTokens };
+  const outcome = await handleIssueClosed({ db, forge, target, ...tokens, ...aws({ executions, ecsTasks }) }, args.issueNumber);
   if (outcome.stopTaskError !== undefined) deps.err(`factory-worker: ${subject}: StopTask failed, and the abort went on: ${messageOf(outcome.stopTaskError)}\n`);
+  if (outcome.handoverError !== undefined) deps.err(`factory-worker: ${subject}: handing test over failed, and the next free or acquire hands it over: ${messageOf(outcome.handoverError)}\n`);
   const workItem = outcome.workItem === undefined ? "no work item" : `work item ${outcome.workItem.changeId}`;
-  deps.out(`factory-worker: ${subject}: ${outcome.outcome === "aborted" ? `${workItem} aborted` : `nothing runs (${workItem})`}\n`);
+  const done = outcome.outcome === "aborted" ? `${workItem} aborted` : outcome.outcome === "freed" ? `${workItem} freed test` : `nothing runs (${workItem})`;
+  deps.out(`factory-worker: ${subject}: ${done}\n`);
   return WORKER_EXIT.ok;
 }
 
@@ -302,6 +364,7 @@ async function runCommand(args: WorkerArgs, deps: WorkerDeps): Promise<number> {
         approve: (workItem, by, tx) => approve({ db: tx, forge, target, taskTokens: requireTaskTokens(deps) }, workItem, by),
         revise: (workItem, by, tx) => cloudReviser({ ...ctx, taskTokens: requireTaskTokens(deps) })(workItem, by, tx),
         question: { runRole: deps.runRole, proposalAuthor: deps.role, architect: deps.roles.architect, home: deps.home },
+        ...(deps.taskTokens === undefined ? {} : { taskTokens: deps.taskTokens }),
       },
       issueNumber,
       commentId,
@@ -386,6 +449,26 @@ async function runReview(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | 
   return exitCode;
 }
 
+/**
+ * AcquireTest, as a waitForTaskToken task: a free `test` answers the token at once, through the
+ * lock; a work item that waits exits 0 with its token unanswered, so its execution stays paused
+ * until a handover answers it. Any error is reported with SendTaskFailure by runWorker.
+ */
+async function runAcquireTest(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | undefined): Promise<number> {
+  if (token === undefined) throw new InvalidInput(`acquire-test needs the task token in ${ENV.taskToken}`);
+  const workItem = await requireWorkItem(deps, args.issueNumber);
+  const outcome = await acquireTestState({ db: deps.db, forge: deps.forge, target: deps.target, taskTokens: requireTaskTokens(deps) }, workItem, token.value);
+  const subject = `acquire-test for issue #${String(args.issueNumber)}`;
+  if (outcome.handoverError !== undefined) deps.err(`factory-worker: ${subject}: handing test over failed, and the next free or acquire hands it over: ${messageOf(outcome.handoverError)}\n`);
+  if (outcome.kind === "held") {
+    token.resumed = true;
+    deps.out(`factory-worker: ${subject}: work item ${workItem.changeId} holds test\n`);
+  } else {
+    deps.out(`factory-worker: ${subject}: work item ${workItem.changeId} waits for test${outcome.holder === undefined ? "" : `, held by #${String(outcome.holder.issueNumber)}`}\n`);
+  }
+  return WORKER_EXIT.ok;
+}
+
 function reviewExit(outcome: ReviewOutcome): number {
   switch (outcome.kind) {
     case "approve":
@@ -395,6 +478,21 @@ function reviewExit(outcome: ReviewOutcome): number {
     case "design-flaw":
       return WORKER_EXIT.designFlaw;
     case "escalate":
+      return WORKER_EXIT.escalated;
+  }
+}
+
+function checkTestExit(issueNumber: number, outcome: CheckTestOutcome, deps: WorkerDeps): number {
+  const subject = `check-test for issue #${String(issueNumber)}`;
+  switch (outcome.kind) {
+    case "deployed":
+      deps.out(`factory-worker: ${subject}: work item ${outcome.workItem.changeId} is deployed to test at ${outcome.commit}\n`);
+      return WORKER_EXIT.ok;
+    case "deploy-again":
+      deps.out(`factory-worker: ${subject}: an infrastructure failure; work item ${outcome.workItem.changeId} deploys again after a wait\n`);
+      return WORKER_EXIT.deployAfterWait;
+    case "escalate":
+      deps.err(`factory-worker: ${subject}: work item ${outcome.workItem.changeId} escalated: ${outcome.reason}\n`);
       return WORKER_EXIT.escalated;
   }
 }

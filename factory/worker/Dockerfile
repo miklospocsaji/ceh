@@ -5,7 +5,9 @@
 # The default build is the worker. `--target boundary-check` builds the test-only check image
 # on top of it (ADR 0010, amendment of 2026-11-06). `build-base` is what each target's build
 # container, which runs the roles with Bash, starts from (ADR 0011; ADR 0010, amendments of
-# 2026-11-09 and add-target-repositories).
+# 2026-11-09 and add-target-repositories). `--target deployer` builds the deployer, which runs
+# factory-deploy with the factory's pinned CDK CLI (add-test-deploy; ADR 0010, amendment of
+# add-test-deploy; ADR 0018).
 
 # Moving the digest is a deliberate change (ADR 0010).
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
@@ -80,6 +82,20 @@ USER factory:factory
 ENV FACTORY_CONTAINER=build
 WORKDIR /home/factory
 ENTRYPOINT ["node", "/app/factory/worker/src/build-main.ts"]
+
+# The deployer (add-test-deploy design, "The deployer task"): the worker with the CDK CLI at the
+# version infra pins (a unit test compares them), installed from the registry with no scripts.
+# It holds nothing of a target's but its config under /app/targets, and runs no code from the
+# assembly it deploys. Like the worker, it holds no secret: the task role's credentials come from
+# ECS. `cdk` is on the PATH for the factory user, who cannot change it.
+FROM worker AS deployer
+USER root
+RUN npm install --global --ignore-scripts --prefix /opt/cdk aws-cdk@2.1147.0 \
+ && rm -rf /root/.npm /root/.cache
+ENV PATH=/opt/cdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER factory:factory
+WORKDIR /home/factory
+ENTRYPOINT ["node", "/app/factory/worker/src/deploy-main.ts"]
 
 # The default build: the worker, unchanged.
 FROM worker

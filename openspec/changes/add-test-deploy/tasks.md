@@ -47,38 +47,38 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 3. Synth and deployer entry points
 
-- [ ] 3.1 Write failing tests, then `putFile` and `getFile` in `FsStore` and `S3Store`, and the schemas of `next.json`, `input.json` and `outcome.json`. Verify a binary file survives a round trip in both stores.
-- [ ] 3.2 Write failing tests, then `factory-synth` (`design.md`, "The synth task"), on a local bare repository with a fake synth command. Cover a failing synth that still writes its outcome. Verify with the scenarios:
+- [x] 3.1 Write failing tests, then `putFile` and `getFile` in `FsStore` and `S3Store`, and the schemas of `next.json`, `input.json` and `outcome.json`. Verify a binary file survives a round trip in both stores.
+- [x] 3.2 Write failing tests, then `factory-synth` (`design.md`, "The synth task"), on a local bare repository with a fake synth command. Cover a failing synth that still writes its outcome. Verify with the scenarios:
   - Synth refuses a credential in its environment
   - Assembly comes from the pushed commit
-- [ ] 3.3 Write failing tests, then `checkAssembly` and the safe unpacking (`design.md`, "The deployer task", steps 2 and 3). Use a trimmed copy of a real `vocab` assembly as the one that passes. Verify with the scenarios:
+- [x] 3.3 Write failing tests, then `checkAssembly` and the safe unpacking (`design.md`, "The deployer task", steps 2 and 3). Use a trimmed copy of a real `vocab` assembly as the one that passes. Verify with the scenarios:
   - Asset command is refused
   - Asset outside the assembly is refused
   - Docker image asset is refused
   - Assembly with missing context is refused
   - Extra stack is refused
   - Stack for another region is refused
-- [ ] 3.4 Write failing tests, then `factory-deploy` with a fake `cdk` and fake STS and CloudFormation clients. Cover a missing assembly and a failed `cdk`, each with an outcome. Verify with the scenario Deploy after an abort waits for the stack.
-- [ ] 3.5 Add the `deployer` stage to the worker Dockerfile, a unit test that its `aws-cdk` version is `infra`'s, and a docker test, and amend ADR 0010. Verify `pnpm test:docker` passes with the scenario Deployer image has the pinned CDK CLI.
+- [x] 3.4 Write failing tests, then `factory-deploy` with a fake `cdk` and fake STS and CloudFormation clients. Cover a missing assembly and a failed `cdk`, each with an outcome. Verify with the scenario Deploy after an abort waits for the stack.
+- [x] 3.5 Add the `deployer` stage to the worker Dockerfile, a unit test that its `aws-cdk` version is `infra`'s, and a docker test, and amend ADR 0010. Verify `pnpm test:docker` passes with the scenario Deployer image has the pinned CDK CLI.
 
 ## 4. Worker states
 
-- [ ] 4.1 Write failing tests, then AcquireTest and its waiting comment, as `factory-worker acquire-test` with a task token. Verify with the scenarios:
+- [x] 4.1 Write failing tests, then AcquireTest and its waiting comment, as `factory-worker acquire-test` with a task token. Verify with the scenarios:
   - Free test environment is taken at once
   - Second work item waits for test
   - Waiting work item names the holder
-- [ ] 4.2 Write failing tests, then `Forge.pushCommit` in `GitHubForge` and `FakeForge`, and amend ADR 0009. Verify that it forces only the branch it is given and that errors hold no token.
-- [ ] 4.3 Write failing tests, then PrepareTest (`design.md`, "PrepareTest"), on a local bare repository. Cover a repeat after a crash. Verify with the scenarios:
+- [x] 4.2 Write failing tests, then `Forge.pushCommit` in `GitHubForge` and `FakeForge`, and amend ADR 0009. Verify that it forces only the branch it is given and that errors hold no token.
+- [x] 4.3 Write failing tests, then PrepareTest (`design.md`, "PrepareTest"), on a local bare repository. Cover a repeat after a crash. Verify with the scenarios:
   - Test branch holds only the change
   - Work item without test pushes nothing
   - Head pushed while waiting is not deployed
   - Conflicting paths are named
-- [ ] 4.4 Write failing tests, then the classifier's deploy prompt and `overlays/classify-deploy.md`. Verify with the scenario Deploy log is data.
-- [ ] 4.5 Write failing tests, then CheckTest's smoke check and its success path, with an injected `fetch` and clock. Verify with the scenarios:
+- [x] 4.4 Write failing tests, then the classifier's deploy prompt and `overlays/classify-deploy.md`. Verify with the scenario Deploy log is data.
+- [x] 4.5 Write failing tests, then CheckTest's smoke check and its success path, with an injected `fetch` and clock. Verify with the scenarios:
   - Smoke check passes once the new commit answers
   - Old commit fails the smoke check
   - Successful deploy is announced
-- [ ] 4.6 Write failing tests, then CheckTest's failure paths, and `freeTest` in the `escalate` task. Verify with the scenarios:
+- [x] 4.6 Write failing tests, then CheckTest's failure paths, and `freeTest` in the `escalate` task. Verify with the scenarios:
   - Infra failure deploys again after a wait
   - Second infra failure escalates
   - Failed deploy goes to the owner
@@ -88,31 +88,32 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 5. Commands and resuming
 
-- [ ] 5.1 Write failing tests, then `/abort` and the closed issue with `freeTest`. Verify with the scenarios:
+- [x] 5.1 Write failing tests, then `/abort` and the closed issue with `freeTest`. Verify with the scenarios:
   - Abort during a deploy frees test
   - Abort with the pull request open frees test
   - Aborted waiting work item leaves the queue
   - Closing the issue while waiting for test leaves the queue
   - Merged pull request frees test
-- [ ] 5.2 Write failing tests, then the replies and `/status` in the new states. Verify with the scenarios:
+- [x] 5.2 Write failing tests, then the replies and `/status` in the new states. Verify with the scenarios:
   - Command while deploying gets the busy reply
   - Approve while waiting for test is answered
   - Status while waiting for test
   - Status while holding test
-- [ ] 5.3 Write failing tests, then Adopt's new entries, and amend ADR 0016. Cover an abort that reuses the approval of an unchanged head. Verify with the scenario Resume after a failed deploy reviews the fix.
+- [x] 5.3 Write failing tests, then Adopt's new entries, and amend ADR 0016. Cover an abort that reuses the approval of an unchanged head. Verify with the scenario Resume after a failed deploy reviews the fix.
 
 ## 6. State machine and stack
 
-- [ ] 6.1 Write failing tests, then the new states in `state-machine.ts`, its diagram, and exit code 22, and amend ADR 0002. Verify the tests cover every route of `design.md`, "Flow", the crash retries of both tasks and their timeouts, and that states pass only pointers.
-- [ ] 6.2 Write failing tests, then the synth and deployer task definitions, their roles, the worker's access to `deploys/*`, and the state machine's permission to run both. Verify with the infra scenarios:
+- [x] 6.1 Write failing tests, then the new states in `state-machine.ts`, its diagram, and exit code 22, and amend ADR 0002. Verify the tests cover every route of `design.md`, "Flow", the crash retries of both tasks and their timeouts, and that states pass only pointers.
+- [x] 6.2 Write failing tests, then the synth and deployer task definitions, their roles, the worker's access to `deploys/*`, and the state machine's permission to run both. Verify with the infra scenarios:
   - Synth task holds no secrets
   - Deployer holds only the deploy roles
 
 ## 7. Documents and gates
 
-- [ ] 7.1 Write ADR 0018 (`design.md`, "Decisions that need an ADR"). Verify it records the four owner decisions with their alternatives.
-- [ ] 7.2 Update `docs/m4-review-preview-qa-release.md` (sections 2, 4, 8 to 14: no ReleaseTest, no deploy fix rounds, the assembly check, literal URLs), the brief (sections 3, 5, 7 and 8) and `CLAUDE.md`. Verify with `grep -rn ReleaseTest docs CLAUDE.md` that only the record of its removal is left.
-- [ ] 7.3 Run `pnpm gates coverage --change add-test-deploy --tests factory --tests infra`, `pnpm check` and `pnpm test:docker`. Verify all three pass, and record the results here.
+- [x] 7.1 Write ADR 0018 (`design.md`, "Decisions that need an ADR"). Verify it records the four owner decisions with their alternatives.
+- [x] 7.2 Update `docs/m4-review-preview-qa-release.md` (sections 2, 4, 8 to 14: no ReleaseTest, no deploy fix rounds, the assembly check, literal URLs), the brief (sections 3, 5, 7 and 8) and `CLAUDE.md`. Verify with `grep -rn ReleaseTest docs CLAUDE.md` that only the record of its removal is left.
+- [x] 7.3 Run `pnpm gates coverage --change add-test-deploy --tests factory --tests infra`, `pnpm check` and `pnpm test:docker`. Verify all three pass, and record the results here.
+  - Result (6 December 2026): the coverage gate passed ("Every scenario has a test", none missing). `pnpm check` passed: typecheck, lint, 81 test files with 1384 tests, and `openspec validate --all --strict` (6 items). `pnpm test:docker` passed: 3 files, 14 tests, the deployer image's pinned CDK CLI included.
 
 ## 8. In the cloud
 

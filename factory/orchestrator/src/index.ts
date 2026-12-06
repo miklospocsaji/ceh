@@ -13,6 +13,7 @@ export { approveLocally, isRunUntil, localApprover, localReviser, RUN_UNTIL, run
 export type { LocalApproveContext, LocalApproveOutcome, RunContext, RunOutcome, RunRequest, RunUntil } from "./run.ts";
 export { nextBuildKey, parseNextBuild, taskPrefix } from "./build-io.ts";
 export type { ArtifactStore, NextBuild, RunBuild } from "./build-io.ts";
+export { assemblyKey, deployInputKey, deployNextKey, deployOutcomeKey, deployPrefix, deploysPrefix, synthOutcomeKey } from "./deploy-io.ts";
 export { MAX_DESIGN_FLAWS, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, step } from "./step.ts";
 export type { StepContext, StepResult } from "./step.ts";
 export { openPr, type OpenPrContext } from "./open-pr.ts";
@@ -22,7 +23,17 @@ export { APPROVAL_INSTRUCTION, COMMANDS_INSTRUCTION, DESIGN_APPROVAL_INSTRUCTION
 export type { DesignSummaryInput, ProposalCost, ProposalSummaryInput } from "./summary.ts";
 export { ESCALATION_REASON, ESCALATION_REASONS, WORKER_EXIT } from "./exit-codes.ts";
 export type { EscalationReason } from "./exit-codes.ts";
-export { definition, INFRA_WAIT_SECONDS, PLAN_TIMEOUT_SECONDS, RETRY_WAITS_SECONDS, REVIEW_TIMEOUT_SECONDS, TASK_TOKEN_VAR } from "./state-machine.ts";
+export {
+  definition,
+  DEPLOY_TIMEOUT_SECONDS,
+  DEPLOY_WAIT_SECONDS,
+  INFRA_WAIT_SECONDS,
+  PLAN_TIMEOUT_SECONDS,
+  RETRY_WAITS_SECONDS,
+  REVIEW_TIMEOUT_SECONDS,
+  SYNTH_TIMEOUT_SECONDS,
+  TASK_TOKEN_VAR,
+} from "./state-machine.ts";
 export type { BuildTaskConfig, Json, StateMachineDefinition, WorkerTaskConfig } from "./state-machine.ts";
 export { approve, approved, awaitApproval, cloudApprover, cloudReviser, escalateWorkItem, NotApplicable, proposalCost, stateCost } from "./approval.ts";
 export { readComplexity } from "./change-files.ts";
@@ -41,3 +52,9 @@ export { MAX_PLAN_ATTEMPTS, plan } from "./plan.ts";
 export type { PlanContext } from "./plan.ts";
 export { acquireTest, ACQUIRED_OUTPUT, freeTest, freeTestLocked, TEST_ENVIRONMENT } from "./test-environment.ts";
 export type { AcquireOutcome, FreeOutcome, HolderRef, TestLockContext } from "./test-environment.ts";
+export { acquireTestState, AWAITING_TEST } from "./acquire-test.ts";
+export type { AcquireTestContext, AcquireTestOutcome } from "./acquire-test.ts";
+export { DEPLOY_ROLE, DEPLOYING_TEST, prepareTest } from "./prepare-test.ts";
+export type { PrepareTestContext } from "./prepare-test.ts";
+export { checkTest, COMMENT_LOG_LIMIT, SMOKE_INTERVAL_MS, SMOKE_REQUEST_TIMEOUT_MS, SMOKE_TIMEOUT_MS } from "./check-test.ts";
+export type { CheckTestContext, CheckTestOutcome, Fetch } from "./check-test.ts";

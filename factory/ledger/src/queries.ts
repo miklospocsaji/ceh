@@ -9,7 +9,19 @@ import type { TokenUsage } from "./recorder.ts";
 
 export type AuthMode = "api-key" | "subscription";
 /** Why an attempt failed: a runner reason, a build reason, or a build task that left no outcome. */
-export type FailureReason = RoleFailureReason | "diff-check" | "red" | "green" | "no-outcome" | "no-what-changed" | "abandoned";
+/** Since add-test-deploy also a failed test deploy, naming its step. */
+export type FailureReason =
+  | RoleFailureReason
+  | "diff-check"
+  | "red"
+  | "green"
+  | "no-outcome"
+  | "no-what-changed"
+  | "abandoned"
+  | "synth-failed"
+  | "assembly-refused"
+  | "deploy-failed"
+  | "smoke-failed";
 export type AttemptOutcome = "succeeded" | "failed" | "aborted";
 
 export interface WorkItemRow {

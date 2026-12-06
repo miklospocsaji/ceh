@@ -1,0 +1,66 @@
+{
+  "version": "55.0.0",
+  "artifacts": {
+    "VocabApp-test.assets": {
+      "type": "cdk:asset-manifest",
+      "properties": {
+        "file": "VocabApp-test.assets.json",
+        "requiresBootstrapStackVersion": 6,
+        "bootstrapStackVersionSsmParameter": "/cdk-bootstrap/hnb659fds/version"
+      }
+    },
+    "VocabApp-test": {
+      "type": "aws:cloudformation:stack",
+      "environment": "aws://100159507559/eu-central-1",
+      "properties": {
+        "templateFile": "VocabApp-test.template.json",
+        "terminationProtection": false,
+        "validateOnSynth": false,
+        "assumeRoleArn": "arn:${AWS::Partition}:iam::100159507559:role/cdk-hnb659fds-deploy-role-100159507559-eu-central-1",
+        "cloudFormationExecutionRoleArn": "arn:${AWS::Partition}:iam::100159507559:role/cdk-hnb659fds-cfn-exec-role-100159507559-eu-central-1",
+        "stackTemplateAssetObjectUrl": "s3://cdk-hnb659fds-assets-100159507559-eu-central-1/ccd3efd3ed1fa4a4141023a29b5427692ece7bd0508df5f42fb9bd7e9b1f1094.json",
+        "requiresBootstrapStackVersion": 6,
+        "bootstrapStackVersionSsmParameter": "/cdk-bootstrap/hnb659fds/version",
+        "additionalDependencies": [
+          "VocabApp-test.assets"
+        ],
+        "lookupRole": {
+          "arn": "arn:${AWS::Partition}:iam::100159507559:role/cdk-hnb659fds-lookup-role-100159507559-eu-central-1",
+          "requiresBootstrapStackVersion": 8,
+          "bootstrapStackVersionSsmParameter": "/cdk-bootstrap/hnb659fds/version"
+        }
+      },
+      "dependencies": [
+        "VocabApp-test.assets"
+      ],
+      "additionalMetadataFile": "VocabApp-test.metadata.json",
+      "displayName": "VocabApp-test"
+    },
+    "Tree": {
+      "type": "cdk:tree",
+      "properties": {
+        "file": "tree.json"
+      }
+    },
+    "aws-cdk-lib/feature-flag-report": {
+      "type": "cdk:feature-flag-report",
+      "properties": {
+        "module": "aws-cdk-lib",
+        "flags": {
+          "@aws-cdk/aws-signer:signingProfileNamePassedToCfn": {
+            "recommendedValue": true,
+            "explanation": "Pass signingProfileName to CfnSigningProfile"
+          },
+          "@aws-cdk/core:newStyleStackSynthesis": {
+            "recommendedValue": true,
+            "explanation": "Switch to new stack synthesis method which enables CI/CD",
+            "unconfiguredBehavesLike": {
+              "v2": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "minimumCliVersion": "2.1149.0"
+}

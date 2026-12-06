@@ -51,19 +51,43 @@
  *     |   13: a design flaw in the review --> Design
  *     |    3: escalated --> Escalated
  *     v 0: approved
- *   OpenPullRequest -- 0 --> Done
+ *   OpenPullRequest
+ *     | 0
+ *     v
+ *   AcquireTest (waitForTaskToken, no timeout: answered once the work item holds `test`)
+ *     |
+ *     v
+ *   PrepareTest <------------------------------------------+
+ *     |   3: escalated (not the reviewed head, a merge     |
+ *     |      conflict) --> Escalated                       |
+ *     v 0: the merge commit is pushed to `test`            |
+ *   SynthTest (the synth task)                             |
+ *     |                                                    |
+ *     v                                                    |
+ *   DeployTest (the deployer task)                         |
+ *     |                                                    |
+ *     v                                                    |
+ *   CheckTest -- 22: an infrastructure failure --> WaitDeploy
+ *     |   3: escalated (any other failure) --> Escalated
+ *     v 0: deployed and smoke-checked; the work item holds `test` until its issue closes
+ *   Done
  *
- * Exit codes: 0 ok; 3 the work item escalated (from Proposal, Approved, Design, Plan, a Step or
- * Review) --> Escalated, which fails the execution; 4 nothing to do, the run ends (Intake: a
+ * Exit codes: 0 ok; 3 the work item escalated (from Proposal, Approved, Design, Plan, a Step,
+ * Review, PrepareTest or CheckTest) --> Escalated, which fails the execution; 4 nothing to do, the run ends (Intake: a
  * rejected or relabelled issue); 10 Approved: a `small` change skips Design; 11 Design: a `large`
  * change's design waits for the owner; 13 Step or Review: a design flaw; 14 Review: a fix round on
  * the tasks it answers; 20 Step: build next; 21 Step: build after an infrastructure failure, once
- * WaitInfra's 60 s have passed.
+ * WaitInfra's 60 s have passed; 22 CheckTest: deploy again from PrepareTest after an infrastructure
+ * failure, once WaitDeploy's 60 s have passed (add-test-deploy).
+ *
+ * SynthTest and DeployTest exit 0 whenever they wrote an outcome, as a build does: a crash or a
+ * timeout (30 and 90 minutes) is retried twice, then CheckTest records the missing outcome as
+ * `no-outcome`.
  *
  * Failures: any worker state's exit 2 (refused input) goes to Escalate at once, and a crash (any
  * other exit, or a task that never ran) is retried after 30 s and 90 s, then goes to Escalate. A
- * failed waitForTaskToken task (AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt) goes to
- * Escalate with no retry. Escalate is a worker task that marks the work item and comments; then Escalated.
+ * failed waitForTaskToken task (AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt,
+ * AcquireTest) goes to Escalate with no retry. Escalate is a worker task that marks the work item and comments; then Escalated.
  *
  * A resumed execution (input `{ issueNumber, resume: true }`, add-work-item-resume):
  *
@@ -82,9 +106,10 @@
  *                                       +-- review ----------> Review
  *                                       +-- anything else ---> Escalate
  *
- * Every state but Build is a `factory-worker` task; Build runs the build task definition. States
+ * Every state but Build, SynthTest and DeployTest is a `factory-worker` task; Build runs the build
+ * task definition, SynthTest the synth one and DeployTest the deployer's. States
  * pass only pointers: the issue number, the change id, task ids, exit codes and task tokens.
- * AwaitApproval, AwaitDesignApproval, Plan, Review and Adopt pass their task token to the worker
+ * AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt and AcquireTest pass their task token to the worker
  * in the environment.
  *
  * Where the exit code is read from follows the spike of task 3.1 (add-cloud-proposal-run
@@ -109,6 +134,10 @@ export interface WorkerTaskConfig {
    * requires it; the webhook, which runs only the worker's `approve` task, has none.
    */
   build?: BuildTaskConfig;
+  /** The synth task, which SynthTest runs (add-test-deploy); `definition()` requires it. */
+  synth?: BuildTaskConfig;
+  /** The deployer task, which DeployTest runs (add-test-deploy); `definition()` requires it. */
+  deployer?: BuildTaskConfig;
 }
 
 /** Where the state machine runs build tasks: the build family, its security group and container. */
@@ -139,6 +168,12 @@ export const INFRA_WAIT_SECONDS = 60;
 export const PLAN_TIMEOUT_SECONDS = 2 * 60 * 60;
 /** How long Review may take before the execution escalates (add-reviewer design, "State machine"). */
 export const REVIEW_TIMEOUT_SECONDS = 60 * 60;
+/** The wait before a deploy that follows an infrastructure failure (add-test-deploy). */
+export const DEPLOY_WAIT_SECONDS = 60;
+/** How long the synth task may run before it counts as a crash. */
+export const SYNTH_TIMEOUT_SECONDS = 30 * 60;
+/** How long the deployer task may run: up to 30 minutes waiting for a busy stack, then the deploy. */
+export const DEPLOY_TIMEOUT_SECONDS = 90 * 60;
 
 const RUN_TASK_SYNC = "arn:aws:states:::ecs:runTask.sync";
 const RUN_TASK_WAIT_FOR_TOKEN = "arn:aws:states:::ecs:runTask.waitForTaskToken";
@@ -201,8 +236,9 @@ function decisionChoice(revised: string, approved: string): Record<string, Json>
 }
 
 export function definition(config: WorkerTaskConfig): StateMachineDefinition {
-  const { build } = config;
+  const { build, synth, deployer } = config;
   if (build === undefined) throw new Error("the state machine needs the build task's configuration");
+  if (synth === undefined || deployer === undefined) throw new Error("the state machine needs the synth and deployer tasks' configuration");
   const runTask = (
     command: string[],
     options: { environment?: { Name: string; Value: string }[]; task?: { taskDefinition: string; securityGroup: string; container: string } } = {},
@@ -279,6 +315,33 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
     ...fields,
   });
 
+  /**
+   * A deploy task (synth or deployer) run to completion with a timeout. It exits 0 whenever it
+   * wrote an outcome, and 2 on input a retry cannot fix; a crash or a timeout is retried twice.
+   * Either way the next state follows, and CheckTest reads what is missing as `no-outcome`.
+   */
+  const deployTask = (name: string, task: BuildTaskConfig, timeoutSeconds: number, next: string): Record<string, Record<string, Json>> => ({
+    [name]: {
+      Type: "Task",
+      Resource: RUN_TASK_SYNC,
+      Arguments: runTask([quote("--change"), "$changeId"], { task }),
+      TimeoutSeconds: timeoutSeconds,
+      Output: expr(`{ 'exitCode': $states.result.Containers[0].ExitCode }`),
+      Catch: [{ ErrorEquals: ["States.ALL"], Output: expr(`{ 'exitCode': ${FAILED_EXIT_CODE} }`), Next: `${name}Exit` }],
+      Next: `${name}Exit`,
+    },
+    [`${name}Exit`]: {
+      Type: "Choice",
+      Choices: [
+        { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ok)} or ${EXIT_CODE} = ${String(WORKER_EXIT.invalid)}`), Assign: { tries: 0 }, Next: next },
+        { Condition: expr(`$tries < ${String(RETRY_WAITS_SECONDS.length)}`), Assign: { tries: expr("$tries + 1") }, Next: `${name}Retry` },
+      ],
+      Assign: { tries: 0 },
+      Default: next,
+    },
+    [`${name}Retry`]: retryWait("tries", name),
+  });
+
   /** The build loop's processor: one task's Step, Build and the waits between, from the item's task id. */
   const processor: Record<string, Record<string, Json>> = {
     Task: { Type: "Pass", Assign: { taskId: expr("$states.input"), itemTries: 0 }, Output: {}, Next: "Step" },
@@ -323,7 +386,8 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
   };
 
   return {
-    Comment: "One factory work item, from Intake (or Adopt, on a resume) through Review to the pull request (add-cloud-proposal-run, add-build-loop, add-work-item-resume, add-reviewer).",
+    Comment:
+      "One factory work item, from Intake (or Adopt, on a resume) through Review to the pull request and its deploy to test (add-cloud-proposal-run, add-build-loop, add-work-item-resume, add-reviewer, add-test-deploy).",
     QueryLanguage: "JSONata",
     StartAt: "Start",
     States: {
@@ -426,7 +490,21 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
         Assign: { reason: ESCALATION_REASON.failed },
         Default: "Escalate",
       },
-      ...workerState("OpenPullRequest", [quote("open-pr"), quote("--issue"), ISSUE], [{ exit: WORKER_EXIT.ok, next: "Done" }]),
+      ...workerState("OpenPullRequest", [quote("open-pr"), quote("--issue"), ISSUE], [{ exit: WORKER_EXIT.ok, next: "AcquireTest" }]),
+      // The test deploy (add-test-deploy). No timeout: the work item waits as long as another holds `test`.
+      AcquireTest: tokenState([quote("acquire-test"), quote("--issue"), ISSUE], { Output: {}, Next: "PrepareTest" }),
+      ...workerState("PrepareTest", [quote("prepare-test"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "SynthTest" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
+      ...deployTask("SynthTest", synth, SYNTH_TIMEOUT_SECONDS, "DeployTest"),
+      ...deployTask("DeployTest", deployer, DEPLOY_TIMEOUT_SECONDS, "CheckTest"),
+      ...workerState("CheckTest", [quote("check-test"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "Done" },
+        { exit: WORKER_EXIT.deployAfterWait, next: "WaitDeploy" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
+      WaitDeploy: { Type: "Wait", Seconds: DEPLOY_WAIT_SECONDS, Next: "PrepareTest" },
       Escalate: {
         Type: "Task",
         Resource: RUN_TASK_SYNC,
@@ -438,7 +516,7 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
       },
       Escalated: { Type: "Fail", Error: "WorkItemEscalated", Cause: "The work item is escalated and waits for the owner." },
       Ended: { Type: "Succeed", Comment: "Intake ended the run: the issue was rejected, or has a work item from another execution; or Adopt found nothing to resume." },
-      Done: { Type: "Succeed", Comment: "The pull request is open; the work item is pr-open and waits for the owner." },
+      Done: { Type: "Succeed", Comment: "The pull request is open and the change runs on test; the work item is pr-open, holds test and waits for the owner." },
     },
   };
 }

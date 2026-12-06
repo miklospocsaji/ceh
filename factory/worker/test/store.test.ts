@@ -1,13 +1,15 @@
 // The artifact store (add-build-roles task 2.10): a directory for local runs and tests, S3 in the cloud.
 // The store an environment names (add-build-loop task 4.1).
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+// Files, such as a deploy's assembly archive (add-test-deploy task 3.1).
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FsStore, InvalidStoreKey, S3Store, storeFromEnv, type ArtifactStore, type S3Sender } from "../src/store.ts";
+import { FsStore, InvalidStoreKey, S3Store, storeFromEnv, type FileStore, type S3Sender } from "../src/store.ts";
 
 const KEY = "work-items/add-sample/tasks/1.1/implementer/1/outcome.json";
+const ARCHIVE = "deploys/add-sample/1/synth/assembly.tar.gz";
 const BAD_KEYS = ["", "../outside.json", "work-items/../../etc/passwd", "work-items/a/..", "/absolute.json", "work-items//double.json", "work-items\\windows.json"];
 
 let root: string;
@@ -22,7 +24,7 @@ afterEach(() => {
 
 /** A fake S3 client: objects in a map, and every command it was sent. */
 class FakeS3 implements S3Sender {
-  readonly objects = new Map<string, string>();
+  readonly objects = new Map<string, string | Uint8Array>();
   readonly sent: (GetObjectCommand | PutObjectCommand | HeadObjectCommand)[] = [];
 
   send(command: GetObjectCommand | PutObjectCommand | HeadObjectCommand): Promise<unknown> {
@@ -31,8 +33,8 @@ class FakeS3 implements S3Sender {
     const id = `${Bucket ?? ""}/${Key ?? ""}`;
     if (command instanceof PutObjectCommand) {
       const body = command.input.Body;
-      if (typeof body !== "string") return Promise.reject(new Error("the fake stores string bodies only"));
-      this.objects.set(id, body);
+      if (typeof body !== "string" && !(body instanceof Uint8Array)) return Promise.reject(new Error("the fake stores string and byte bodies only"));
+      this.objects.set(id, typeof body === "string" ? body : Uint8Array.from(body));
       return Promise.resolve({});
     }
     const body = this.objects.get(id);
@@ -44,11 +46,14 @@ class FakeS3 implements S3Sender {
       return Promise.reject(error);
     }
     if (command instanceof HeadObjectCommand) return Promise.resolve({ ContentLength: body.length });
-    return Promise.resolve({ Body: { transformToString: () => Promise.resolve(body) } });
+    const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
+    return Promise.resolve({
+      Body: { transformToString: () => Promise.resolve(new TextDecoder().decode(bytes)), transformToByteArray: () => Promise.resolve(Uint8Array.from(bytes)) },
+    });
   }
 }
 
-const stores: [string, () => ArtifactStore][] = [
+const stores: [string, () => FileStore][] = [
   ["FsStore", () => new FsStore(root)],
   ["S3Store", () => new S3Store({ bucket: "factory-artifacts", client: new FakeS3() })],
 ];
@@ -83,6 +88,27 @@ describe.each(stores)("%s", (_name, make) => {
     await expect(store.put(key, "x")).rejects.toBeInstanceOf(InvalidStoreKey);
     await expect(store.get(key)).rejects.toBeInstanceOf(InvalidStoreKey);
     await expect(store.exists(key)).rejects.toBeInstanceOf(InvalidStoreKey);
+    await expect(store.putFile(key, join(root, "any"))).rejects.toBeInstanceOf(InvalidStoreKey);
+    await expect(store.getFile(key, join(root, "any"))).rejects.toBeInstanceOf(InvalidStoreKey);
+  });
+
+  it("keeps a binary file byte for byte through putFile and getFile", async () => {
+    const store = make();
+    // Every byte value, including ones that are not valid UTF-8 on their own.
+    const bytes = Uint8Array.from({ length: 1024 }, (_, i) => (i * 7 + 255) % 256);
+    const source = join(root, "assembly.tar.gz");
+    writeFileSync(source, bytes);
+    await store.putFile(ARCHIVE, source);
+    const copy = join(root, "out", "copy.tar.gz");
+    await store.getFile(ARCHIVE, copy);
+    expect(Uint8Array.from(readFileSync(copy))).toEqual(bytes);
+    expect(await store.exists(ARCHIVE)).toBe(true);
+  });
+
+  it("rejects a getFile of a missing key, naming it, and writes no file", async () => {
+    const target = join(root, "missing.tar.gz");
+    await expect(make().getFile(ARCHIVE, target)).rejects.toThrow(ARCHIVE);
+    expect(existsSync(target)).toBe(false);
   });
 });
 

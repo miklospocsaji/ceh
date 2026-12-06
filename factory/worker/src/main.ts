@@ -39,7 +39,7 @@ import pg from "pg";
 import { ENV, parseWorkerArgs, USAGE, WorkerConfigError, workerConfig } from "./config.ts";
 import type { EcsTasks, ExecutionEvent, Executions, TaskTokens } from "@ceh/factory-orchestrator";
 import { connectGitHub } from "./github.ts";
-import { STORE_ENV, storeFromEnv, type ArtifactStore } from "./store.ts";
+import { STORE_ENV, storeFromEnv, type FileStore } from "./store.ts";
 import { runWorker, WORKER_EXIT, type WorkerRoles } from "./worker.ts";
 
 const PROPOSAL_AUTHOR = "proposal-author";
@@ -113,9 +113,9 @@ async function main(argv: string[]): Promise<number> {
 }
 
 /** A store that fails every call, naming the variables that would configure one. */
-function missingStore(): ArtifactStore {
+function missingStore(): FileStore {
   const fail = () => Promise.reject(new Error(`no artifact store: neither ${STORE_ENV.dir} nor ${STORE_ENV.bucket} is set`));
-  return { get: fail, put: fail, exists: fail };
+  return { get: fail, put: fail, exists: fail, putFile: fail, getFile: fail };
 }
 
 async function loadRoles(target: Target): Promise<WorkerRoles> {

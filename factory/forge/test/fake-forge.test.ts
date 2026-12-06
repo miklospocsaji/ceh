@@ -148,6 +148,59 @@ describe("FakeForge", () => {
     });
   });
 
+  describe("pushCommit (add-test-deploy task 4.2)", () => {
+    let root: string;
+
+    beforeEach(() => {
+      vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      root = realpathSync(mkdtempSync(join(tmpdir(), "factory-fake-forge-")));
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    function repository(): { remote: string; worktree: string; base: string } {
+      const remote = join(root, "remote.git");
+      git(root, "init", "--bare", "-b", "master", remote);
+      const worktree = join(root, "work");
+      git(root, "clone", remote, worktree);
+      writeFileSync(join(worktree, "README.md"), "# vocab\n");
+      git(worktree, "add", "-A");
+      git(worktree, "commit", "-m", "initial");
+      git(worktree, "push", "origin", "master", "master:test");
+      return { remote, worktree, base: git(worktree, "rev-parse", "HEAD") };
+    }
+
+    it("forces the commit onto the branch, and only that branch", async () => {
+      const { remote, worktree, base } = repository();
+      git(worktree, "commit", "--allow-empty", "-m", "old change");
+      git(worktree, "push", "origin", "HEAD:test");
+      git(worktree, "checkout", "--detach", base);
+      git(worktree, "commit", "--allow-empty", "-m", "new change");
+      const fresh = git(worktree, "rev-parse", "HEAD");
+      const forge = new FakeForge({ remote });
+
+      await forge.pushCommit({ worktree, commit: fresh, branch: "test" });
+
+      expect(git(remote, "rev-parse", "refs/heads/test")).toBe(fresh);
+      expect(git(remote, "rev-parse", "refs/heads/master")).toBe(base);
+      expect(forge.forcedPushes).toEqual([{ branch: "test", commit: fresh }]);
+    });
+
+    it("refuses the default branch and anything that is not a branch name and a full sha", async () => {
+      const { worktree, base, remote } = repository();
+      const forge = new FakeForge({ remote });
+
+      await expect(forge.pushCommit({ worktree, commit: base, branch: "master" })).rejects.toBeInstanceOf(ForgeError);
+      await expect(forge.pushCommit({ worktree, commit: base, branch: "master:refs/heads/test" })).rejects.toBeInstanceOf(ForgeError);
+      await expect(forge.pushCommit({ worktree, commit: "HEAD", branch: "test" })).rejects.toBeInstanceOf(ForgeError);
+      expect(forge.forcedPushes).toEqual([]);
+    });
+  });
+
   describe("clone", () => {
     let root: string;
 

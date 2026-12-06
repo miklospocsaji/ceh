@@ -5,6 +5,9 @@
  *
  * Its review variant (add-reviewer) labels a `changes-requested` review instead: the findings,
  * fenced, and the review overlay, which states the precedence of the labels.
+ *
+ * Its deploy variant (add-test-deploy) labels a failed test deploy: the step that failed and the
+ * deploy's commit outside the fence, the end of the step's log inside it, and the deploy overlay.
  */
 import type { CodeReviewFinding, GatesResult } from "@ceh/factory-artifacts";
 import { overlay, renderFindings, untrusted } from "./prompt.ts";
@@ -24,8 +27,18 @@ export interface ReviewClassifierInput {
   review: { round: number; findings: readonly CodeReviewFinding[] };
 }
 
-export function renderClassifierPrompt(input: ClassifierInput | ReviewClassifierInput): string {
+/** The step of a test deploy that failed. */
+export type DeployStep = "synth" | "deploy" | "smoke";
+
+/** A failed test deploy to label. */
+export interface DeployClassifierInput {
+  changeId: string;
+  deploy: { step: DeployStep; n: number; commit: string; log: string };
+}
+
+export function renderClassifierPrompt(input: ClassifierInput | ReviewClassifierInput | DeployClassifierInput): string {
   if ("review" in input) return renderReviewClassifierPrompt(input);
+  if ("deploy" in input) return renderDeployClassifierPrompt(input);
   const { changeId, task, gates, changedPaths } = input;
   const failed = gates.checks.filter((check) => !check.passed).map((check) => check.name);
   const sections = [
@@ -51,6 +64,19 @@ function renderReviewClassifierPrompt(input: ReviewClassifierInput): string {
     "## Findings",
     untrusted("list of review findings", renderFindings(review.findings), "review-findings", "evidence about the change"),
     "Label the review with one kind and return your result.",
+  ];
+  return `${sections.join("\n\n")}\n`;
+}
+
+function renderDeployClassifierPrompt(input: DeployClassifierInput): string {
+  const { changeId, deploy } = input;
+  const sections = [
+    `# Test deploy failed: ${changeId}, deploy ${String(deploy.n)}`,
+    `Deploy ${String(deploy.n)} of the change \`${changeId}\` to the target's \`test\` environment, at commit ${deploy.commit.slice(0, 7)}, failed at the \`${deploy.step}\` step.`,
+    overlay("classify-deploy"),
+    `## The end of the ${deploy.step} step's log`,
+    deploy.log.trim() === "" ? `The \`${deploy.step}\` step left no log.` : untrusted(`end of the ${deploy.step} step's log`, deploy.log, "deploy-log", "evidence about the failure"),
+    "Label the failure with one kind and return your result.",
   ];
   return `${sections.join("\n\n")}\n`;
 }

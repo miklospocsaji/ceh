@@ -115,6 +115,16 @@ const ENTRY: Partial<Record<string, { entry: Entry; state: WorkItemState }>> = {
   plan: { entry: "plan", state: "plan" },
   build: { entry: "build", state: "build" },
   reviewing: { entry: "review", state: "reviewing" },
+  // At or after the test deploy (add-test-deploy): Review again, which reuses an approval of an
+  // unchanged head after an abort, then the open pull request, then the queue for `test`.
+  "awaiting-test": { entry: "review", state: "reviewing" },
+  "deploying-test": { entry: "review", state: "reviewing" },
+};
+
+/** Entries only for a work item that stopped there: a live `pr-open` one has nothing to resume. */
+const STOPPED_ENTRY: Partial<Record<string, { entry: Entry; state: WorkItemState }>> = {
+  ...ENTRY,
+  "pr-open": { entry: "review", state: "reviewing" },
 };
 
 const STOPPED: readonly string[] = ["aborted", "escalated"];
@@ -138,7 +148,8 @@ export async function adopt(ctx: AdoptContext, item: AdoptItem): Promise<Adoptio
   if (workItem === undefined) return { kind: "ended", reason: `issue #${String(item.issueNumber)} has no work item to resume` };
   const source = STOPPED.includes(workItem.state) ? workItem.stoppedIn : workItem.state;
   const escalatedReview = await reviewEscalation(ctx.db, workItem);
-  const target = escalatedReview !== undefined ? ENTRY["build"] : source === null ? undefined : ENTRY[source];
+  const entries = STOPPED.includes(workItem.state) ? STOPPED_ENTRY : ENTRY;
+  const target = escalatedReview !== undefined ? ENTRY["build"] : source === null ? undefined : entries[source];
   if (target === undefined) {
     const stopped = workItem.stoppedIn === null ? "" : `, stopped in ${workItem.stoppedIn}`;
     return { kind: "ended", reason: `work item ${workItem.changeId} is ${workItem.state}${stopped}, where no resume enters` };

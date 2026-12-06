@@ -68,8 +68,24 @@ function stoppedIn(workItem: WorkItemRow): string {
 }
 
 /** `/abort` that stopped the work item. */
-export function abortedReply(workItem: WorkItemRow, from: string): string {
-  return `The work item \`${workItem.changeId}\` is aborted: the factory stopped it in \`${from}\`. Nothing of it is lost. Reply \`/resume\` to continue it from there, with guidance for the next role after the verb if you like.`;
+export function abortedReply(workItem: WorkItemRow, from: string, freedTest = false): string {
+  if (from === "pr-open") {
+    return `The work item \`${workItem.changeId}\` is aborted, and \`test\` is free for the next work item; its pull request stays as it is. Nothing was pushed or deployed: \`test\` keeps running this change until the next deploy. Reply \`/resume\`: the factory reviews the change again and deploys the change again to \`test\`.`;
+  }
+  const test = freedTest ? " `test` is free for the next work item." : "";
+  return `The work item \`${workItem.changeId}\` is aborted: the factory stopped it in \`${from}\`.${test} Nothing of it is lost. Reply \`/resume\` to continue it from there, with guidance for the next role after the verb if you like.`;
+}
+
+/** The one comment on a closed issue whose `pr-open` work item held `test`, as a merge closes it. */
+export function testFreedOnCloseComment(workItem: WorkItemRow, next: number | undefined): string {
+  const handed = next === undefined ? "" : ` It goes to #${String(next)}.`;
+  return `The issue was closed, so \`test\` is free: the work item \`${workItem.changeId}\` no longer holds it.${handed} Nothing was pushed or deployed; \`test\` keeps running this change until the next deploy.`;
+}
+
+/** `/approve`, `/revise` or `/question` while the work item waits for `test`. */
+export function waitingForTestReply(command: Command, workItem: WorkItemRow, holder: number | undefined): string {
+  const held = holder === undefined ? "No work item holds it right now; it is handed over shortly." : `#${String(holder)} holds it, until its issue closes or it is stopped with \`/abort\`.`;
+  return `${quote(command)}\n\nNothing awaits approval: the work item \`${workItem.changeId}\` passed its review and waits for \`test\`. ${held} Nothing was changed.`;
 }
 
 /** The one comment on a closed issue whose work item was stopped. */
@@ -234,11 +250,13 @@ export interface StatusFigures {
   limit?: string | undefined;
   attempts: number;
   costUsd: number;
+  /** The target's `test` environment: the work item holds it, with the web URL, or waits behind its holder (add-test-deploy). */
+  test?: { holds: true; web: string; issueNumber: number } | { holds: false; holder: number | undefined; position: number };
 }
 
 export function statusReply(figures: StatusFigures | undefined): string {
   if (figures === undefined) return "This issue has no factory work item. Labelling it `factory` starts one.";
-  const { changeId, state, step, tasks, reviewRounds, limit, attempts, costUsd } = figures;
+  const { changeId, state, step, tasks, reviewRounds, limit, attempts, costUsd, test } = figures;
   return [
     `Status of \`${changeId}\`:`,
     "",
@@ -247,11 +265,20 @@ export function statusReply(figures: StatusFigures | undefined): string {
     `- Tasks: ${tasks === undefined ? "no plan yet" : `${String(tasks.done)} of ${String(tasks.total)} tasks done`}`,
     `- Review: ${String(reviewRounds.done)} of ${String(reviewRounds.limit)} review rounds`,
     ...(limit === undefined ? [] : [`- Last failure: ${limit}`]),
+    ...(test === undefined ? [] : [`- Test: ${testLine(test)}`]),
     `- Attempts: ${String(attempts)} ${attempts === 1 ? "attempt" : "attempts"}`,
     `- Estimated cost so far: $${costUsd.toFixed(2)}`,
     "",
     waitsFor(state),
   ].join("\n");
+}
+
+function testLine(test: NonNullable<StatusFigures["test"]>): string {
+  if (test.holds) {
+    return `this work item holds \`test\`, at ${test.web}. It is freed when issue #${String(test.issueNumber)} closes, as merging its pull request does, or with \`/abort\`.`;
+  }
+  const behind = test.position > 1 ? `, number ${String(test.position)} in the queue` : "";
+  return test.holder === undefined ? `waits for \`test\`${behind}; it is being handed over.` : `waits for \`test\`${behind}: #${String(test.holder)} holds \`test\`.`;
 }
 
 function waitsFor(state: string): string {
@@ -262,6 +289,8 @@ function waitsFor(state: string): string {
       return "The factory waits for your approval of the design: reply `/approve`, `/revise` or `/question`.";
     case "pr-open":
       return "The factory waits for your review of the pull request.";
+    case "awaiting-test":
+      return "Nothing waits for you: the work item waits for `test`, and is deployed once it gets it.";
     case "escalated":
       return "The factory waits for you: the work item is escalated. Reply `/resume` to continue it.";
     case "aborted":

@@ -6,8 +6,11 @@
  * `storeFromEnv` picks one from the environment for the worker and the build container. Both
  * refuse a key that could leave its root: empty, absolute, with an empty, `.` or `..` segment, or
  * with a backslash.
+ *
+ * Both are also `FileStore`s (add-test-deploy): `putFile` and `getFile` move a file, such as a
+ * deploy's assembly archive, byte for byte between a local path and a key.
  */
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
@@ -16,6 +19,14 @@ export interface ArtifactStore {
   get(key: string): Promise<string>;
   put(key: string, body: string): Promise<void>;
   exists(key: string): Promise<boolean>;
+}
+
+/** A store that also moves files, as bytes. */
+export interface FileStore extends ArtifactStore {
+  /** Stores the file at `path` under the key. */
+  putFile(key: string, path: string): Promise<void>;
+  /** Writes the key's bytes to `path`, creating its folder; rejects, writing nothing, when the key does not exist. */
+  getFile(key: string, path: string): Promise<void>;
 }
 
 export class InvalidStoreKey extends Error {
@@ -35,7 +46,7 @@ export function checkKey(key: string): string {
   return key;
 }
 
-export class FsStore implements ArtifactStore {
+export class FsStore implements FileStore {
   readonly root: string;
 
   constructor(root: string) {
@@ -61,6 +72,21 @@ export class FsStore implements ArtifactStore {
     await rename(partial, path);
   }
 
+  async putFile(key: string, path: string): Promise<void> {
+    const target = this.#path(key);
+    await mkdir(dirname(target), { recursive: true });
+    const partial = `${target}.partial`;
+    await copyFile(path, partial);
+    await rename(partial, target);
+  }
+
+  async getFile(key: string, path: string): Promise<void> {
+    const source = this.#path(key);
+    if (!(await this.exists(key))) throw new Error(`no artifact at ${key}`);
+    await mkdir(dirname(path), { recursive: true });
+    await copyFile(source, path);
+  }
+
   async exists(key: string): Promise<boolean> {
     const path = this.#path(key);
     try {
@@ -84,7 +110,7 @@ export const STORE_ENV = { dir: "FACTORY_STORE_DIR", bucket: "FACTORY_STORE_BUCK
  * `/store`), otherwise the bucket `FACTORY_STORE_BUCKET` through `makeClient`'s S3 client;
  * undefined when neither is set.
  */
-export function storeFromEnv(env: Record<string, string | undefined>, makeClient: () => S3Sender = () => new S3Client({ region: env["AWS_REGION"] ?? DEFAULT_REGION })): ArtifactStore | undefined {
+export function storeFromEnv(env: Record<string, string | undefined>, makeClient: () => S3Sender = () => new S3Client({ region: env["AWS_REGION"] ?? DEFAULT_REGION })): FileStore | undefined {
   const dir = env[STORE_ENV.dir]?.trim();
   if (dir !== undefined && dir !== "") return new FsStore(dir);
   const bucket = env[STORE_ENV.bucket]?.trim();
@@ -100,7 +126,7 @@ export interface S3Sender {
   send(command: GetObjectCommand | PutObjectCommand | HeadObjectCommand): Promise<unknown>;
 }
 
-export class S3Store implements ArtifactStore {
+export class S3Store implements FileStore {
   readonly bucket: string;
   readonly #client: S3Sender;
 
@@ -110,6 +136,31 @@ export class S3Store implements ArtifactStore {
   }
 
   async get(key: string): Promise<string> {
+    const body = await this.#body(key);
+    if (typeof body.transformToString !== "function") throw new Error(`the artifact at ${key} has no body`);
+    return body.transformToString();
+  }
+
+  async put(key: string, body: string): Promise<void> {
+    await this.#client.send(new PutObjectCommand({ Bucket: this.bucket, Key: checkKey(key), Body: body }));
+  }
+
+  /** Read whole: an assembly is tens of MB, well within a task's memory. */
+  async putFile(key: string, path: string): Promise<void> {
+    checkKey(key);
+    const bytes = await readFile(path);
+    await this.#client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: bytes, ContentLength: bytes.length }));
+  }
+
+  async getFile(key: string, path: string): Promise<void> {
+    const body = await this.#body(key);
+    if (typeof body.transformToByteArray !== "function") throw new Error(`the artifact at ${key} has no body`);
+    const bytes = await body.transformToByteArray();
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  }
+
+  async #body(key: string): Promise<{ transformToString?: () => Promise<string>; transformToByteArray?: () => Promise<Uint8Array> }> {
     const command = new GetObjectCommand({ Bucket: this.bucket, Key: checkKey(key) });
     let output: unknown;
     try {
@@ -118,13 +169,9 @@ export class S3Store implements ArtifactStore {
       if (isNotFound(error)) throw new Error(`no artifact at ${key}`, { cause: error });
       throw error;
     }
-    const body = (output as { Body?: { transformToString?: () => Promise<string> } }).Body;
-    if (typeof body?.transformToString !== "function") throw new Error(`the artifact at ${key} has no body`);
-    return body.transformToString();
-  }
-
-  async put(key: string, body: string): Promise<void> {
-    await this.#client.send(new PutObjectCommand({ Bucket: this.bucket, Key: checkKey(key), Body: body }));
+    const body = (output as { Body?: { transformToString?: () => Promise<string>; transformToByteArray?: () => Promise<Uint8Array> } }).Body;
+    if (body === undefined) throw new Error(`the artifact at ${key} has no body`);
+    return body;
   }
 
   async exists(key: string): Promise<boolean> {

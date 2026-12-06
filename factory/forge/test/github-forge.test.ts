@@ -316,6 +316,101 @@ describe("GitHubForge.pushBranch", () => {
   });
 });
 
+describe("GitHubForge.pushCommit (add-test-deploy task 4.2)", () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+  function recordingGit() {
+    const calls: { args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];
+    const git: RunGit = (args, options) => {
+      calls.push({ args, ...options });
+      return Promise.resolve();
+    };
+    return { calls, git };
+  }
+
+  beforeEach(() => {
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("forces one commit onto the one branch it is given, and nothing else", async () => {
+    const { calls, git } = recordingGit();
+    const { forge } = setup({ git });
+
+    await forge.pushCommit({ worktree: "/work/test", commit: SHA, branch: "test" });
+
+    expect(calls).toHaveLength(1);
+    const args = calls[0]?.args ?? [];
+    // The force is the refspec's `+`, which applies to that ref alone: no flag that forces every ref.
+    expect(args.slice(args.indexOf("push"))).toEqual(["push", "--no-verify", `https://github.com/${OWNER}/${REPO}.git`, `+${SHA}:refs/heads/test`]);
+    for (const flag of ["--force", "-f", "--mirror", "--all", "--tags", "--prune", "--delete"]) expect(args).not.toContain(flag);
+    for (const arg of args) expect(arg).not.toContain(TOKEN);
+    expect(calls[0]?.cwd).toBe("/work/test");
+  });
+
+  it.each([
+    ["a branch that is a refspec", SHA, "master:refs/heads/test"],
+    ["a branch with a glob", SHA, "refs/heads/*"],
+    ["a branch with a leading +", SHA, "+test"],
+    ["a branch with ..", SHA, "a..b"],
+    ["a commit that is not a full sha", "HEAD", "test"],
+    ["a commit with a refspec", `${SHA}:refs/heads/master`, "test"],
+  ])("refuses %s, running no git", async (_what, commit, branch) => {
+    const { calls, git } = recordingGit();
+    const { forge } = setup({ git });
+
+    await expect(forge.pushCommit({ worktree: "/work/test", commit, branch })).rejects.toBeInstanceOf(ForgeError);
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects a failed push with a failed ForgeError that does not contain the token", async () => {
+    const git: RunGit = () => Promise.reject(new Error(`remote: Permission denied to x-access-token:${TOKEN}\nfatal: unable to access`));
+    const { forge } = setup({ git });
+
+    const error = await forge.pushCommit({ worktree: "/work/test", commit: SHA, branch: "test" }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ForgeError);
+    expect(error).toMatchObject({ kind: "failed" });
+    expect(inspect(error, { depth: Infinity, showHidden: true })).not.toContain(TOKEN);
+  });
+
+  it("really replaces the branch's history on a local file remote, leaving every other branch as it was", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-forge-")));
+    try {
+      const run = (cwd: string, ...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+      const remote = join(root, "hosts", OWNER, `${REPO}.git`);
+      mkdirSync(remote, { recursive: true });
+      run(remote, "init", "--bare", "-b", DEFAULT_BRANCH);
+      const worktree = join(root, "work");
+      run(root, "init", "-b", DEFAULT_BRANCH, worktree);
+      writeFileSync(join(worktree, "README.md"), "# vocab\n");
+      run(worktree, "add", "-A");
+      run(worktree, "commit", "-m", "initial");
+      const base = run(worktree, "rev-parse", "HEAD");
+      run(worktree, "push", remote, `${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}`, `${DEFAULT_BRANCH}:refs/heads/test`);
+      // test moves on with an old change, then gets a commit that does not descend from it.
+      run(worktree, "commit", "--allow-empty", "-m", "old change");
+      run(worktree, "push", remote, `${DEFAULT_BRANCH}:refs/heads/test`);
+      run(worktree, "checkout", "--detach", base);
+      run(worktree, "commit", "--allow-empty", "-m", "new change");
+      const fresh = run(worktree, "rev-parse", "HEAD");
+      const { forge } = setup({ gitBaseUrl: `file://${join(root, "hosts")}` });
+
+      await forge.pushCommit({ worktree, commit: fresh, branch: "test" });
+
+      expect(run(remote, "rev-parse", "refs/heads/test")).toBe(fresh);
+      expect(run(remote, "rev-parse", `refs/heads/${DEFAULT_BRANCH}`)).toBe(base);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("GitHubForge.clone", () => {
   interface GitCall {
     args: string[];

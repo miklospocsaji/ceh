@@ -388,8 +388,8 @@ describe("factory stack: worker", () => {
 
   it("runs the worker image on Fargate, 1 vCPU and 2 GB, linux/amd64", () => {
     template.resourceCountIs("AWS::ECS::Cluster", 1);
-    // The worker's, the boundary check's, the build task's and the build boundary check's (below).
-    template.resourceCountIs("AWS::ECS::TaskDefinition", 4);
+    // The worker's, the boundary check's, the build task's, the build boundary check's, and the synth and deployer tasks' (below).
+    template.resourceCountIs("AWS::ECS::TaskDefinition", 6);
     template.hasResourceProperties("AWS::ECS::TaskDefinition", {
       RequiresCompatibilities: ["FARGATE"],
       NetworkMode: "awsvpc",
@@ -429,11 +429,13 @@ describe("factory stack: worker", () => {
         },
       ]),
     );
-    // The bucket: objects under work-items/ read and written, and listed, so a missing key is a 404, not a 403.
+    // The bucket: objects under work-items/ and deploys/ (add-test-deploy) read and written, and
+    // listed, so a missing key is a 404, not a 403.
     const s3 = statementsOf(taskRole).filter((statement) => statement.Action.some((action) => action.startsWith("s3:")));
     expect(new Set(s3.flatMap((statement) => statement.Action))).toEqual(new Set(["s3:GetObject", "s3:PutObject", "s3:ListBucket"]));
-    for (const action of ["s3:GetObject", "s3:PutObject"]) expect(resourcesFor(s3, action)).toEqual([bucketObjects()]);
+    for (const action of ["s3:GetObject", "s3:PutObject"]) expect(resourcesFor(s3, action)).toEqual([bucketObjects(), bucketObjects("deploys/*")]);
     expect(resourcesFor(s3, "s3:ListBucket")).toEqual([{ "Fn::GetAtt": [artifactBucket(), "Arn"] }]);
+    expect(s3.find((statement) => statement.Action.includes("s3:ListBucket"))?.Condition).toEqual({ StringLike: { "s3:prefix": ["work-items/*", "deploys/*"] } });
     // Besides: StartExecution, the three execution actions and StopTask (add-work-item-resume, below).
     expect(statements).toHaveLength(1 + 3 + s3.length);
     expect(resources[taskRole]?.Properties?.["ManagedPolicyArns"]).toBeUndefined();
@@ -578,8 +580,8 @@ describe("factory stack: boundary check", () => {
     const assets = dockerAssets();
     const worker = assets[imageHash(onlyContainer(taskDefinitionOf("WorkerTaskDefinitionArn")))]?.source;
     const check = assets[imageHash(onlyContainer(taskDefinitionOf("BoundaryCheckTaskDefinitionArn")))]?.source;
-    // The worker's, the boundary check's and the build task's.
-    expect(Object.keys(assets)).toHaveLength(3);
+    // The worker's, the boundary check's, the build task's (which synth runs too) and the deployer's.
+    expect(Object.keys(assets)).toHaveLength(4);
     expect(worker).toMatchObject({ dockerFile: "factory/worker/Dockerfile", platform: "linux/amd64" });
     expect(worker).not.toHaveProperty("dockerBuildTarget");
     expect(omit(check ?? {}, "directory")).toEqual({ ...omit(worker ?? {}, "directory"), dockerBuildTarget: BOUNDARY_CHECK_TARGET });
@@ -802,7 +804,7 @@ describe("factory stack: state machine", () => {
     expect(definition).not.toMatch(/task-definition\//);
   });
 
-  it("may run only the worker and build task definitions and pass only their roles", () => {
+  it("may run only the worker, build, synth and deployer task definitions and pass only their roles", () => {
     const [, machine] = only("AWS::StepFunctions::StateMachine");
     const role = target(machine["RoleArn"]) ?? "";
     const statements = statementsOf(role);
@@ -812,13 +814,16 @@ describe("factory stack: state machine", () => {
     );
     // Each family at any revision, in the factory's cluster, and nothing else.
     const runTask = resourcesFor(statements, "ecs:RunTask").map((resource) => JSON.stringify(resource));
-    expect(runTask).toHaveLength(2);
-    expect(runTask.filter((text) => text.includes(`:task-definition/${workerFamily()}:*`))).toHaveLength(1);
-    expect(runTask.filter((text) => text.includes(`:task-definition/${buildFamily()}:*`))).toHaveLength(1);
+    expect(runTask).toHaveLength(4);
+    for (const family of [workerFamily(), buildFamily(), familyOf("SynthTaskDefinitionArn"), familyOf("DeployerTaskDefinitionArn")]) {
+      expect(runTask.filter((text) => text.includes(`:task-definition/${family}:*`)), family).toHaveLength(1);
+    }
     for (const text of runTask) expect(text).not.toContain(String(taskDefinitionOf("BoundaryCheckTaskDefinitionArn")["Family"]));
     for (const text of runTask) expect(text).not.toContain(String(taskDefinitionOf("BuildBoundaryCheckTaskDefinitionArn")["Family"]));
     for (const statement of statements.filter((s) => s.Action.includes("ecs:RunTask"))) expect(JSON.stringify(statement.Condition)).toContain(outputTarget("ClusterArn"));
-    expect(new Set(resourcesFor(statements, "iam:PassRole").map(target))).toEqual(new Set([...workerRoles(), ...buildRoles()]));
+    expect(new Set(resourcesFor(statements, "iam:PassRole").map(target))).toEqual(
+      new Set([...workerRoles(), ...buildRoles(), ...rolesOf("SynthTaskDefinitionArn"), ...rolesOf("DeployerTaskDefinitionArn")]),
+    );
     // StopTask and DescribeTasks for the `.sync` integration, on the factory cluster's tasks only.
     for (const action of ["ecs:StopTask", "ecs:DescribeTasks"]) {
       for (const resource of resourcesFor(statements, action)) {
@@ -842,15 +847,28 @@ function artifactBucket(): string {
   return id;
 }
 
-/** `<bucket ARN>/work-items/*`, as CDK writes it. */
-function bucketObjects(): unknown {
-  return { "Fn::Join": ["", [{ "Fn::GetAtt": [artifactBucket(), "Arn"] }, "/work-items/*"]] };
+/** `<bucket ARN>/work-items/*`, or another key pattern, as CDK writes it. */
+function bucketObjects(pattern = "work-items/*"): unknown {
+  return { "Fn::Join": ["", [{ "Fn::GetAtt": [artifactBucket(), "Arn"] }, `/${pattern}`]] };
 }
 
 function buildFamily(): string {
   const family = taskDefinitionOf("BuildTaskDefinitionArn")["Family"];
   if (typeof family !== "string" || family === "") throw new Error("the build task definition has no literal family");
   return family;
+}
+
+/** A task definition's literal family, by its stack output. */
+function familyOf(output: string): string {
+  const family = taskDefinitionOf(output)["Family"];
+  if (typeof family !== "string" || family === "") throw new Error(`${output} has no literal family`);
+  return family;
+}
+
+/** A task definition's task and execution roles, by its stack output. */
+function rolesOf(output: string): string[] {
+  const taskDefinition = taskDefinitionOf(output);
+  return [target(taskDefinition["TaskRoleArn"]), target(taskDefinition["ExecutionRoleArn"])].map((role) => role ?? "");
 }
 
 function buildRoles(): string[] {
@@ -1001,5 +1019,112 @@ describe("factory stack: build boundary check", () => {
     expect(JSON.stringify(machine["DefinitionString"])).not.toContain(family);
     const [, fn] = only("AWS::Lambda::Function");
     expect(JSON.stringify(policiesOf(target(fn["Role"]) ?? ""))).not.toContain(family);
+  });
+});
+
+describe("factory stack: the test deploy's tasks (add-test-deploy)", () => {
+  const CDK_ROLES = [
+    `arn:aws:iam::${TARGET.environments.account}:role/cdk-hnb659fds-deploy-role-${TARGET.environments.account}-${TARGET.environments.region}`,
+    `arn:aws:iam::${TARGET.environments.account}:role/cdk-hnb659fds-file-publishing-role-${TARGET.environments.account}-${TARGET.environments.region}`,
+  ];
+
+  /** Neither role of a task definition holds a secret or reads a parameter, and neither is the worker's. */
+  function expectNoSecret(output: string): void {
+    const definition = taskDefinitionOf(output);
+    const container = onlyContainer(definition);
+    expect(container["Secrets"], output).toBeUndefined();
+    const [taskRole, executionRole] = rolesOf(output);
+    for (const role of [taskRole, executionRole]) expect(workerRoles(), output).not.toContain(role);
+    expect(buildRoles(), output).not.toContain(taskRole);
+    const reads = statementsOf(executionRole ?? "").filter((statement) => statement.Action.some((action) => /^(ssm|secretsmanager|kms):/.test(action)));
+    expect(reads, output).toEqual([]);
+    expect(resources[taskRole ?? ""]?.Properties?.["ManagedPolicyArns"], output).toBeUndefined();
+    // The build security group, which the ledger does not admit.
+    expect(definition["NetworkMode"]).toBe("awsvpc");
+    expect(JSON.stringify(ingressOf(ledgerSecurityGroup()))).not.toContain(outputTarget("BuildSecurityGroupId"));
+  }
+
+  it.each(AUTH_MODES)("Scenario: Synth task holds no secrets (%s mode)", (authMode) => {
+    use(authMode);
+    expectNoSecret("SynthTaskDefinitionArn");
+    const definition = taskDefinitionOf("SynthTaskDefinitionArn");
+    const container = onlyContainer(definition);
+    const environment = (container["Environment"] as { Name: string; Value: unknown }[] | undefined) ?? [];
+    expect(Object.fromEntries(environment.map((variable) => [variable.Name, variable.Value]))).toEqual({
+      FACTORY_STORE_BUCKET: { Ref: artifactBucket() },
+      FACTORY_TARGET: "vocab",
+      NODE_OPTIONS: "--max-old-space-size=4096",
+    });
+    expect(JSON.stringify(definition)).not.toMatch(/CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|FACTORY_AUTH_MODE/);
+
+    // It reads the deploy's input and writes synth outputs, and nothing else: no list, no role to assume.
+    const [taskRole] = rolesOf("SynthTaskDefinitionArn");
+    expect(statementsOf(taskRole ?? "")).toEqual([
+      { Action: ["s3:GetObject"], Resource: [bucketObjects("deploys/*/next.json"), bucketObjects("deploys/*/input.json")] },
+      { Action: ["s3:PutObject"], Resource: [bucketObjects("deploys/*/synth/*")] },
+    ]);
+  });
+
+  it("runs synth in the target's build image with the synth entry point, 2 vCPU and 8 GB, writing no core dumps", () => {
+    const definition = taskDefinitionOf("SynthTaskDefinitionArn");
+    expect(definition).toMatchObject({ Cpu: "2048", Memory: "8192", EphemeralStorage: { SizeInGiB: 30 }, RuntimePlatform: { CpuArchitecture: "X86_64", OperatingSystemFamily: "LINUX" } });
+    const container = onlyContainer(definition);
+    expect(container["Name"]).toBe("synth");
+    expect(container["EntryPoint"]).toEqual(["node", "/app/factory/worker/src/synth-main.ts"]);
+    expect(container["Command"]).toBeUndefined();
+    expect(container["Ulimits"]).toEqual([{ Name: "core", SoftLimit: 0, HardLimit: 0 }]);
+    expect(imageHash(container)).toBe(imageHash(onlyContainer(taskDefinitionOf("BuildTaskDefinitionArn"))));
+  });
+
+  it("Scenario: Deployer holds only the deploy roles", () => {
+    expectNoSecret("DeployerTaskDefinitionArn");
+    const [taskRole] = rolesOf("DeployerTaskDefinitionArn");
+    const statements = statementsOf(taskRole ?? "");
+
+    expect(new Set(statements.flatMap((statement) => statement.Action))).toEqual(new Set(["sts:AssumeRole", "s3:GetObject", "s3:PutObject", "s3:ListBucket"]));
+    // Exactly the two CDK roles of the target's account and region.
+    expect(resourcesFor(statements, "sts:AssumeRole")).toEqual(CDK_ROLES);
+    expect(resourcesFor(statements, "s3:GetObject")).toEqual([bucketObjects("deploys/*")]);
+    expect(resourcesFor(statements, "s3:PutObject")).toEqual([bucketObjects("deploys/*/deploy/*")]);
+    expect(resourcesFor(statements, "s3:ListBucket")).toEqual([{ "Fn::GetAtt": [artifactBucket(), "Arn"] }]);
+    expect(statements.find((statement) => statement.Action.includes("s3:ListBucket"))?.Condition).toEqual({ StringLike: { "s3:prefix": ["deploys/*"] } });
+    // No other task may assume them.
+    for (const output of ["WorkerTaskDefinitionArn", "BuildTaskDefinitionArn", "SynthTaskDefinitionArn"]) {
+      expect(JSON.stringify(policiesOf(rolesOf(output)[0] ?? "")), output).not.toContain("sts:AssumeRole");
+    }
+  });
+
+  it("runs the deployer stage of the worker image, 1 vCPU and 2 GB, with the store and the target only", () => {
+    const definition = taskDefinitionOf("DeployerTaskDefinitionArn");
+    expect(definition).toMatchObject({ Cpu: "1024", Memory: "2048", RuntimePlatform: { CpuArchitecture: "X86_64", OperatingSystemFamily: "LINUX" } });
+    const container = onlyContainer(definition);
+    expect(container["Name"]).toBe("deployer");
+    expect(container["EntryPoint"]).toBeUndefined();
+    const environment = (container["Environment"] as { Name: string; Value: unknown }[] | undefined) ?? [];
+    expect(Object.fromEntries(environment.map((variable) => [variable.Name, variable.Value]))).toEqual({ FACTORY_STORE_BUCKET: { Ref: artifactBucket() }, FACTORY_TARGET: "vocab" });
+
+    const assets = dockerAssets();
+    const worker = assets[imageHash(onlyContainer(taskDefinitionOf("WorkerTaskDefinitionArn")))]?.source;
+    const deployer = assets[imageHash(container)]?.source;
+    expect(omit(deployer ?? {}, "directory")).toEqual({ ...omit(worker ?? {}, "directory"), dockerBuildTarget: "deployer" });
+  });
+
+  it("are run by the state machine with the change id only, and never by the webhook", () => {
+    const [, machine] = only("AWS::StepFunctions::StateMachine");
+    const definition = JSON.stringify(machine["DefinitionString"]);
+    for (const [output, container] of [
+      ["SynthTaskDefinitionArn", "synth"],
+      ["DeployerTaskDefinitionArn", "deployer"],
+    ] as const) {
+      expect(definition).toContain(`\\"TaskDefinition\\":\\"${familyOf(output)}\\"`);
+      expect(definition).toContain(`\\"Name\\":\\"${container}\\"`);
+    }
+    expect(definition).toContain(`\\"SecurityGroups\\":[\\"`);
+    const [, fn] = only("AWS::Lambda::Function");
+    const webhook = JSON.stringify(policiesOf(target(fn["Role"]) ?? ""));
+    for (const output of ["SynthTaskDefinitionArn", "DeployerTaskDefinitionArn"]) {
+      expect(webhook).not.toContain(familyOf(output));
+      for (const role of rolesOf(output)) expect(webhook).not.toContain(role);
+    }
   });
 });
