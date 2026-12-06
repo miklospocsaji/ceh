@@ -117,8 +117,12 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 8. In the cloud
 
-- [ ] 8.1 `pnpm infra:diff` with the owner, with no execution running. Verify it shows new images, two task definitions, their roles and the state machine, and no replacement of a stateful resource. Deploy once the owner confirms it.
-- [ ] 8.2 Write and run a cloud test (`pnpm test:cloud`) that starts the synth and deployer tasks on `vocab`'s `master`, once the owner confirms a deploy to `test`. Verify that `https://api.test.vocab.logtion.app/health` answers with that commit, and that the deployer task can't assume the account's CloudFormation execution role.
+- [x] 8.1 `pnpm infra:diff` with the owner, with no execution running. Verify it shows new images, two task definitions, their roles and the state machine, and no replacement of a stateful resource. Deploy once the owner confirms it.
+- [x] 8.2 Write and run a cloud test (`pnpm test:cloud`) that starts the synth and deployer tasks on `vocab`'s `master`, once the owner confirms a deploy to `test`. Verify that `https://api.test.vocab.logtion.app/health` answers with that commit, and that the deployer task can't assume the account's CloudFormation execution role.
+  - Result (6 December 2026, `factory/worker/test/test-deploy.cloud.test.ts`, owner's go-ahead in the session): 4 tests passed in 201 s. With no execution running and `test` serving `372adfe`, the probe change `probe-test-deploy-d441184a` deployed `master` at `c3f8fd6` without pushing `test`: the synth task fetched the commit by its id.
+    - The synth and deployer tasks exited 0 with passed outcomes, and neither log nor outcome held a credential. CloudFormation updated `VocabApp-test` (`UPDATE_COMPLETE`, 18:43:10 UTC); `cdk deploy` took 16 s, 28 s in all.
+    - The smoke URL answered 200 with `c3f8fd6`.
+    - IAM's policy simulator: the deployer's task role is not allowed `sts:AssumeRole` on `cdk-hnb659fds-cfn-exec-role-100159507559-eu-central-1`, and is allowed it on the deploy and file-publishing roles. The execution role trusts only `cloudformation.amazonaws.com` besides (task 1.2).
 - [ ] 8.3 The proof, on two small `vocab` issues the owner files and labels. Record the executions, times and cost in `design.md`. Verify that:
   - the first is live on `test.vocab.logtion.app`, with one comment each on its issue and its pull request
   - the second waits, and its comment names the first
