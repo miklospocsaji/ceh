@@ -1,6 +1,6 @@
 # 0014 Target configs
 
-Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3)
+Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists) and 2026-12-06 (environments)
 
 ## Context
 
@@ -61,3 +61,29 @@ M4 (add-reviewer; `docs/m4-review-preview-qa-release.md`, section 8):
 - **`unitTestPath` and `coverageTestsDir` are non-empty lists.** The gates pass every unit test path to the unit command after their reporters, in order, and the coverage text scan looks in every listed directory, `*.test.tsx` included. A single string is refused, naming the target and the field.
 - **vocab follows `add-app-foundations`' layout.** Its implementer writes `app/*/src/**` except `app/contracts/**`, plus `infra/src/app-stack.ts` and `infra/src/app/**`; its test author writes `app/*/test/**` and `infra/test/**`. The base stacks, `infra/bin/**`, `infra/config.ts` and `infra/scripts/**` match no glob, so no role writes them. `app/e2e/**` returns to the test author's paths with M4.5's e2e gate. Its unit test paths are `app/` and `infra/`.
 - vocab's infra tests ran green in its build image before its paths changed (add-reviewer task 1.5), so its `build.Dockerfile` needs no new tool.
+
+## Amendment 2026-12-06: environments
+
+M4 (add-test-deploy; `docs/m4-review-preview-qa-release.md`, section 8) deploys each reviewed change to the target's `test` environment, in the target's own AWS account. A target now names where its app runs:
+
+```yaml
+environments:
+  account: "100159507559"
+  region: eu-central-1
+  test:
+    branch: test
+    synth: pnpm infra:synth --env test --out {out}
+    stacks: [VocabApp-test]
+    smoke: https://api.test.vocab.logtion.app/health
+    web: https://test.vocab.logtion.app
+```
+
+- **Required.** The only target has a `test` environment, and a target without one is refused. A target with no test environment can come back when there is one.
+- **The deployer takes the account, the region and the stacks from here, never from the assembly** it deploys, and refuses an assembly that names any other stack, account or region. The stack list is what keeps an agent-written stack named for production from being deployed.
+- **What the loader refuses**, naming the target and the field:
+  - a test branch that is the default branch, since the worker force-pushes it
+  - a synth command that breaks the rules of every target command, or that does not hold `{out}` exactly once, or holds any other placeholder. `{out}` is a folder outside the clone
+  - a smoke or web URL that is not a literal `https` URL, with no placeholder and no credentials. The worker never fills a URL in from the stack's outputs, which an agent-written template sets, and the worker holds the factory's secrets
+  - an account that is not 12 digits as a string, a region that is not one, an empty stack list, a stack listed twice, and a name CloudFormation would not take
+- `origins` and the QA settings come with `add-qa-explorer`, and `prod` with `add-acceptance-release`.
+- Like the writable globs, the environment changes only through `ceh`: no work item of the target can widen the stacks the deployer may deploy.

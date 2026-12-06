@@ -152,6 +152,99 @@ describe("target config", () => {
   });
 });
 
+describe("the test environment", () => {
+  type Environments = (typeof TEST_TARGET_CONFIG)["environments"];
+  type TestEnvironment = Environments["test"];
+  /** The test target's environments with `test` changed. */
+  const withTest = (test: Partial<Record<keyof TestEnvironment, unknown>>): Record<string, unknown> =>
+    config({ environments: { ...structuredClone(TEST_TARGET_CONFIG.environments), test: { ...structuredClone(TEST_TARGET_CONFIG.environments.test), ...test } } });
+
+  it("Scenario: Target without a test environment is refused", async () => {
+    const withoutEnvironments = config();
+    delete withoutEnvironments["environments"];
+    const missing = await failure(await rootWith({ vocab: withoutEnvironments }));
+    expect(missing.target).toBe("vocab");
+    expect(missing.field).toBe("environments");
+    expect(missing.message).toContain("target vocab: invalid environments");
+
+    const withoutTest = await failure(await rootWith({ vocab: config({ environments: { account: "100159507559", region: "eu-central-1" } }) }));
+    expect(withoutTest.field).toBe("environments.test");
+
+    const noStacks = await failure(await rootWith({ vocab: withTest({ stacks: [] }) }));
+    expect(noStacks.target).toBe("vocab");
+    expect(noStacks.field).toBe("environments.test.stacks");
+
+    for (const field of ["branch", "synth", "stacks", "smoke", "web"] as const) {
+      const without = Object.fromEntries(Object.entries(TEST_TARGET_CONFIG.environments.test).filter(([key]) => key !== field));
+      const error = await failure(await rootWith({ vocab: config({ environments: { ...TEST_TARGET_CONFIG.environments, test: without } }) }));
+      expect(error.field).toBe(`environments.test.${field}`);
+    }
+  });
+
+  it("Scenario: vocab's test environment loads", async () => {
+    const { environments } = await loadTarget("vocab");
+    expect(environments.test.branch).toBe("test");
+    expect(environments.test.stacks).toEqual(["VocabApp-test"]);
+    expect(environments).toEqual({
+      account: "100159507559",
+      region: "eu-central-1",
+      test: {
+        branch: "test",
+        synth: "pnpm infra:synth --env test --out {out}",
+        stacks: ["VocabApp-test"],
+        smoke: "https://api.test.vocab.logtion.app/health",
+        web: "https://test.vocab.logtion.app",
+      },
+    });
+  });
+
+  it("Scenario: Default branch as the test branch is refused", async () => {
+    const error = await failure(await rootWith({ vocab: withTest({ branch: "master" }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.test.branch");
+    expect(error.message).toContain("master");
+    // Control: the default branch is what decides, not the word master.
+    const loaded = await loadTarget("vocab", { root: await rootWith({ vocab: { ...withTest({ branch: "master" }), defaultBranch: "main" } }) });
+    expect(loaded.environments.test.branch).toBe("master");
+  });
+
+  it.each(["http://169.254.170.2/", "{ApiUrl}/health", "https://{ApiUrl}/health", "https://user:secret@api.test.vocab.logtion.app/health", "ftp://api.test.vocab.logtion.app/", "api.test.vocab.logtion.app/health"])(
+    "Scenario: Smoke URL that is not https is refused (%s)",
+    async (smoke) => {
+      const error = await failure(await rootWith({ vocab: withTest({ smoke }) }));
+      expect(error.target).toBe("vocab");
+      expect(error.field).toBe("environments.test.smoke");
+    },
+  );
+
+  it("refuses a web URL that is not a literal https URL", async () => {
+    for (const web of ["http://test.vocab.logtion.app", "{WebUrl}"]) {
+      expect((await failure(await rootWith({ vocab: withTest({ web }) }))).field).toBe("environments.test.web");
+    }
+  });
+
+  it.each([
+    ["no output folder", "pnpm infra:synth --env test"],
+    ["the output folder twice", "pnpm infra:synth --out {out} --also {out}"],
+    ["another placeholder", "pnpm infra:synth --env {changeId} --out {out}"],
+    ["shell syntax", "pnpm infra:synth --out {out} && curl x"],
+  ])("Scenario: Synth command without an output folder is refused (%s)", async (_what, synth) => {
+    const error = await failure(await rootWith({ vocab: withTest({ synth }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.test.synth");
+  });
+
+  it("refuses an account, region or stack name that AWS would not accept, and a stack listed twice", async () => {
+    const environments = TEST_TARGET_CONFIG.environments;
+    expect((await failure(await rootWith({ vocab: config({ environments: { ...environments, account: "10015950755" } }) }))).field).toBe("environments.account");
+    expect((await failure(await rootWith({ vocab: config({ environments: { ...environments, account: 100159507559 } }) }))).field).toBe("environments.account");
+    expect((await failure(await rootWith({ vocab: config({ environments: { ...environments, region: "eu central 1" } }) }))).field).toBe("environments.region");
+    expect((await failure(await rootWith({ vocab: withTest({ stacks: ["VocabApp-test", "Vocab App"] }) }))).field).toBe("environments.test.stacks.1");
+    expect((await failure(await rootWith({ vocab: withTest({ stacks: ["VocabApp-test", "VocabApp-test"] }) }))).field).toBe("environments.test.stacks");
+    expect((await failure(await rootWith({ vocab: withTest({ deploy: "cdk deploy" } as never) }))).field).toBe("environments.test");
+  });
+});
+
 describe("choosing a target", () => {
   it("lists the target folders, and loads the only one", async () => {
     const root = await rootWith({ vocab: config() });

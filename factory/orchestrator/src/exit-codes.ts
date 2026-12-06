@@ -25,6 +25,8 @@ export const WORKER_EXIT = {
   build: 20,
   /** Step: an infrastructure failure; build again after a wait. */
   buildAfterWait: 21,
+  /** CheckTest: an infrastructure failure; deploy again from PrepareTest after a wait (add-test-deploy). */
+  deployAfterWait: 22,
 } as const;
 
 /** Fixed codes, never environment values or an ECS message (design, "Worker states"). */

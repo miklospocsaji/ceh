@@ -10,10 +10,10 @@ import { ESCALATION_REASONS, type EscalationReason } from "@ceh/factory-orchestr
 import { loadTarget, repositoryParts, TargetConfigError, type Target } from "@ceh/factory-target";
 
 /**
- * The states this worker runs: one per state machine state (add-cloud-proposal-run, add-build-loop),
- * and `command`, which the webhook starts for an owner command (add-owner-commands).
+ * The states this worker runs: one per state machine state (add-cloud-proposal-run, add-build-loop,
+ * add-test-deploy), and `command`, which the webhook starts for an owner command (add-owner-commands).
  */
-export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "review", "open-pr", "escalate"] as const;
+export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "review", "open-pr", "acquire-test", "prepare-test", "check-test", "escalate"] as const;
 export type WorkerState = (typeof WORKER_STATES)[number];
 
 export const USAGE = [
@@ -30,6 +30,9 @@ export const USAGE = [
   "  step --issue <n> --task <id>",
   "  review --issue <n>                  (the task token in FACTORY_TASK_TOKEN)",
   "  open-pr --issue <n>",
+  "  acquire-test --issue <n>            (the task token in FACTORY_TASK_TOKEN)",
+  "  prepare-test --issue <n>",
+  "  check-test --issue <n>",
   `  escalate --issue <n> --reason <${ESCALATION_REASONS.join("|")}>`,
   "",
 ].join("\n");
@@ -47,6 +50,9 @@ const OPTIONS: Record<WorkerState, Partial<Record<OptionName, "optional" | "requ
   step: { task: "required" },
   review: {},
   "open-pr": {},
+  "acquire-test": {},
+  "prepare-test": {},
+  "check-test": {},
   escalate: { reason: "required" },
 };
 type OptionName = "execution" | "comment" | "reason" | "task" | "kind" | "closed" | "resume";

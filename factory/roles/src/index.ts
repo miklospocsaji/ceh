@@ -15,5 +15,5 @@ export type { PlanPaths } from "./plan.ts";
 export { diffCheck, diffPatch } from "./diff-check.ts";
 export type { DiffCheckResult } from "./diff-check.ts";
 export { renderClassifierPrompt } from "./classifier.ts";
-export type { ClassifierInput, ReviewClassifierInput } from "./classifier.ts";
+export type { ClassifierInput, DeployClassifierInput, DeployStep, ReviewClassifierInput } from "./classifier.ts";
 export { JsonlRecorder, replayMessages } from "./jsonl-recorder.ts";

@@ -5,6 +5,7 @@ import { ClassificationResult, CodeReviewResult, DesignResult, ImplementationRes
 
 export { Capability, Complexity, ProposalResult } from "./proposal-result.ts";
 export { GATE_CHECKS, GatesResult } from "./gates-result.ts";
+export { DEPLOY_FAILURE_REASONS, DEPLOY_LOG_LIMIT, DeployInput, DeployNext, DeployOutcome } from "./deploy.ts";
 export type { GateCheck } from "./gates-result.ts";
 export {
   BUILD_FAILURE_REASONS,

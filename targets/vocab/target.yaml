@@ -38,3 +38,19 @@ writable:
 budgetUsd:
   api-key: 5
   subscription: 20
+# Where the app runs (add-test-deploy; docs/m4-review-preview-qa-release.md, section 8). The
+# deployer takes the account, the region and the stacks from here, never from the assembly, and
+# refuses an assembly that names anything else. The URLs are literal: the worker never reads them
+# from the stack's outputs, which an agent-written template sets.
+environments:
+  account: "100159507559"
+  region: eu-central-1
+  test:
+    # Reset to the default branch plus one change at every deploy; never the default branch.
+    branch: test
+    # Run by the synth task, with no credentials; {out} is a folder outside the clone.
+    synth: pnpm infra:synth --env test --out {out}
+    stacks: [VocabApp-test]
+    # Must answer 200 with the deployed commit (`{ status, database, commit }`).
+    smoke: https://api.test.vocab.logtion.app/health
+    web: https://test.vocab.logtion.app

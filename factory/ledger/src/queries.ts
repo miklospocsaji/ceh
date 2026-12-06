@@ -9,7 +9,19 @@ import type { TokenUsage } from "./recorder.ts";
 
 export type AuthMode = "api-key" | "subscription";
 /** Why an attempt failed: a runner reason, a build reason, or a build task that left no outcome. */
-export type FailureReason = RoleFailureReason | "diff-check" | "red" | "green" | "no-outcome" | "no-what-changed" | "abandoned";
+/** Since add-test-deploy also a failed test deploy, naming its step. */
+export type FailureReason =
+  | RoleFailureReason
+  | "diff-check"
+  | "red"
+  | "green"
+  | "no-outcome"
+  | "no-what-changed"
+  | "abandoned"
+  | "synth-failed"
+  | "assembly-refused"
+  | "deploy-failed"
+  | "smoke-failed";
 export type AttemptOutcome = "succeeded" | "failed" | "aborted";
 
 export interface WorkItemRow {
@@ -914,4 +926,162 @@ export async function openQuestionAttempt(db: Db, workItemId: string): Promise<A
     [workItemId],
   );
   return rows[0] === undefined ? undefined : toAttempt(rows[0]);
+}
+
+// Environments and their queue (migration 0009; add-test-deploy design, "The lock"). The
+// orchestrator decides who holds an environment, under the environment's row lock; these
+// queries only read and write the rows.
+
+export interface EnvironmentRow {
+  id: string;
+  /** `<owner>/<repo>`. */
+  repository: string;
+  /** Such as `test`. */
+  name: string;
+  /** The work item that holds it; null while it is free. */
+  holder: string | null;
+  /** When the holder took it; null while it is free. */
+  heldSince: Date | null;
+}
+
+export interface QueueEntryRow {
+  /** The order of the queue. */
+  id: string;
+  environmentId: string;
+  workItemId: string;
+  /** The task token of the work item's paused AcquireTest. */
+  taskToken: string;
+  queuedAt: Date;
+}
+
+/** Who holds an environment and who waits for it, with their issues, for replies and comments. */
+export interface EnvironmentStatus {
+  holder: { workItemId: string; issueNumber: number; heldSince: Date } | undefined;
+  /** First in line first. */
+  queue: { workItemId: string; issueNumber: number; queuedAt: Date }[];
+}
+
+/** What a release found: whether the work item held the environment, and whether it waited for it. */
+export interface Release {
+  held: boolean;
+  queued: boolean;
+}
+
+/** An environment given to a work item while another holds it. */
+export class EnvironmentHeld extends Error {
+  override readonly name = "EnvironmentHeld";
+  readonly environmentId: string;
+
+  constructor(environmentId: string) {
+    super(`environment ${environmentId} is held already`);
+    this.environmentId = environmentId;
+  }
+}
+
+interface EnvironmentRecord {
+  id: string;
+  repository: string;
+  name: string;
+  holder: string | null;
+  held_since: Date | null;
+}
+
+interface QueueEntryRecord {
+  id: string;
+  environment_id: string;
+  work_item_id: string;
+  task_token: string;
+  queued_at: Date;
+}
+
+const ENVIRONMENT_COLUMNS = "id, repository, name, holder, held_since";
+const QUEUE_COLUMNS = "id, environment_id, work_item_id, task_token, queued_at";
+
+function toEnvironment(row: EnvironmentRecord): EnvironmentRow {
+  return { id: row.id, repository: row.repository, name: row.name, holder: row.holder, heldSince: row.held_since };
+}
+
+function toQueueEntry(row: QueueEntryRecord): QueueEntryRow {
+  return { id: row.id, environmentId: row.environment_id, workItemId: row.work_item_id, taskToken: row.task_token, queuedAt: row.queued_at };
+}
+
+/**
+ * The repository's environment of that name, created free on first use, and locked
+ * (`SELECT … FOR UPDATE`) until the caller's transaction ends. `db` must be a client inside a
+ * transaction for the lock to last; lock the work item's row first, if both are locked.
+ */
+export async function lockEnvironment(db: Db, repository: string, name: string): Promise<EnvironmentRow> {
+  await db.query("INSERT INTO environments (repository, name) VALUES ($1, $2) ON CONFLICT (repository, name) DO NOTHING", [repository, name]);
+  const { rows } = await db.query<EnvironmentRecord>(`SELECT ${ENVIRONMENT_COLUMNS} FROM environments WHERE repository = $1 AND name = $2 FOR UPDATE`, [repository, name]);
+  return toEnvironment(only(rows, "lockEnvironment"));
+}
+
+/**
+ * Puts the work item at the end of the environment's queue with its task token. A work item that
+ * waits already keeps its place and gets the new token, since a repeated AcquireTest has a new one.
+ */
+export async function queueForEnvironment(db: Db, environmentId: string, workItemId: string, taskToken: string): Promise<QueueEntryRow> {
+  const { rows } = await db.query<QueueEntryRecord>(
+    `INSERT INTO environment_queue (environment_id, work_item_id, task_token) VALUES ($1, $2, $3)
+     ON CONFLICT (work_item_id) DO UPDATE SET task_token = EXCLUDED.task_token
+     RETURNING ${QUEUE_COLUMNS}`,
+    [environmentId, workItemId, taskToken],
+  );
+  return toQueueEntry(only(rows, "queueForEnvironment"));
+}
+
+/** The first work item waiting for the environment; undefined if none waits. */
+export async function firstInQueue(db: Db, environmentId: string): Promise<QueueEntryRow | undefined> {
+  const { rows } = await db.query<QueueEntryRecord>(`SELECT ${QUEUE_COLUMNS} FROM environment_queue WHERE environment_id = $1 ORDER BY id LIMIT 1`, [environmentId]);
+  return rows[0] === undefined ? undefined : toQueueEntry(rows[0]);
+}
+
+/**
+ * Makes the work item the holder of a free environment, from now, and takes it off the queue.
+ * Rejects with EnvironmentHeld, changing nothing, while another work item or this one holds it.
+ */
+export async function holdEnvironment(db: Db, environmentId: string, workItemId: string): Promise<EnvironmentRow> {
+  const { rows } = await db.query<EnvironmentRecord>(
+    `UPDATE environments SET holder = $2, held_since = clock_timestamp() WHERE id = $1 AND holder IS NULL RETURNING ${ENVIRONMENT_COLUMNS}`,
+    [environmentId, workItemId],
+  );
+  if (rows[0] === undefined) throw new EnvironmentHeld(environmentId);
+  await db.query("DELETE FROM environment_queue WHERE work_item_id = $1", [workItemId]);
+  return toEnvironment(rows[0]);
+}
+
+/**
+ * Frees the environment if the work item holds it, and takes the work item off its queue. For a
+ * work item that neither holds nor waits it changes nothing, so every stop can call it.
+ */
+export async function releaseEnvironment(db: Db, environmentId: string, workItemId: string): Promise<Release> {
+  const freed = await db.query("UPDATE environments SET holder = NULL, held_since = NULL WHERE id = $1 AND holder = $2", [environmentId, workItemId]);
+  const left = await db.query("DELETE FROM environment_queue WHERE environment_id = $1 AND work_item_id = $2", [environmentId, workItemId]);
+  return { held: (freed.rowCount ?? 0) > 0, queued: (left.rowCount ?? 0) > 0 };
+}
+
+/** The environment the work item holds; undefined if it holds none. */
+export async function heldEnvironment(db: Db, workItemId: string): Promise<EnvironmentRow | undefined> {
+  const { rows } = await db.query<EnvironmentRecord>(`SELECT ${ENVIRONMENT_COLUMNS} FROM environments WHERE holder = $1`, [workItemId]);
+  return rows[0] === undefined ? undefined : toEnvironment(rows[0]);
+}
+
+/** Who holds the repository's environment and who waits for it; an environment never used has neither. Locks nothing. */
+export async function environmentStatus(db: Db, repository: string, name: string): Promise<EnvironmentStatus> {
+  const holder = await db.query<{ work_item_id: string; issue_number: number; held_since: Date }>(
+    `SELECT e.holder AS work_item_id, w.issue_number, e.held_since FROM environments e JOIN work_items w ON w.id = e.holder
+     WHERE e.repository = $1 AND e.name = $2`,
+    [repository, name],
+  );
+  const queue = await db.query<{ work_item_id: string; issue_number: number; queued_at: Date }>(
+    `SELECT q.work_item_id, w.issue_number, q.queued_at FROM environment_queue q
+     JOIN environments e ON e.id = q.environment_id JOIN work_items w ON w.id = q.work_item_id
+     WHERE e.repository = $1 AND e.name = $2 ORDER BY q.id`,
+    [repository, name],
+  );
+  const held = holder.rows[0];
+  return {
+    holder: held === undefined ? undefined : { workItemId: held.work_item_id, issueNumber: held.issue_number, heldSince: held.held_since },
+    queue: queue.rows.map((row) => ({ workItemId: row.work_item_id, issueNumber: row.issue_number, queuedAt: row.queued_at })),
+  };
 }

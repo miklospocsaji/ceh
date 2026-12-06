@@ -70,7 +70,7 @@ export const FACTORY_CREDENTIALS = [
 ] as const;
 
 /** The model credentials, whose values are redacted from the gates' output and from errors. */
-const MODEL_CREDENTIALS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
+export const MODEL_CREDENTIALS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
 
 /** Which gates follow which build role. */
 const GATE_MODE: Readonly<Record<string, RunGatesOptions["mode"]>> = {
@@ -387,8 +387,8 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
   return BUILD_EXIT.ok;
 }
 
-/** No credential of any kind: git and pnpm see only these. */
-function toolEnv(env: Record<string, string | undefined>): Record<string, string> {
+/** No credential of any kind: git and pnpm see only these. The synth task's commands too (add-test-deploy). */
+export function toolEnv(env: Record<string, string | undefined>): Record<string, string> {
   return {
     PATH: env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: env["HOME"] ?? "/tmp",

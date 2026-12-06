@@ -54,6 +54,7 @@ import { DefinitionBody, StateMachine } from "aws-cdk-lib/aws-stepfunctions";
 import { definition } from "@ceh/factory-orchestrator/state-machine";
 import { WEBHOOK_ENV } from "@ceh/factory-orchestrator/webhook-env";
 import type { Target } from "@ceh/factory-target";
+import { deployRoleArn, filePublishingRoleArn } from "@ceh/factory-worker/deploy";
 import { assembleBuildDockerfile } from "@ceh/factory-worker/image";
 import type { Construct } from "constructs";
 
@@ -67,6 +68,13 @@ export const WORKER_CONTAINER = "worker";
 export const BUILD_CONTAINER = "build";
 /** The store prefix the build task may read and write, and everything the worker exchanges with it. */
 export const WORK_ITEMS_PREFIX = "work-items/";
+/** The test deploy's prefix (add-test-deploy): out of a build task's reach, so it cannot forge an assembly. */
+export const DEPLOYS_PREFIX = "deploys/";
+/** The synth and deployer containers in their task definitions. */
+export const SYNTH_CONTAINER = "synth";
+export const DEPLOYER_CONTAINER = "deployer";
+/** The worker Dockerfile's stage that holds the CDK CLI (ADR 0010). */
+export const DEPLOYER_TARGET = "deployer";
 /** How long build outputs are kept (design, "Factory stack"). */
 const ARTIFACT_RETENTION_DAYS = 180;
 
@@ -134,6 +142,10 @@ export class FactoryStack extends Stack {
   readonly buildTaskDefinition: FargateTaskDefinition;
   /** Test only: the build task with an `sh -c` entry point, for the live boundary tests (add-build-loop task 4.8). */
   readonly buildBoundaryCheckTaskDefinition: FargateTaskDefinition;
+  /** The synth task, which SynthTest runs: the target's build image with no secret (add-test-deploy). */
+  readonly synthTaskDefinition: FargateTaskDefinition;
+  /** The deployer task, which DeployTest runs: the CDK CLI, and the target's two CDK roles (add-test-deploy). */
+  readonly deployerTaskDefinition: FargateTaskDefinition;
   readonly artifactBucket: Bucket;
   readonly ledger: DatabaseCluster;
   readonly stateMachine: StateMachine;
@@ -199,6 +211,7 @@ export class FactoryStack extends Stack {
       removalPolicy: RemovalPolicy.RETAIN,
     });
     const workItemObjects = this.artifactBucket.arnForObjects(`${WORK_ITEMS_PREFIX}*`);
+    const deployObjects = (pattern: string) => this.artifactBucket.arnForObjects(`${DEPLOYS_PREFIX}${pattern}`);
 
     // Compute: the worker (ADR 0010).
     this.cluster = new Cluster(this, "Cluster", { vpc });
@@ -236,12 +249,13 @@ export class FactoryStack extends Stack {
     );
     // The worker reads and writes build inputs and outputs. ListBucket on the prefix, so a missing
     // key is a 404 rather than a 403: `step` asks whether an outcome exists.
-    this.taskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:GetObject", "s3:PutObject"], resources: [workItemObjects] }));
+    // The same for the test deploy's files (add-test-deploy): CheckTest asks whether an outcome exists.
+    this.taskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:GetObject", "s3:PutObject"], resources: [workItemObjects, deployObjects("*")] }));
     this.taskDefinition.addToTaskRolePolicy(
       new PolicyStatement({
         actions: ["s3:ListBucket"],
         resources: [this.artifactBucket.bucketArn],
-        conditions: { StringLike: { "s3:prefix": [`${WORK_ITEMS_PREFIX}*`] } },
+        conditions: { StringLike: { "s3:prefix": [`${WORK_ITEMS_PREFIX}*`, `${DEPLOYS_PREFIX}*`] } },
       }),
     );
 
@@ -336,9 +350,47 @@ export class FactoryStack extends Stack {
       command: ["echo 'build boundary check: pass the script to run as the command' >&2; exit 2"],
     });
 
-    // Orchestration: the work item's state machine, which runs the worker and the build task and nothing else (ADR 0002).
+    // The test deploy (add-test-deploy, ADR 0018). Synth runs the target's synth command, which
+    // runs agent-written code, in the target's build image: no secret, not even a model credential,
+    // and a role that only reads the deploy's input and writes its synth outputs.
+    this.synthTaskDefinition = new FargateTaskDefinition(this, "Synth", buildSize);
+    this.synthTaskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:GetObject"], resources: [deployObjects("*/next.json"), deployObjects("*/input.json")] }));
+    this.synthTaskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:PutObject"], resources: [deployObjects("*/synth/*")] }));
+    this.synthTaskDefinition.addContainer(SYNTH_CONTAINER, {
+      image: buildContainer.image,
+      entryPoint: ["node", "/app/factory/worker/src/synth-main.ts"],
+      logging: LogDrivers.awsLogs({ logGroup, streamPrefix: "synth" }),
+      environment: { FACTORY_STORE_BUCKET: this.artifactBucket.bucketName, FACTORY_TARGET: target.name, NODE_OPTIONS: "--max-old-space-size=4096" },
+      ulimits: [{ name: UlimitName.CORE, softLimit: 0, hardLimit: 0 }],
+    });
+
+    // The deployer runs none of the target's code: it checks the assembly, then the pinned CDK CLI
+    // deploys it through the target's CDK roles, the only roles it may assume. No secret.
+    const { account, region } = target.environments;
+    this.deployerTaskDefinition = new FargateTaskDefinition(this, "Deployer", taskSize);
+    this.deployerTaskDefinition.addToTaskRolePolicy(
+      new PolicyStatement({ actions: ["sts:AssumeRole"], resources: [deployRoleArn(account, region), filePublishingRoleArn(account, region)] }),
+    );
+    this.deployerTaskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:GetObject"], resources: [deployObjects("*")] }));
+    this.deployerTaskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:PutObject"], resources: [deployObjects("*/deploy/*")] }));
+    this.deployerTaskDefinition.addToTaskRolePolicy(
+      new PolicyStatement({
+        actions: ["s3:ListBucket"],
+        resources: [this.artifactBucket.bucketArn],
+        conditions: { StringLike: { "s3:prefix": [`${DEPLOYS_PREFIX}*`] } },
+      }),
+    );
+    this.deployerTaskDefinition.addContainer(DEPLOYER_CONTAINER, {
+      image: image("DeployerImage", DEPLOYER_TARGET),
+      logging: LogDrivers.awsLogs({ logGroup, streamPrefix: "deployer" }),
+      environment: { FACTORY_STORE_BUCKET: this.artifactBucket.bucketName, FACTORY_TARGET: target.name },
+    });
+
+    // Orchestration: the work item's state machine, which runs the worker, build, synth and deployer tasks and nothing else (ADR 0002).
     const workerRoleArns = [this.taskDefinition.taskRole.roleArn, this.taskDefinition.obtainExecutionRole().roleArn];
     const buildRoleArns = [this.buildTaskDefinition.taskRole.roleArn, this.buildTaskDefinition.obtainExecutionRole().roleArn];
+    const deployRoleArns = [this.synthTaskDefinition, this.deployerTaskDefinition].flatMap((task) => [task.taskRole.roleArn, task.obtainExecutionRole().roleArn]);
+    const familyArn = (task: FargateTaskDefinition) => this.formatArn({ service: "ecs", resource: "task-definition", resourceName: `${task.family}:*` });
     const inCluster = { ArnEquals: { "ecs:cluster": this.cluster.clusterArn } };
     // States and `/approve` run the worker's family, which ECS resolves to its latest revision.
     // An execution keeps the definition it started with, and a deploy that changes the image
@@ -349,13 +401,15 @@ export class FactoryStack extends Stack {
     const buildFamilyArn = this.formatArn({ service: "ecs", resource: "task-definition", resourceName: `${this.buildTaskDefinition.family}:*` });
     stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [workerFamilyArn], conditions: inCluster }));
     stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [buildFamilyArn], conditions: inCluster }));
+    stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [familyArn(this.synthTaskDefinition)], conditions: inCluster }));
+    stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [familyArn(this.deployerTaskDefinition)], conditions: inCluster }));
     stateMachineRole.addToPolicy(
       new PolicyStatement({
         actions: ["ecs:StopTask", "ecs:DescribeTasks"],
         resources: [this.formatArn({ service: "ecs", resource: "task", resourceName: `${this.cluster.clusterName}/*` })],
       }),
     );
-    stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["iam:PassRole"], resources: [...workerRoleArns, ...buildRoleArns] }));
+    stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["iam:PassRole"], resources: [...workerRoleArns, ...buildRoleArns, ...deployRoleArns] }));
     stateMachineRole.addToPolicy(
       new PolicyStatement({
         actions: ["events:PutTargets", "events:PutRule", "events:DescribeRule"],
@@ -369,6 +423,8 @@ export class FactoryStack extends Stack {
       securityGroup: workerSecurityGroup.securityGroupId,
       container: WORKER_CONTAINER,
       build: { taskDefinition: this.buildTaskDefinition.family, securityGroup: buildSecurityGroup.securityGroupId, container: BUILD_CONTAINER },
+      synth: { taskDefinition: this.synthTaskDefinition.family, securityGroup: buildSecurityGroup.securityGroupId, container: SYNTH_CONTAINER },
+      deployer: { taskDefinition: this.deployerTaskDefinition.family, securityGroup: buildSecurityGroup.securityGroupId, container: DEPLOYER_CONTAINER },
     };
     this.stateMachine = new StateMachine(this, "StateMachine", {
       stateMachineName: STATE_MACHINE_NAME,
@@ -443,6 +499,8 @@ export class FactoryStack extends Stack {
     new CfnOutput(this, "BuildTaskDefinitionArn", { value: this.buildTaskDefinition.taskDefinitionArn });
     new CfnOutput(this, "BuildBoundaryCheckTaskDefinitionArn", { value: this.buildBoundaryCheckTaskDefinition.taskDefinitionArn });
     new CfnOutput(this, "BuildContainerName", { value: BUILD_CONTAINER });
+    new CfnOutput(this, "SynthTaskDefinitionArn", { value: this.synthTaskDefinition.taskDefinitionArn });
+    new CfnOutput(this, "DeployerTaskDefinitionArn", { value: this.deployerTaskDefinition.taskDefinitionArn });
     new CfnOutput(this, "BuildSecurityGroupId", { value: buildSecurityGroup.securityGroupId });
     new CfnOutput(this, "ArtifactBucketName", { value: this.artifactBucket.bucketName });
     new CfnOutput(this, "WorkerSubnetIds", { value: Fn.join(",", vpc.publicSubnets.map((subnet) => subnet.subnetId)) });

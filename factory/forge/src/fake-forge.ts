@@ -23,6 +23,8 @@ import {
   type Issue,
   type IssueComment,
   type PushBranchOptions,
+  type PushCommitOptions,
+  pushCommitProblem,
 } from "./forge.ts";
 
 export interface FakeIssue {
@@ -79,6 +81,8 @@ export class FakeForge implements Forge {
   readonly comments: FakeComment[] = [];
   /** Every pull request opened, in order. */
   readonly pullRequests: PullRequest[] = [];
+  /** Every force-push of `pushCommit`, in order (add-test-deploy). */
+  readonly forcedPushes: { branch: string; commit: string }[] = [];
   /** Every review posted, by pull request number, in order (add-reviewer). */
   readonly reviews = new Map<number, PullRequestReview[]>();
   #nextReviewId = 1;
@@ -196,6 +200,20 @@ export class FakeForge implements Forge {
     } catch (error) {
       throw new ForgeError(`pushing branch ${branch} failed: ${error instanceof Error ? error.message : String(error)}`, "failed");
     }
+  }
+
+  /** Force-pushes to the worktree's `origin`; refuses the default branch, as the factory never forces it. */
+  async pushCommit(options: PushCommitOptions): Promise<void> {
+    const { worktree, commit, branch } = options;
+    const problem = branch === this.#defaultBranch ? `${branch} is the default branch` : pushCommitProblem(options);
+    if (problem !== undefined) throw new ForgeError(`refusing to force-push: ${problem}`, "failed");
+    try {
+      await git(worktree, "push", "--no-verify", "origin", `+${commit}:refs/heads/${branch}`);
+      if (this.#remote === undefined) this.#branches.set(branch, commit);
+    } catch (error) {
+      throw new ForgeError(`force-pushing to branch ${branch} failed: ${error instanceof Error ? error.message : String(error)}`, "failed");
+    }
+    this.forcedPushes.push({ branch, commit });
   }
 
   /** Clones the `remote`; without one there is no repository to clone. */

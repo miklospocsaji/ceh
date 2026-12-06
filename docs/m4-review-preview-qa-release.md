@@ -1,6 +1,6 @@
 # M4 Review, test deploy, QA and release
 
-Settled with the owner on 27 November 2026 (section 13). Brief section 7 points here, and brief section 8 records the decisions. They go to ADRs when the first change starts. The first change, `add-reviewer`, settled the rest of Review in its `design.md` ("Decisions") and in ADR 0017.
+Settled with the owner on 27 November 2026 (section 13). Brief section 7 points here, and brief section 8 records the decisions. They go to ADRs when the first change starts. The first change, `add-reviewer`, settled the rest of Review in its `design.md` ("Decisions") and in ADR 0017. The second, `add-test-deploy`, settled the test deploy with the owner on 3 December 2026 (section 13) and in ADR 0018: there is no ReleaseTest, and no deploy fix rounds.
 
 ## 1. Why, and what changed since the brief
 
@@ -28,7 +28,8 @@ The brief's M4 was written when the factory and the app shared one repository. T
                           ▼
                     AcquireTest  (waits while another work item holds test)
                           ▼
-                    DeployTest  (reset test, merge the branch, synth, deploy, smoke)
+                    PrepareTest ─▶ SynthTest ─▶ DeployTest ─▶ CheckTest   (merge, push test, synth, deploy, smoke)
+                          │ a failed deploy: infra once more, anything else escalates
                           ▼
                           QA ──issues──▶ Fix ─▶ Review ─▶ DeployTest ─▶ QA
                           │ clean                         (max 2 rounds)
@@ -36,14 +37,14 @@ The brief's M4 was written when the factory and the app shared one repository. T
                  AwaitAcceptance ── /revise ──▶ Fix ─▶ Review ─▶ DeployTest ─▶ QA
                     │ /approve        │ pull request closed unmerged
                     ▼                 ▼
-                 Release           Rejected ─▶ ReleaseTest
-                    ▼
-                 ReleaseTest ─▶ Done
+                 Release           Rejected
+                    ▼                 ▼
+                  Done              Done      (test is freed: a lock release, nothing deployed)
 ```
 
 - The **pull request is opened after Review approves**, not before. The owner never sees a pull request the reviewer would have sent back.
-- **The test environment is held only from AcquireTest to ReleaseTest.** Every earlier state runs for any number of work items in parallel, as today.
-- **Every fix goes through the same path:** the build loop, then Review, then a fresh test deploy and QA. A fix never skips a check that came before it.
+- **The test environment is held from AcquireTest until the work item's issue closes** (a merge closes it), or it is rejected, aborted or escalated. Every earlier state runs for any number of work items in parallel, as today. Freeing `test` deploys nothing: it keeps the last deployed change until the next deploy. Until change 4, a deployed work item is `pr-open` and holds `test` while the owner reads its pull request.
+- **Every fix goes through the same path:** the build loop, then Review, then a fresh test deploy and QA. A fix never skips a check that came before it. A failed test deploy is not a fix round: it escalates, and `/resume` after the owner's fix goes through Review again.
 
 ## 3. Reviewer
 
@@ -74,37 +75,37 @@ The brief's M4 was written when the factory and the app shared one repository. T
 
 ### Holding it
 
-- A ledger table **`environments`** has `(repository, name)`, `holder` (a work item, or null), `held_since`, and a FIFO **queue** of waiting work items, each with its task token.
-- **AcquireTest** is a `waitForTaskToken` worker task, so waiting costs nothing.
+- A ledger table **`environments`** has `(repository, name)`, `holder` (a work item, or null), `held_since`, and a FIFO **queue**, `environment_queue`, of waiting work items, each with its task token (migration 0009, ADR 0003).
+- **AcquireTest** is a `waitForTaskToken` worker task with no timeout, so waiting costs nothing.
   - If `test` is free, the work item takes it and the token is sent at once.
-  - Otherwise the work item queues, and the issue gets a comment naming the holder.
-  - **ReleaseTest** frees `test` and sends the next work item's token.
-- **What releases it:**
-  - the end of Release
-  - Rejected (the pull request was closed unmerged)
-  - `/abort`
-  - the issue closing
-  - an escalation in any state from DeployTest on
+  - Otherwise the work item queues, and the issue gets one comment naming the holder and how `test` is freed.
+  - Freeing `test` hands it to the first in the queue whose execution still lives, through the same code.
+- **What frees it:**
+  - the issue closing (merging the pull request closes it); a `pr-open` work item stays `pr-open`
+  - Rejected (the pull request was closed unmerged; change 4)
+  - `/abort`, which also applies to a `pr-open` work item that holds `test`
+  - an escalation of the holder: in PrepareTest, CheckTest, or the `escalate` task after a crash
 
-  A resumed work item queues again. The owner's "one work item in test at a time" is this lock; nothing else waits on it.
+  A work item that stops while it waits leaves the queue. A resumed work item goes through Review again and queues again. The owner's "one work item in test at a time" is this lock; nothing else waits on it.
+- **Freeing `test` is only a lock release** (owner, 3 December 2026). This doc first had a ReleaseTest state that reset `test` to the default branch and deployed it; it was removed as overengineered, since every deploy starts from the default branch anyway. An aborted or rejected change stays live on `test` until the next deploy.
 
-### Deploying it (DeployTest)
+### Deploying it
 
-1. **Branch, in the worker.** The worker resets `test` to the default branch, merges the feature branch with a merge commit, and force-pushes `test`.
-   - A merge conflict escalates with the conflicting paths. With one owner and one work item in `test` this should be rare, and the owner resolves it on the feature branch, then `/resume`s.
-   - `test` is protected so that only `ceh-app[bot]` may push it, force pushes included.
-2. **Synth, in a synth task.** A new task definition runs the target's build image with **no secrets at all**: no model key, no GitHub token, no ledger. It clones `test` at the pushed commit, runs the target's install and its `synth` command (`vocab`: `pnpm infra:synth --env test --out <dir>`), checks the assembly, and uploads it to the artifact bucket.
-   - The check refuses Docker image assets and missing context.
-   - Synth is agent-written code, so it runs where there is nothing to steal.
-3. **Deploy, in a deployer task.** A new image runs the factory's pinned `aws-cdk` CLI and nothing from the target. It downloads the assembly, then runs `cdk deploy --app <dir> --all --require-approval never --outputs-file outputs.json`, and uploads the outputs.
-   - Its task role may only read and write its work item's artifacts and assume the target account's CDK deploy and file-publishing roles in the target's region.
-   - It holds no GitHub token, no ledger access and no model key.
-   - It runs no repository code: deploying an assembly executes nothing from it.
-4. **Smoke, in the worker.** The target's smoke URL must answer 200 within 2 minutes (`vocab`: `{ApiUrl}/health`, which also names the deployed commit, and the worker checks it against `test`'s head). A failed synth, deploy or smoke check goes to the classifier: `infra` retries once after a wait, and anything else becomes a fix round.
+1. **PrepareTest, in the worker.** Only the holder, and only its reviewed head: the change branch's head must be the commit the approving review read, or the work item escalates (the owner may push while it waits). In a detached worktree at the default branch's head, the worker merges that commit with `--no-ff` as `ceh-app[bot]`, writes the deploy's `input.json` and `next.json`, and force-pushes the merge commit to `test` (`Forge.pushCommit`, the only push that forces).
+   - A merge conflict escalates with the conflicting paths, pushing nothing. The owner resolves it on the feature branch, then `/resume`s.
+   - `test`'s ruleset forbids updates and force pushes; `ceh-app` is its one bypass actor.
+2. **SynthTest, in a synth task.** The target's build image with **no secrets at all**: no model key, no GitHub token, no ledger; it refuses to start with one. It clones `test` at the pushed commit with no token, runs the target's install and its `synth` command (`vocab`: `pnpm infra:synth --env test --out <dir>`), and uploads the assembly as an archive with its outcome. Synth is agent-written code, so it runs where there is nothing to steal.
+3. **DeployTest, in a deployer task.** The worker image's `deployer` stage, with the factory's pinned `aws-cdk` CLI and nothing from the target. It unpacks the archive (regular files and folders only), then **checks the assembly** before anything is deployed:
+   - only the artifact types a CDK app of the target's makes, and no `missing` context
+   - exactly the stacks the target lists (`vocab`: `VocabApp-test`), each in the target's account and region; role ARNs in that account only
+   - file assets inside the assembly with no `executable`, and no Docker images
 
-### Resetting it (ReleaseTest)
-
-ReleaseTest resets `test` to the default branch, force-pushes, deploys it the same way (synth task, then deployer), and frees the lock. `test` then always shows `master` between work items, and the target's database is rebuilt by its own deploy (`vocab`: on every test deploy).
+   It waits up to 30 minutes for a stack still busy from an aborted deploy, then runs `cdk deploy --app <dir> <stacks> --require-approval never --no-notices` in an empty folder. No outputs file is read: the worker never uses a stack's outputs.
+   - Its task role may only read the deploy's files and write its outcome, and assume the target account's CDK deploy and file-publishing roles in the target's region.
+   - It holds no GitHub token, no ledger access and no model key, and runs no repository code.
+4. **CheckTest, in the worker.** It reads both outcomes, then asks the target's smoke URL, a literal `https` URL in `target.yaml` (`vocab`: `https://api.test.vocab.logtion.app/health`), every 5 seconds for up to 2 minutes, following no redirect. It passes once the answer is 200 with a JSON `commit` equal to the pushed commit.
+   - **Passed:** the work item is `pr-open` and holds `test`; the issue and the pull request each get one comment with the web URL, the commit and how `test` is freed.
+   - **Failed:** the failure classifier labels it (the log fenced as untrusted data). `infra`, or a task that left no outcome, deploys once more after 60 seconds. Anything else, a second infra failure, or a refused assembly (never classified) escalates: one comment with the step, the commit, the label and the end of the log, and `test` is freed. **No task is reopened: there are no deploy fix rounds** (owner, 3 December 2026). The owner pushes a fix and `/resume`s, and the new head is reviewed before it is deployed.
 
 ## 5. QA explorer
 
@@ -150,7 +151,7 @@ ReleaseTest resets `test` to the default branch, force-pushes, deploys it the sa
 - **`/approve`** (owner only, as always) accepts, and the execution goes on to Release.
 - **`/revise <text>`** is the owner's own QA feedback. It goes to the classifier like a QA finding: a fix round with the comment as evidence, then Review, DeployTest, QA, and acceptance is asked again. At most 5 revisions, as for proposals.
 - **`/question`** is answered by a read-only session of the reviewer, about the change as built: the same mechanism as M3.5's, with the same limits.
-- **Closing the pull request unmerged rejects** the work item. The webhook gains `pull_request.closed`, and the work item becomes `rejected`. Then comes ReleaseTest.
+- **Closing the pull request unmerged rejects** the work item. The webhook gains `pull_request.closed`, and the work item becomes `rejected`, which frees `test`.
 - **Merging by hand** is treated as `/approve` (the webhook sees `pull_request.closed` with `merged: true`). Release then archives in a follow-up pull request, since the archive commit can no longer go on the branch (section 7).
 - **Auto-merge** for small changes (brief section 8) moves to M4.5: in M4 every change waits for the owner.
 
@@ -162,7 +163,7 @@ ReleaseTest resets `test` to the default branch, force-pushes, deploys it the sa
    - A failed production deploy escalates at once, with no retry. CloudFormation rolls the stack back, but master already holds the change, so the owner decides.
    - `/resume` retries the deploy.
 4. **Report.** A comment on the issue: released, the production URL, the commit, and the final cost per role. The work item becomes `released`, and the issue is closed by the merge (`Closes #n`).
-5. **ReleaseTest** (section 4).
+5. **`test` is freed** (section 4): the merge closed the issue.
 
 If the pull request was merged by hand, step 1 becomes a follow-up pull request `archive-<id>` that the factory opens and merges once CI is green. The production deploy waits for that merge.
 
@@ -170,7 +171,7 @@ The retro role stays in M7.
 
 ## 8. Target config
 
-`targets/<name>/target.yaml` gains (a sketch; the changes' designs settle the names):
+`targets/<name>/target.yaml` gains `environments`. `add-test-deploy` settled the account, the region and `test` (ADR 0014); `origins`, `prod` and `qa` are still a sketch for changes 3 and 4:
 
 ```yaml
 environments:
@@ -179,12 +180,14 @@ environments:
   test:
     branch: test
     synth: pnpm infra:synth --env test --out {out}
-    smoke: "{ApiUrl}/health"
-    web: "{WebUrl}"
+    stacks: [VocabApp-test]
+    smoke: https://api.test.vocab.logtion.app/health
+    web: https://test.vocab.logtion.app
     origins: [https://test.vocab.logtion.app, https://api.test.vocab.logtion.app]
   prod:
     synth: pnpm infra:synth --env prod --out {out}
-    smoke: "{ApiUrl}/health"
+    stacks: [VocabApp-prod]
+    smoke: https://api.vocab.logtion.app/health
 qa:
   viewports: [desktop, mobile]
   login: true        # the credential is in ceh's SSM, /ceh/targets/vocab/qa-login
@@ -196,7 +199,7 @@ qa:
 - **Test author:** `app/*/test/**` and `infra/test/**`.
 - **Unit tests:** `unitTestPath` becomes a list (`app/`, `infra/`), so the gates run the infra tests too. The coverage gate reads them from Vitest's report.
 
-The loader's existing checks apply to the new commands: plain words, no shell.
+The loader's existing checks apply to the new commands: plain words, no shell. The synth command holds `{out}` once; the URLs are literal `https` URLs, never a stack output, since outputs come from an agent-written template; and the `test` branch is never the default branch.
 
 ## 9. Infrastructure in ceh
 
@@ -205,18 +208,18 @@ The loader's existing checks apply to the new commands: plain words, no shell.
   - `deployer`: its own image and role
   - `qa`: its own image, the model key and the QA login
 
-  Each has a role that reaches only its work item's artifacts. The deployer's role may additionally assume `cdk-hnb659fds-deploy-role-<account>-<region>` and `cdk-hnb659fds-file-publishing-role-<account>-<region>` in the target account, and nothing else.
-- **New images:** `deployer` (on the worker's base, with the pinned `aws-cdk`) and `qa` (with Playwright and Chromium), assembled like the build image (ADR 0010). The deployer's CLI version must stay at least as new as the target's `aws-cdk-lib`. `vocab` pins both to ceh's versions, and an upgrade is agreed in both repositories.
-- **The state machine** gains Review, OpenPullRequest (moved after Review), AcquireTest, DeployTest, QA, AwaitAcceptance, Release, Rejected and ReleaseTest. The fix-round Choices go back into BuildTasks with the reopened task ids.
+  Each has a role that reaches only its own files. The deploy's files are under `deploys/<change-id>/` in the artifact bucket, which a build task cannot reach: synth may read the deploy's input and write its synth outputs, the deployer may read the deploy's files and write its outcome. The deployer's role may additionally assume `cdk-hnb659fds-deploy-role-<account>-<region>` and `cdk-hnb659fds-file-publishing-role-<account>-<region>` in the target account, and nothing else. Synth and the deployer run in the build security group, which the ledger does not admit.
+- **New images:** `deployer` (a stage on the worker image, with the pinned `aws-cdk`) and `qa` (with Playwright and Chromium), assembled like the build image (ADR 0010). Synth has no image of its own: it is the target's build image with another entry point. The deployer's CLI version must stay at least as new as the target's `aws-cdk-lib`. `vocab` pins both to ceh's versions, and an upgrade is agreed in both repositories.
+- **The state machine** gains Review, OpenPullRequest (moved after Review), AcquireTest, PrepareTest, SynthTest, DeployTest, CheckTest and WaitDeploy (exit 22: deploy again after an infrastructure failure), QA, AwaitAcceptance, Release and Rejected. There is no ReleaseTest (section 4). The fix-round Choices go back into BuildTasks with the reopened task ids.
 - **The webhook** subscribes to `pull_request` events (`closed`), and the GitHub App gains that subscription. The App's existing permissions cover pushing `test`, merging and reviews. Reading CI status needs `checks: read` and `statuses: read`, which the first change verifies.
-- **Repository settings in the target, by the owner:** the `test` branch, protected so that only `ceh-app[bot]` may push it, force pushes included.
+- **Repository settings in the target, by the owner:** the `test` branch, under a ruleset that forbids updates, force pushes and deletion, with the `ceh-app` App as its one bypass actor (set and checked on 6 December 2026, ADR 0009).
 - **Cost:** three more task kinds per work item, each a Fargate start of about a minute. A test deploy with CloudFront updates takes a few minutes. Model spend grows by a review (about $0.50) and a QA run (about $1.50) per round. That is an estimate, and not charged per token while cloud runs use the subscription (ADR 0006, amendment of 4 December 2026): it counts towards the plan's usage limits and the $20 per work item. In `api-key` mode it is real money, inside the $5 per work item, though tighter.
 
 ## 10. Ledger
 
 - Work item states gain `reviewing`, `awaiting-test`, `deploying-test`, `qa`, `awaiting-acceptance`, `releasing`, `released` and `rejected`. `stopped_in` (M3.5) covers each of them for `/resume`.
 - New: `environments` and its queue (section 4).
-- Attempts for `reviewer`, `qa-explorer`, `synth`, `deploy` and `smoke`. Their results (`review.json`, `qa-report.json`, deploy outputs) are in the artifact bucket, as today.
+- Attempts for `reviewer` and `qa-explorer`, and one `deploy` attempt per test deploy, in state `deploying-test`, whose failure reason names the step (`synth-failed`, `assembly-refused`, `deploy-failed`, `smoke-failed`, `no-outcome`) and whose result is the deployed commit. Their files (`review.json`, `qa-report.json`, a deploy's input, assembly and outcomes) are in the artifact bucket.
 - `review_rounds` and `qa_rounds` per work item, for the limits.
 - An approval kind `acceptance`, with outcomes `approved`, `revise`, `rejected` and `merged-by-hand`.
 
@@ -224,19 +227,20 @@ The loader's existing checks apply to the new commands: plain words, no shell.
 
 | State | `/approve` | `/revise` | `/question` | `/abort` | `/resume` |
 | --- | --- | --- | --- | --- | --- |
-| `reviewing`, `deploying-test`, `qa`, `releasing` | busy reply | busy reply | busy reply | stops | "running" |
+| `reviewing`, `deploying-test`, `qa`, `releasing` | busy reply | busy reply | busy reply | stops (frees test) | "running" |
 | `awaiting-test` | "nothing awaits; waiting for test, held by #n" | same | same | stops, leaves the queue | "running" |
-| `awaiting-acceptance` | accepts | a fix round | answered by the reviewer | stops, releases test | "running" |
+| `pr-open`, holding `test` (until change 4) | "the pull request is open" | same | same | frees test; the work item is `aborted` | "the pull request is open" |
+| `awaiting-acceptance` | accepts | a fix round | answered by the reviewer | stops, frees test | "running" |
 | `released`, `rejected` | "done" | "done; open a new issue" | "done" | "nothing runs" | "done" |
 
-`/status` names the state, the review and QA rounds, the holder of `test` and the cost so far.
+`/status` names the state, the review and QA rounds, whether the work item holds `test` (with the web URL) or waits behind its holder, and the cost so far. A work item stopped at or after its test deploy resumes at Review (ADR 0016).
 
 ## 12. Delivery: four OpenSpec changes in ceh, then M4.5
 
 | # | Change | Scope | Proves | `vocab` workload that can run after it |
 | --- | --- | --- | --- | --- |
 | 1 | `add-reviewer` | the `reviewer` role, Review and fix rounds (reopened tasks), OpenPullRequest after Review, `pnpm factory run --until pr` (with Review), role limits named on escalation, `vocab`'s new writable paths and test paths, `CLAUDE.md`'s `AWS_PROFILE=ceh` | a seeded bug in a branch is sent back and fixed in the cloud | **auth with Cognito** (`large`): up to a reviewed pull request, merged by hand, archived by hand |
-| 2 | `add-test-deploy` | environments in `target.yaml`, the lock, the `test` branch, the synth task, the deployer image, task and cross-account role, smoke, ReleaseTest; an ADR on deploying agent-written infrastructure | a work item's branch on `test.vocab.logtion.app`, and `test` back to master after it | — |
+| 2 | `add-test-deploy` | environments in `target.yaml`, the lock and its queue, the `test` branch, the synth task, the deployer image and task with its assembly check, the smoke check, freeing `test` as a lock release (no ReleaseTest, no deploy fix rounds); ADR 0018 on deploying agent-written infrastructure | a work item's change on `test.vocab.logtion.app`, and `test` freed for the next work item when its issue closes | — |
 | 3 | `add-qa-explorer` | the QA image and task, Playwright MCP with allowed origins, `qa-report.json`, screenshots on the pull request (served by a CloudFront distribution in front of the artifact bucket's `qa-evidence/` prefix only), QA rounds, the QA login; an ADR on the QA container | QA passes a scenario and fails a broken one on both viewports | **trajectories CRUD** |
 | 4 | `add-acceptance-release` | AwaitAcceptance and its commands, Rejected, the archive commit on the branch, the factory's merge, the production deploy, `released` | the exit run (section 14) | **upload of `vocab.db`** with a minimal UI, as the exit run |
 
@@ -255,7 +259,7 @@ Not M4.5: a stage environment (owner, 27 November 2026: not now).
 Settled with the owner on 27 November 2026:
 
 - [x] One long-lived `test` environment and branch instead of a preview per pull request; one work item in `test` at a time, with every other stage free to run in parallel.
-- [x] `test` is reset to `master` after each merged or rejected work item, and its database is rebuilt on every deploy.
+- [x] ~~`test` is reset to `master` after each merged or rejected work item~~ (replaced on 3 December 2026, below), and its database is rebuilt on every deploy.
 - [x] The target's base (packages, dependencies, environments, database) is built by hand in the target, as `vocab`'s `add-app-foundations`.
 - [x] The target has its own AWS account; the factory deploys there with roles it assumes, never in its own account. `test` and `prod` share that account (an accepted risk in `vocab`'s ADR 0006).
 - [x] Synth runs without credentials; the deploy runs only an assembly, with ceh's pinned CDK CLI.
@@ -273,6 +277,13 @@ Then, from the open list:
 - [x] **D6. The QA login** is created by the owner on the target's test environment and kept in ceh's SSM. M4.5 lets the target provision it.
 - [x] **D7. Local runs stop at Review** (`--until pr`, which now includes Review and opens the pull request only once Review approves; the name `pr` stays, owner, 27 November 2026, in add-reviewer's planning). Test deploy, QA and release run in the cloud only. The reason is the lock: who holds `test` is in the ledger, and a local run's ledger can't see the cloud's, so a local and a cloud run could both reset and deploy `test`. QA's browser would also run agent-written code beside the laptop's credentials. Local test deploys would need a lock both can see (a GitHub check on `test`, or a DynamoDB item); not planned.
 - [x] **D8. Four changes** in the order of section 12, with `vocab`'s auth work item after change 1.
+Settled with the owner on 3 December 2026, in `add-test-deploy`'s planning (ADR 0018):
+
+- [x] **A deployed work item keeps `test` until its issue closes.** A merge closes it; `/abort` frees it for a pull request closed unmerged. Rejected: freeing `test` right after the smoke check, so the owner could never try the change; and the `pull_request.closed` event now, which is change 4's.
+- [x] **Freeing `test` is only a lock release; there is no ReleaseTest.** The next deploy starts from the default branch anyway. Cost: an aborted change stays live on `test` until the next deploy.
+- [x] **A failed deploy escalates; there are no deploy fix rounds.** Only `infra` is deployed again, once. A CloudFormation error names no plan task; fix rounds can come later if deploys fail often.
+- [x] **The deployer checks the assembly, including a list of allowed stacks.** Without it, an agent-written stack named `VocabApp-prod` would be deployed over production.
+
 - [x] **D9. Per-session budgets:** reviewer $0.75 ($1.50 since 4 December 2026) and 25 turns, QA explorer $1.50 and 60 turns, measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
 
 ## 14. Exit
@@ -281,9 +292,9 @@ On a fresh `vocab` issue (the upload of `vocab.db` with a minimal UI), in the cl
 
 1. **The seeded bug.** The work item runs to the end of Build. The owner `/abort`s it, pushes a commit with a deliberate UI bug to the feature branch (for example, the upload button does nothing on the mobile viewport), and `/resume`s it.
 2. **Caught.** The reviewer or the QA explorer catches the bug. A fix round removes it, and a second QA run is clean on both viewports.
-3. **The lock.** While the work item holds `test`, a second labelled issue that reaches AcquireTest waits, and gets `test` when the first is released.
+3. **The lock.** While the work item holds `test`, a second labelled issue that reaches AcquireTest waits, and gets `test` when the first is freed.
 4. **Owner QA.** The owner tries the feature on `test.vocab.logtion.app`, sends one `/revise`, and then `/approve`s.
-5. **Released.** The factory archives the change on the branch, merges once CI is green, deploys `prod`, and the smoke check passes on `api.vocab.logtion.app/health` with the merge commit. `openspec/specs/` on master reflects the change, and `test` is back on master.
+5. **Released.** The factory archives the change on the branch, merges once CI is green, deploys `prod`, and the smoke check passes on `api.vocab.logtion.app/health` with the merge commit. `openspec/specs/` on master reflects the change, and `test` is free for the next work item.
 
 Rejection (a closed pull request), the hand-merge path and production deploy failures are proved by unit tests against `FakeForge` and the local ledger, and by `pnpm test:cloud` where they touch AWS.
 

@@ -5,15 +5,18 @@
   "exports": {
     "./config": "./src/config.ts",
     "./store": "./src/store.ts",
-    "./image": "./src/image.ts"
+    "./image": "./src/image.ts",
+    "./deploy": "./src/deploy.ts"
   },
   "scripts": {
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@aws-sdk/client-cloudformation": "3.1161.0",
     "@aws-sdk/client-ecs": "3.1161.0",
     "@aws-sdk/client-s3": "3.1161.0",
     "@aws-sdk/client-sfn": "3.1161.0",
+    "@aws-sdk/client-sts": "3.1161.0",
     "@ceh/factory-artifacts": "workspace:*",
     "@ceh/factory-forge": "workspace:*",
     "@ceh/factory-gates": "workspace:*",
@@ -26,7 +29,6 @@
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.310",
-    "@aws-sdk/client-cloudformation": "3.1161.0",
     "@aws-sdk/client-cloudwatch-logs": "3.1161.0",
     "@aws-sdk/client-iam": "3.1161.0",
     "@types/pg": "8.23.1"

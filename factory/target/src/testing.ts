@@ -21,6 +21,17 @@ export const TEST_TARGET_CONFIG = {
     implementer: ["app/*/src/**", "!app/contracts/**", "infra/src/app-stack.ts", "infra/src/app/**"],
   },
   budgetUsd: { "api-key": 5, subscription: 20 },
+  environments: {
+    account: "100159507559",
+    region: "eu-central-1",
+    test: {
+      branch: "test",
+      synth: "pnpm infra:synth --env test --out {out}",
+      stacks: ["VocabApp-test"],
+      smoke: "https://api.test.vocab.logtion.app/health",
+      web: "https://test.vocab.logtion.app",
+    },
+  },
 } as const satisfies Target;
 
 /** The test target with `overrides` applied, checked by the schema like a loaded one. */

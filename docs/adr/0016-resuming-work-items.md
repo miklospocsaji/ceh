@@ -1,6 +1,6 @@
 # 0016 Resuming work items
 
-Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume)
+Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume); amended 2026-11-28 (resuming in and after Review) and 2026-12-06 (resuming at and after the test deploy)
 
 ## Context
 
@@ -58,3 +58,16 @@ M4 (add-reviewer, ADR 0017):
 - **After a review escalation, a fix round.** A work item escalated on a `changes-requested` review (labelled `spec-ambiguity`, or over the round limit) resumes as a fix round on that review's findings. Adopt first reopens that review's tasks (an untick commit and pending rows, repeat-safe), then sets `review_rounds` to 0 and moves the work item to `build`, entering BuildTasks with the reopened tasks. The `/resume` text reaches the first build role, as for any resume. In the cloud, Adopt clones the repository for this only.
 - **That `/resume` needs text.** A `/resume` without guidance of such a work item is refused, with a reply asking what the builders should change; nothing starts.
 - `reviewing` is a running state: commands that need the owner's turn get the busy reply, `/abort` stops it, and `/resume` answers "running".
+
+## Amendment 2026-12-06: resuming at and after the test deploy (add-test-deploy)
+
+M4's test deploy (ADR 0018) adds `awaiting-test` and `deploying-test`, and a work item that holds `test` while `pr-open`:
+- **Every stop frees `test`.** `/abort`, a closed issue and an escalation (from CheckTest, PrepareTest or the `escalate` task after a crash) free `test` if the work item holds it, handing it to the next in the queue, or take the work item off the queue. `/abort` and a closed issue do it under the work item's row lock, in the same transaction as the abort.
+- **`/abort` of a `pr-open` holder.** It frees `test` and makes the work item `aborted` with `stopped_in` = `pr-open`; its execution has ended, so nothing else is stopped, and the pull request stays open. A `pr-open` work item without `test` still answers that nothing runs.
+- **A closed issue of a `pr-open` holder,** as a merge closes it, only frees `test`, with one comment, and the work item stays `pr-open`: a merged work item is not `aborted`. A closed issue of a work item that waits or deploys stops it as before, so a change merged by hand while it waits is `aborted`.
+- **Adopt enters Review** for `awaiting-test`, `deploying-test`, and `pr-open` as `stopped_in` only, with the work item `reviewing`. Review reuses an approving review of an unchanged head, so after an abort no reviewer runs; after an escalation, the resume restarts Review's attempts, so the reviewer reads the head once more, and the `/resume` text reaches it. Then OpenPullRequest reuses the open pull request, and AcquireTest queues the work item for `test` like any other. A deploy fix the owner pushed is reviewed before it is deployed.
+- **A live `pr-open` work item** still refuses `/resume`, as before.
+
+Consequences:
+- A work item can stay `pr-open` and hold `test` for days; the issues waiting behind it name it, and `/status` shows the holder and the queue.
+- An abort leaves the `test` environment as the last deploy left it; nothing is deployed to undo it.

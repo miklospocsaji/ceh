@@ -1,6 +1,6 @@
 # 0009 GitHub App auth
 
-Status: accepted (2026-11-02; owner decisions of 2026-11-02); amended 2026-11-13 (pull requests) and 2026-11-20 (owner commands)
+Status: accepted (2026-11-02; owner decisions of 2026-11-02); amended 2026-11-13 (pull requests), 2026-11-20 (owner commands) and 2026-12-06 (the App force-pushes `test`)
 
 ## Context
 
@@ -58,3 +58,16 @@ M3.5 (add-owner-commands, ADR 0015) answers every owner command, not only `/appr
 
 Consequences:
 - The bot now replies to each of the owner's commands, and only to the owner's: a non-owner can still not make it post.
+
+## Amendment 2026-12-06: the App force-pushes the target's `test` branch (add-test-deploy)
+
+Before each test deploy the worker sets the target's `test` branch to the default branch plus the reviewed change, and force-pushes it (ADR 0018).
+
+- **The Forge** gains `pushCommit({ worktree, commit, branch })`: a push of the refspec `+<commit>:refs/heads/<branch>`, through the same credential helper as every push. The `+` forces that one ref and no other; there is no `--force`, and no other method of the Forge forces. It refuses, running no git, a branch that is not a plain branch name (a refspec, a glob, `..`) and a commit that is not a full sha. `FakeForge` also refuses the default branch.
+- **Only PrepareTest calls it, and only with the target's `test` branch**, which the target loader refuses to be the default branch (ADR 0014).
+- **No new permission.** Contents write already allowed pushing any branch.
+- **`vocab`'s `test` ruleset** forbids updates, force pushes and deletion. The owner added the `ceh-app` App to its bypass list (6 December 2026, add-test-deploy task 1.1): a push and a forced push to `test` with an installation token succeeded, and a push to `master` was still refused.
+
+Consequences:
+- A leaked installation token or private key can now also rewrite `test`, as the App bypasses its ruleset. It could already push any change branch. `master` stays protected as before.
+- `test`'s history is not kept: every deploy replaces it with the default branch plus one merge commit.

@@ -12,6 +12,8 @@ import type { Target } from "@ceh/factory-target";
  * `plan`, and the others through `design` (with `design-review` for `medium`, or
  * `awaiting-design-approval` for `large`) first. After `build` comes `reviewing` (add-reviewer):
  * a fix round goes back to `build`, a design flaw to `design`, an approving review to `pr-open`.
+ * In the cloud the work item then waits for the target's `test` environment (`awaiting-test`), is
+ * deployed to it (`deploying-test`), and is `pr-open` again while it holds `test` (add-test-deploy).
  */
 export type WorkItemState =
   | "intake"
@@ -25,6 +27,8 @@ export type WorkItemState =
   | "build"
   | "reviewing"
   | "pr-open"
+  | "awaiting-test"
+  | "deploying-test"
   | "escalated";
 
 /**

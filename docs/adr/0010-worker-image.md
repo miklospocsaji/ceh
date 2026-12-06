@@ -1,6 +1,6 @@
 # 0010 Worker image
 
-Status: accepted (2026-11-04; owner decision on Bash of 2026-11-04); amended 2026-11-06 (boundary-check image) and 2026-11-09 (build target, prompts)
+Status: accepted (2026-11-04; owner decision on Bash of 2026-11-04); amended 2026-11-06 (boundary-check image), 2026-11-09 (build target, prompts), 2026-11-15 (build base, a build image per target) and 2026-12-06 (the deployer image, add-test-deploy)
 
 ## Context
 
@@ -74,3 +74,14 @@ The app's dependencies left the factory's lockfile with the split (ADR 0013), so
 - **Dependencies are installed online.** Before each session `factory-build` runs the target's install command in the clone, with no credential in its environment, and records the time in `outcome.json` (`installMs`). A warm store per target can come back if the exit run shows it is needed.
 - **The allowlist gains `targets/`**, so the worker and the build images hold the target configs. Under the allowlist's leading `*`, CDK's own include of the Dockerfile does not reach a file in a folder, so the stack lets the assembled file in by name; the image CDK builds therefore also holds `/app/.build/<name>.Dockerfile`.
 - "Worker image holds no secrets" covers the worker and every target's build image.
+
+## Amendment 2026-12-06: the deployer image and the synth entry point (add-test-deploy)
+
+A test deploy runs agent-written infrastructure code (ADR 0018). Synth runs it where there is no secret, and the deploy runs none of it.
+
+- **`deployer`**, a stage built `FROM worker`: the CDK CLI (`aws-cdk`) installed globally under `/opt/cdk` with `npm install --ignore-scripts`, owned by root, and the entry point `node /app/factory/worker/src/deploy-main.ts` (`factory-deploy --change <id>`).
+  - The CLI's version is the one `infra` pins (`aws-cdk` in `infra/package.json`). A unit test compares the two, and `pnpm test:docker` checks `cdk --version` in the built image. An upgrade moves both, and is agreed with the target, whose `aws-cdk-lib` the CLI must be able to read.
+  - It holds the factory's code and the target configs, as the worker does, and no target's code and no secret. "Deployer image has the pinned CDK CLI" checks that too.
+  - Like `boundary-check` and `build-base`, it adds no `COPY` or `ADD` of the factory's files; the last stage stays a bare `FROM worker`.
+- **`factory-synth`** has no image of its own. It runs in the target's build image (`build-base` and `targets/<name>/build.Dockerfile`), whose toolchain the synth command needs. Its task definition overrides the entry point with `node /app/factory/worker/src/synth-main.ts`.
+- `@aws-sdk/client-sts` and `@aws-sdk/client-cloudformation` become production dependencies of the worker package, for the deployer's wait on a stack that is still busy.

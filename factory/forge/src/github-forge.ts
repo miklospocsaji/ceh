@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { Octokit } from "@octokit/rest";
-import { ForgeError, type CreatedBranch, type Forge, type ForgeErrorKind, type Issue, type IssueComment, type NewPullRequest, type NewReview, type PullRequest, type PullRequestReview, type PushBranchOptions } from "./forge.ts";
+import { ForgeError, type CreatedBranch, type Forge, type ForgeErrorKind, type Issue, type IssueComment, type NewPullRequest, type NewReview, type PullRequest, type PullRequestReview, type PushBranchOptions, type PushCommitOptions, pushCommitProblem } from "./forge.ts";
 import type { TokenProvider } from "./github-app.ts";
 
 /** Runs git; GitHubForge uses it only to push. */
@@ -171,6 +171,22 @@ export class GitHubForge implements Forge {
       await this.#git(args, { cwd: worktree, env: await this.#gitEnv() });
     } catch (error) {
       throw new ForgeError(`pushing branch ${branch} failed: ${this.#scrub(messageOf(error))}`, "failed");
+    }
+  }
+
+  /**
+   * `+<commit>:refs/heads/<branch>`: the `+` forces that one ref and no other, so no `--force`.
+   * Through the same credential helper as every push.
+   */
+  async pushCommit(options: PushCommitOptions): Promise<void> {
+    const { worktree, commit, branch } = options;
+    const problem = pushCommitProblem(options);
+    if (problem !== undefined) throw new ForgeError(`refusing to force-push: ${problem}`, "failed");
+    const args = [...this.#credentialArgs(), "push", "--no-verify", this.#repositoryUrl(), `+${commit}:refs/heads/${branch}`];
+    try {
+      await this.#git(args, { cwd: worktree, env: await this.#gitEnv() });
+    } catch (error) {
+      throw new ForgeError(`force-pushing ${commit.slice(0, 7)} to branch ${branch} failed: ${this.#scrub(messageOf(error))}`, "failed");
     }
   }
 

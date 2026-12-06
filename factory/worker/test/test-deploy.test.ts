@@ -1,0 +1,188 @@
+/**
+ * The test deploy's worker states (add-test-deploy tasks 4.1, 4.3, 4.5 and 4.6): `runWorker` for
+ * `acquire-test`, `prepare-test` and `check-test`, on the deploy fixture's bare remote, ledger,
+ * store and fake Step Functions client.
+ */
+import { DeployInput } from "@ceh/factory-artifacts";
+import { environmentStatus, findWorkItemByIssue, LedgerRecorder } from "@ceh/factory-ledger";
+import { ACQUIRED_OUTPUT, deployInputKey, deployOutcomeKey, synthOutcomeKey, TEST_ENVIRONMENT } from "@ceh/factory-orchestrator";
+import { loadRole, type Role } from "@ceh/factory-roles";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createFakeRoleRunner, type FakeStep } from "../../orchestrator/test/fake-role-runner.ts";
+import { BOT } from "../../orchestrator/test/work-item-fixture.ts";
+import { classified } from "../../orchestrator/test/build-harness.ts";
+import { changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "../../orchestrator/test/deploy-fixture.ts";
+import { ACQUIRE_TEST_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
+
+const f = useDeployFixture("worker_test_deploy");
+
+let role: Role;
+let roles: WorkerRoles;
+
+beforeAll(async () => {
+  const names = ["proposal-author", "architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"] as const;
+  const [proposalAuthor, architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(names.map((name) => loadRole(name, TARGET)));
+  if (!proposalAuthor || !architect || !designReviewer || !planner || !testAuthor || !implementer || !classifier || !reviewer) throw new Error("a role config is missing");
+  role = proposalAuthor;
+  roles = { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer };
+});
+
+async function run(argv: string[], overrides: Partial<WorkerDeps> = {}, steps: FakeStep[] = []): Promise<{ code: number; out: string; err: string }> {
+  let out = "";
+  let err = "";
+  const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), steps);
+  const code = await runWorker(argv, {
+    db: f.db.pool,
+    forge: f.forge,
+    target: TARGET,
+    runRole: fake.runRole,
+    role,
+    roles,
+    store: f.store,
+    cloneUrl: f.remote,
+    home: f.home,
+    committer: BOT,
+    taskTokens: f.tokens,
+    out: (text) => (out += text),
+    err: (text) => (err += text),
+    ...overrides,
+  });
+  return { code, out, err };
+}
+
+const status = () => environmentStatus(f.db.pool, TARGET.repository, TEST_ENVIRONMENT);
+const stateOf = async (issueNumber: number) => (await findWorkItemByIssue(f.db.pool, TARGET.repository, issueNumber))?.state;
+
+describe("factory-worker acquire-test", () => {
+  it("takes a free test, answering its token, and exits 0", async () => {
+    await reviewedWorkItem(f, 40);
+
+    const { code, out } = await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain("holds test");
+    expect(f.tokens.successes).toEqual([{ taskToken: "token-40", output: ACQUIRED_OUTPUT }]);
+    expect(f.tokens.failures).toEqual([]);
+  });
+
+  it("leaves the token of a work item that waits unanswered, and exits 0", async () => {
+    await reviewedWorkItem(f, 40);
+    await reviewedWorkItem(f, 41);
+    await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+
+    const { code, out } = await run(["acquire-test", "--issue", "41"], { taskToken: "token-41" });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain("held by #40");
+    expect(f.tokens.successes.map((success) => success.taskToken)).toEqual(["token-40"]);
+    expect(f.tokens.failures).toEqual([]);
+    expect(await stateOf(41)).toBe("awaiting-test");
+    expect((await status()).queue.map((entry) => entry.issueNumber)).toEqual([41]);
+  });
+
+  it("refuses to run without its task token", async () => {
+    await reviewedWorkItem(f, 40);
+    const { code, err } = await run(["acquire-test", "--issue", "40"]);
+    expect(code).toBe(WORKER_EXIT.invalid);
+    expect(err).toContain("FACTORY_TASK_TOKEN");
+  });
+
+  it("fails the task with a fixed cause for a work item that is not waiting for test", async () => {
+    await reviewedWorkItem(f, 40, "reviewing");
+    const { code } = await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+    expect(code).toBe(WORKER_EXIT.invalid);
+    expect(f.tokens.failures).toEqual([{ taskToken: "token-40", ...ACQUIRE_TEST_FAILURE }]);
+  });
+});
+
+describe("factory-worker prepare-test", { timeout: 60_000 }, () => {
+  it("pushes test for the holder from a fresh clone, and exits 0", async () => {
+    await reviewedWorkItem(f, 40);
+    await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+
+    const { code } = await run(["prepare-test", "--issue", "40"]);
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(await stateOf(40)).toBe("deploying-test");
+    expect(f.forge.forcedPushes.map((push) => push.branch)).toEqual([TARGET.environments.test.branch]);
+  });
+
+  it("exits 3 when the head is not the reviewed one, and 2 for a work item without test", async () => {
+    await reviewedWorkItem(f, 40);
+    await reviewedWorkItem(f, 41);
+    await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+    await run(["acquire-test", "--issue", "41"], { taskToken: "token-41" });
+
+    expect((await run(["prepare-test", "--issue", "41"])).code).toBe(WORKER_EXIT.invalid);
+
+    pushChange(f, 40, "app/domain/src/late.ts", "export const late = true;\n");
+    expect((await run(["prepare-test", "--issue", "40"])).code).toBe(WORKER_EXIT.escalated);
+    // Escalating freed test, which went to #41.
+    expect((await status()).holder?.issueNumber).toBe(41);
+    expect(f.forge.forcedPushes).toEqual([]);
+  });
+});
+
+describe("factory-worker check-test", { timeout: 60_000 }, () => {
+  const PASSED = JSON.stringify({ passed: true, log: "" });
+  const FAILED = JSON.stringify({ passed: false, reason: "deploy-failed", detail: "cdk deploy exited 1", log: "Rate exceeded\n" });
+
+  async function deployedTo(n = 1): Promise<string> {
+    if ((await stateOf(40)) === undefined) {
+      await reviewedWorkItem(f, 40);
+      await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+    }
+    await run(["prepare-test", "--issue", "40"]);
+    return DeployInput.parse(JSON.parse(await f.store.get(deployInputKey(changeIdOf(40), n)))).commit;
+  }
+
+  const clock = () => {
+    let now = 0;
+    return { now: () => now, sleep: (ms: number) => ((now += ms), Promise.resolve()) };
+  };
+
+  it("exits 0 once the smoke URL answers the deployed commit", async () => {
+    const commit = await deployedTo();
+    await f.store.put(synthOutcomeKey(changeIdOf(40), 1), PASSED);
+    await f.store.put(deployOutcomeKey(changeIdOf(40), 1), PASSED);
+    const fetch = () => Promise.resolve(Response.json({ commit }));
+
+    const { code } = await run(["check-test", "--issue", "40"], { fetch, ...clock() });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(await stateOf(40)).toBe("pr-open");
+  });
+
+  it("exits 22 on a first infra failure, and 3 on the second", async () => {
+    await deployedTo();
+    await f.store.put(synthOutcomeKey(changeIdOf(40), 1), PASSED);
+    await f.store.put(deployOutcomeKey(changeIdOf(40), 1), FAILED);
+    const fetch = () => Promise.resolve(new Response(null, { status: 500 }));
+
+    expect((await run(["check-test", "--issue", "40"], { fetch, ...clock() }, [classified("infra", "Rate exceeded")])).code).toBe(WORKER_EXIT.deployAfterWait);
+
+    await deployedTo(3);
+    await f.store.put(synthOutcomeKey(changeIdOf(40), 3), PASSED);
+    await f.store.put(deployOutcomeKey(changeIdOf(40), 3), FAILED);
+    expect((await run(["check-test", "--issue", "40"], { fetch, ...clock() }, [classified("infra", "Rate exceeded")])).code).toBe(WORKER_EXIT.escalated);
+    expect((await status()).holder).toBeUndefined();
+  });
+});
+
+describe("factory-worker escalate frees test", { timeout: 60_000 }, () => {
+  it("Scenario: Escalation frees test", async () => {
+    await reviewedWorkItem(f, 40);
+    await reviewedWorkItem(f, 41);
+    await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+    await run(["acquire-test", "--issue", "41"], { taskToken: "token-41" });
+    await run(["prepare-test", "--issue", "40"]);
+
+    // The deployer task crashed and its retries are used up.
+    const { code } = await run(["escalate", "--issue", "40", "--reason", "worker-failed"]);
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(await stateOf(40)).toBe("escalated");
+    expect((await status()).holder?.issueNumber).toBe(41);
+    expect(f.tokens.successes.map((success) => success.taskToken)).toEqual(["token-40", "token-41"]);
+  });
+});

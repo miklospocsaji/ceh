@@ -1,6 +1,6 @@
 # 0003 Ledger store
 
-Status: accepted (2026-10-27; owner decision of 2026-10-26); amended 2026-11-06 (no private subnets, results in the ledger until M3), 2026-11-13 (results in the ledger, build outputs in S3), 2026-11-15 (work items keyed by repository) and 2026-11-26 (the M3.5 ledger)
+Status: accepted (2026-10-27; owner decision of 2026-10-26); amended 2026-11-06 (no private subnets, results in the ledger until M3), 2026-11-13 (results in the ledger, build outputs in S3), 2026-11-15 (work items keyed by repository), 2026-11-26 (the M3.5 ledger), 2026-11-28 (review rounds) and 2026-12-06 (environments and their queue)
 
 ## Context
 
@@ -75,3 +75,15 @@ M4 (add-reviewer, ADR 0017) adds `0008_review.sql`:
 - `work_items.review_rounds` (default 0): the `changes-requested` reviews counted toward the limit of 2, since the work item started or since the last `/resume` that met it escalated.
 - `tasks.reopened_by`: the review attempt that reopened a task for a fix round; null for a task never reopened. Reopening sets a done row back to pending with no commit; repeating it for the same attempt changes nothing. A re-plan carries `reopened_by` onto the new row of the same task id.
 - `work_items.state` takes `reviewing`, which needs no constraint. Reviewer and classifier attempts of a review are in state `review`; a reviewer attempt's result is its `review.json`, and the classifier's label is stored on the review attempt. The review's input folder and `review.json` are in the artifact store under `work-items/<change-id>/review/<n>/`.
+
+## Amendment 2026-12-06: environments and their queue
+
+M4 (add-test-deploy, design "The lock") adds `0009_environments.sql`. It only adds tables:
+- **`environments`:** one row per repository and name (`test` now, `prod` with `add-acceptance-release`), created free on first use. `holder` is the work item that holds it and `held_since` when it took it, both null while it is free; a check keeps them null together.
+- **`environment_queue`:** the work items waiting for an environment, in the order of their id, each with the task token of its paused AcquireTest. A work item waits at most once (`work_item_id` is unique). Asking again replaces the token and keeps the place.
+- **Who changes them:** the orchestrator, in one transaction that locks the environment's row (`lockEnvironment`, `SELECT … FOR UPDATE`), after the work item's row when it locks both. The queries only read and write rows:
+  - `queueForEnvironment` adds a work item to the queue, or gives it its new token
+  - `holdEnvironment` makes a work item the holder of a free environment and takes it off the queue; on a held one it changes nothing and rejects
+  - `releaseEnvironment` frees the environment if this work item holds it and takes it off the queue; for any other work item it changes nothing, so every stop can call it
+  - `firstInQueue`, `heldEnvironment` and `environmentStatus` read the holder and the queue, the last with issue numbers for replies and comments
+- Rolling back the deploy leaves the tables unused; a work item waiting for or holding `test` must be aborted first.

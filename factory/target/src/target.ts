@@ -39,6 +39,58 @@ function pathProblem(value: string): string | undefined {
   return undefined;
 }
 
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const OUT = "{out}";
+
+/** The synth command: a plain command holding `{out}`, the assembly's folder, exactly once, and no other placeholder. */
+const synthCommand = z
+  .string()
+  .regex(COMMAND, "must be plain words separated by single spaces, with no quoting or shell syntax")
+  .refine((text) => text.split(OUT).length === 2, `must hold the placeholder ${OUT} exactly once, for the assembly's folder`)
+  .refine((text) => !/[{}]/.test(text.replaceAll(OUT, "")), `may hold only the placeholder ${OUT}`);
+
+/**
+ * A literal https URL: no placeholder, so the worker never fills one in from a stack's outputs,
+ * which an agent-written template sets, and no credentials in it.
+ */
+const httpsUrl = z.string().superRefine((value, ctx) => {
+  let url: URL | undefined;
+  try {
+    url = /[{}]/.test(value) ? undefined : new URL(value);
+  } catch {
+    url = undefined;
+  }
+  if (url?.protocol !== "https:" || url.username !== "" || url.password !== "") {
+    ctx.addIssue({ code: "custom", message: `${value} must be a literal https URL, with no placeholder or credentials` });
+  }
+});
+
+/** A CloudFormation stack name. */
+const stackName = z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,127}$/, "must be a CloudFormation stack name");
+
+const testEnvironment = z.strictObject({
+  /** The branch deployed to `test`: the default branch plus one change, force-pushed at every deploy. */
+  branch: z.string().regex(BRANCH, "must be a branch name"),
+  /** Run by the synth task in the target's build image, with no credentials; `{out}` is the assembly's folder. */
+  synth: synthCommand,
+  /** The only stacks the deployer may deploy; an assembly with any other is refused. */
+  stacks: z
+    .array(stackName)
+    .min(1)
+    .refine((stacks) => new Set(stacks).size === stacks.length, "must not list a stack twice"),
+  /** Must answer 200 with the deployed commit. */
+  smoke: httpsUrl,
+  /** Where the owner tries the change. */
+  web: httpsUrl,
+});
+
+/** Where the target's app runs: one AWS account and region, and its `test` environment (add-test-deploy). */
+const environments = z.strictObject({
+  account: z.string().regex(/^\d{12}$/, "must be a 12-digit AWS account id, quoted"),
+  region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d+$/, "must be an AWS region"),
+  test: testEnvironment,
+});
+
 const path = z.string().superRefine((value, ctx) => {
   const problem = pathProblem(value);
   if (problem !== undefined) ctx.addIssue({ code: "custom", message: `${value} ${problem}` });
@@ -51,7 +103,7 @@ export const TargetSchema = z
     /** `<owner>/<repo>` on GitHub. */
     repository: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be <owner>/<repo>"),
     /** The branch pull requests merge into. */
-    defaultBranch: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/, "must be a branch name"),
+    defaultBranch: z.string().regex(BRANCH, "must be a branch name"),
     /** The only login whose `/approve` counts (ADR 0009). */
     owner: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/, "must be a GitHub login"),
     commands: z.strictObject({
@@ -74,8 +126,17 @@ export const TargetSchema = z
     writable: z.record(z.string().regex(NAME, "must be a role name"), z.array(path).min(1)),
     /** The estimated model cost a work item may reach, in USD, per auth mode (ADR 0006): real money only in `api-key` mode. */
     budgetUsd: z.strictObject({ "api-key": z.number().positive(), subscription: z.number().positive() }),
+    environments,
   })
   .superRefine((target, ctx) => {
+    // The worker force-pushes the test branch, so it can never be the branch pull requests merge into.
+    if (target.environments.test.branch === target.defaultBranch) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["environments", "test", "branch"],
+        message: `the test environment's branch ${target.environments.test.branch} is the default branch, which is never force-pushed`,
+      });
+    }
     // A probe file under the contracts path: no role's globs may match it.
     const probe = `${target.contracts.replace(/\/$/, "")}/contract.ts`;
     for (const [role, globs] of Object.entries(target.writable)) {
