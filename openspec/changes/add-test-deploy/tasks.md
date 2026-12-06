@@ -33,14 +33,14 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 2. Target config and ledger
 
-- [ ] 2.1 Write failing tests, then `environments` in `TargetSchema` and `targets/vocab/target.yaml` (`design.md`, "Target config"), and amend ADR 0014. Verify `pnpm check` passes with the scenarios:
+- [x] 2.1 Write failing tests, then `environments` in `TargetSchema` and `targets/vocab/target.yaml` (`design.md`, "Target config"), and amend ADR 0014. Verify `pnpm check` passes with the scenarios:
   - Target without a test environment is refused
   - vocab's test environment loads
   - Default branch as the test branch is refused
   - Smoke URL that is not https is refused
   - Synth command without an output folder is refused
-- [ ] 2.2 Write failing ledger tests, then `0009_environments.sql` and the queries for acquiring, freeing and reading the holder and the queue, and amend ADR 0003. Verify the tests cover the queue's order, a repeated acquire, and a free by a work item that neither holds nor waits.
-- [ ] 2.3 Write failing tests, then `acquireTest`, `freeTest` and the handover in `factory/orchestrator`, with a fake Step Functions client. Cover a handover that fails with a network error. Verify with the scenarios:
+- [x] 2.2 Write failing ledger tests, then `0009_environments.sql` and the queries for acquiring, freeing and reading the holder and the queue, and amend ADR 0003. Verify the tests cover the queue's order, a repeated acquire, and a free by a work item that neither holds nor waits.
+- [x] 2.3 Write failing tests, then `acquireTest`, `freeTest` and the handover in `factory/orchestrator`, with a fake Step Functions client. Cover a handover that fails with a network error. Verify with the scenarios:
   - Two work items that arrive together do not both get test
   - Next work item deploys
   - Dead waiting execution is skipped

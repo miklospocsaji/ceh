@@ -61,7 +61,7 @@ describe("migration 0007: aborted and stopped_in", () => {
       await old.pool.query("INSERT INTO attempts (work_item_id, state, role, n) VALUES ($1, 'plan', 'planner', 1)", [second]);
       await old.pool.query("INSERT INTO approvals (work_item_id, state, task_token, resolved_at, resolved_by, outcome) VALUES ($1, 'closed', 't1', now(), $2, 'approved')", [second, OWNER]);
 
-      expect(await migrate(old.pool)).toEqual(["0007_resume", "0008_review"]);
+      expect(await migrate(old.pool)).toEqual(["0007_resume", "0008_review", "0009_environments"]);
 
       const items = await old.pool.query<{ state: string; stopped_in: string | null }>("SELECT state, stopped_in FROM work_items ORDER BY id");
       expect(items.rows).toEqual([

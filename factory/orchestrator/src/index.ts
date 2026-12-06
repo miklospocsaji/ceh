@@ -39,3 +39,5 @@ export { design, MAX_DESIGN_ATTEMPTS } from "./design.ts";
 export type { DesignContext } from "./design.ts";
 export { MAX_PLAN_ATTEMPTS, plan } from "./plan.ts";
 export type { PlanContext } from "./plan.ts";
+export { acquireTest, ACQUIRED_OUTPUT, freeTest, freeTestLocked, TEST_ENVIRONMENT } from "./test-environment.ts";
+export type { AcquireOutcome, FreeOutcome, HolderRef, TestLockContext } from "./test-environment.ts";
