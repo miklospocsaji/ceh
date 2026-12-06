@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   BuildOutcome,
   ClassificationResult,
+  CodeReviewFinding,
+  CodeReviewResult,
   DesignResult,
   ImplementationResult,
   PlanResult,
@@ -99,6 +101,46 @@ describe("ReviewResult", () => {
   it("rejects an unknown verdict or severity", () => {
     expect(ReviewResult.safeParse({ verdict: "reject", findings: [] }).success).toBe(false);
     expect(ReviewResult.safeParse({ verdict: "approve", findings: [finding("critical")] }).success).toBe(false);
+  });
+});
+
+describe("CodeReviewResult", () => {
+  const finding = (severity: string, extra: Record<string, unknown> = {}) => ({ severity, location: "app/domain/src/import.ts:12", summary: "Something.", task: "1.2", kind: "code", ...extra });
+
+  // Control: a valid review of each verdict is accepted, with a task or none, of either kind.
+  it("accepts a valid review", () => {
+    const approve = { verdict: "approve", findings: [finding("minor", { task: null, kind: "test" })] };
+    expect(CodeReviewResult.parse(approve)).toEqual(approve);
+    const changes = { verdict: "changes-requested", findings: [finding("major"), finding("minor", { task: null })] };
+    expect(CodeReviewResult.parse(changes)).toEqual(changes);
+    expect(CodeReviewResult.safeParse({ verdict: "approve", findings: [] }).success).toBe(true);
+    expect(resultSchemas["code-review-result"]).toBe(CodeReviewResult);
+  });
+
+  it("Scenario: Approve with a major finding is refused", () => {
+    for (const severity of ["major", "blocker"]) {
+      expect(CodeReviewResult.safeParse({ verdict: "approve", findings: [finding(severity)] }).success, severity).toBe(false);
+    }
+  });
+
+  it("Scenario: Changes requested with minor findings only is refused", () => {
+    expect(CodeReviewResult.safeParse({ verdict: "changes-requested", findings: [finding("minor"), finding("minor")] }).success).toBe(false);
+    expect(CodeReviewResult.safeParse({ verdict: "changes-requested", findings: [] }).success).toBe(false);
+  });
+
+  it("needs a task (an id or null) and a kind on every finding", () => {
+    const noTask = Object.fromEntries(Object.entries(finding("major")).filter(([key]) => key !== "task"));
+    const noKind = Object.fromEntries(Object.entries(finding("major")).filter(([key]) => key !== "kind"));
+    for (const bad of [noTask, noKind, finding("major", { task: "first" }), finding("major", { kind: "style" }), finding("major", { extra: 1 })]) {
+      expect(CodeReviewFinding.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("Scenario: Design review findings need no task", () => {
+    const review = { verdict: "changes-requested", findings: [{ severity: "major", location: "design.md#Data model", summary: "The table has no key." }] };
+    expect(ReviewResult.parse(review)).toEqual(review);
+    // The design reviewer's schema stays as it was: a task or kind is an unknown key there.
+    expect(ReviewResult.safeParse({ ...review, findings: [{ ...review.findings[0], task: "1.1", kind: "code" }] }).success).toBe(false);
   });
 });
 

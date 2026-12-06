@@ -39,25 +39,31 @@
  *   Plan <--------------------+------------------------------------------+
  *     | 0, with the change id and the unfinished task ids
  *     v
- *   BuildTasks: each unfinished task, one at a time:
- *     |   Step -- 20 --------------> Build --> Step
- *     |   Step -- 21 --> WaitInfra --> Build --> Step
- *     |   Step -- 0: the task is done; the next task
- *     |   Step -- 13: a design flaw --> Design (the Map catches DesignFlaw)
- *     |   Step -- 3: escalated -------> Escalated
- *     v every task done
+ *   BuildTasks: each unfinished task, one at a time: <----------------------+
+ *     |   Step -- 20 --------------> Build --> Step                         |
+ *     |   Step -- 21 --> WaitInfra --> Build --> Step                       |
+ *     |   Step -- 0: the task is done; the next task                        |
+ *     |   Step -- 13: a design flaw --> Design (the Map catches DesignFlaw) |
+ *     |   Step -- 3: escalated -------> Escalated                           |
+ *     v every task done                                                     |
+ *   Review (waitForTaskToken: { exitCode, tasks }) --> ReviewExit          |
+ *     |   14: changes requested, a fix round: the reopened tasks ---------+
+ *     |   13: a design flaw in the review --> Design
+ *     |    3: escalated --> Escalated
+ *     v 0: approved
  *   OpenPullRequest -- 0 --> Done
  *
- * Exit codes: 0 ok; 3 the work item escalated (from Proposal, Approved, Design, Plan or a Step) -->
- * Escalated, which fails the execution; 4 nothing to do, the run ends (Intake: a rejected or
- * relabelled issue); 10 Approved: a `small` change skips Design; 11 Design: a `large` change's
- * design waits for the owner; 13 Step: a design flaw; 20 Step: build next; 21 Step: build after
- * an infrastructure failure, once WaitInfra's 60 s have passed.
+ * Exit codes: 0 ok; 3 the work item escalated (from Proposal, Approved, Design, Plan, a Step or
+ * Review) --> Escalated, which fails the execution; 4 nothing to do, the run ends (Intake: a
+ * rejected or relabelled issue); 10 Approved: a `small` change skips Design; 11 Design: a `large`
+ * change's design waits for the owner; 13 Step or Review: a design flaw; 14 Review: a fix round on
+ * the tasks it answers; 20 Step: build next; 21 Step: build after an infrastructure failure, once
+ * WaitInfra's 60 s have passed.
  *
  * Failures: any worker state's exit 2 (refused input) goes to Escalate at once, and a crash (any
  * other exit, or a task that never ran) is retried after 30 s and 90 s, then goes to Escalate. A
- * failed waitForTaskToken task (AwaitApproval, AwaitDesignApproval, Plan, Adopt) goes to Escalate
- * with no retry. Escalate is a worker task that marks the work item and comments; then Escalated.
+ * failed waitForTaskToken task (AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt) goes to
+ * Escalate with no retry. Escalate is a worker task that marks the work item and comments; then Escalated.
  *
  * A resumed execution (input `{ issueNumber, resume: true }`, add-work-item-resume):
  *
@@ -73,12 +79,13 @@
  *                                       +-- await-design ----> AwaitDesignApproval
  *                                       +-- plan ------------> Plan
  *                                       +-- build -----------> BuildTasks, on Adopt's change id and tasks
+ *                                       +-- review ----------> Review
  *                                       +-- anything else ---> Escalate
  *
  * Every state but Build is a `factory-worker` task; Build runs the build task definition. States
  * pass only pointers: the issue number, the change id, task ids, exit codes and task tokens.
- * AwaitApproval, AwaitDesignApproval and Plan pass their task token to the worker in the
- * environment.
+ * AwaitApproval, AwaitDesignApproval, Plan, Review and Adopt pass their task token to the worker
+ * in the environment.
  *
  * Where the exit code is read from follows the spike of task 3.1 (add-cloud-proposal-run
  * design.md): exit 0 completes the state with the ECS task description as its result; any other
@@ -130,6 +137,8 @@ export const RETRY_WAITS_SECONDS = [30, 90] as const;
 export const INFRA_WAIT_SECONDS = 60;
 /** How long Plan may take before the execution escalates (design, "State machine"). */
 export const PLAN_TIMEOUT_SECONDS = 2 * 60 * 60;
+/** How long Review may take before the execution escalates (add-reviewer design, "State machine"). */
+export const REVIEW_TIMEOUT_SECONDS = 60 * 60;
 
 const RUN_TASK_SYNC = "arn:aws:states:::ecs:runTask.sync";
 const RUN_TASK_WAIT_FOR_TOKEN = "arn:aws:states:::ecs:runTask.waitForTaskToken";
@@ -152,6 +161,7 @@ const ENTRY_STATES: Record<Entry, string> = {
   "await-design": "AwaitDesignApproval",
   plan: "Plan",
   build: "BuildTasks",
+  review: "Review",
 };
 
 /** Adopt's entry, as one of the fixed words or null, so the history never holds anything else. */
@@ -313,7 +323,7 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
   };
 
   return {
-    Comment: "One factory work item, from Intake (or Adopt, on a resume) to the pull request (add-cloud-proposal-run, add-build-loop, add-work-item-resume).",
+    Comment: "One factory work item, from Intake (or Adopt, on a resume) through Review to the pull request (add-cloud-proposal-run, add-build-loop, add-work-item-resume, add-reviewer).",
     QueryLanguage: "JSONata",
     StartAt: "Start",
     States: {
@@ -396,7 +406,25 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
           { ErrorEquals: ["WorkerRefused"], Assign: { reason: ESCALATION_REASON.refused }, Output: {}, Next: "Escalate" },
           { ErrorEquals: ["States.ALL"], Assign: { reason: ESCALATION_REASON.failed }, Output: {}, Next: "Escalate" },
         ],
-        Next: "OpenPullRequest",
+        Next: "Review",
+      },
+      // Review answers like Plan: on a fix round (14), BuildTasks needs the reopened task ids.
+      Review: tokenState([quote("review"), quote("--issue"), ISSUE], {
+        TimeoutSeconds: REVIEW_TIMEOUT_SECONDS,
+        Assign: { tasks: expr(`$states.result.exitCode = ${String(WORKER_EXIT.fixRound)} ? [$states.result.tasks] : $tasks`) },
+        Output: expr("{ 'exitCode': $states.result.exitCode }"),
+        Next: "ReviewExit",
+      }),
+      ReviewExit: {
+        Type: "Choice",
+        Choices: [
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ok)}`), Assign: { tries: 0 }, Next: "OpenPullRequest" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.fixRound)}`), Next: "BuildTasks" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.designFlaw)}`), Assign: { tries: 0 }, Next: "Design" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.escalated)}`), Next: "Escalated" },
+        ],
+        Assign: { reason: ESCALATION_REASON.failed },
+        Default: "Escalate",
       },
       ...workerState("OpenPullRequest", [quote("open-pr"), quote("--issue"), ISSUE], [{ exit: WORKER_EXIT.ok, next: "Done" }]),
       Escalate: {

@@ -22,6 +22,10 @@
  * - The states after Proposal (add-build-loop): `design`, `plan` (a waitForTaskToken task that
  *   resumes the execution with the change id and the unfinished task ids), `step --task <id>`,
  *   which prepares the task's next build in the artifact store, and `open-pr`. Each clones afresh.
+ * - Review (add-reviewer): `review`, a waitForTaskToken task like Plan, runs the reviewer on the
+ *   change as built and resumes the execution with `{ exitCode, tasks }`: 0 to open the pull
+ *   request, 14 with the reopened tasks for a fix round, 13 back to Design, 3 escalated. Adopt
+ *   reopens an escalated review's tasks from a fresh clone when it resumes one as a fix round.
  * - Resuming (add-work-item-resume): `command` applies `/abort` and `/resume` with the Step
  *   Functions and ECS clients, and `command --closed` stops a running work item whose issue was
  *   closed (exit 0 either way; a failed StopTask is logged). `intake --resume --execution <arn>` is
@@ -52,12 +56,15 @@ import {
   openPr,
   plan,
   proposal,
+  review,
+  reviewReopener,
   step,
   WORKER_EXIT,
   type ArtifactStore,
   type EcsTasks,
   type Executions,
   type GitIdentity,
+  type ReviewOutcome,
   type StepContext,
   type StepResult,
   type TaskTokens,
@@ -76,9 +83,11 @@ export const AWAIT_APPROVAL_FAILURE = { error: "factory.AwaitApprovalFailed", ca
 export const PLAN_FAILURE = { error: "factory.PlanFailed", cause: "The plan worker task failed; see its log." } as const;
 /** What Adopt reports with SendTaskFailure: fixed text, never an error's message. */
 export const ADOPT_FAILURE = { error: "factory.AdoptFailed", cause: "The intake --resume worker task failed; see its log." } as const;
+/** What Review reports with SendTaskFailure: fixed text, never an error's message. */
+export const REVIEW_FAILURE = { error: "factory.ReviewFailed", cause: "The review worker task failed; see its log." } as const;
 
 /** The states the state machine runs as waitForTaskToken tasks, and what they report on failure. */
-const TOKEN_STATES: Partial<Record<WorkerState, { error: string; cause: string }>> = { "await-approval": AWAIT_APPROVAL_FAILURE, plan: PLAN_FAILURE };
+const TOKEN_STATES: Partial<Record<WorkerState, { error: string; cause: string }>> = { "await-approval": AWAIT_APPROVAL_FAILURE, plan: PLAN_FAILURE, review: REVIEW_FAILURE };
 
 export type WorkerIdentity = GitIdentity;
 
@@ -90,6 +99,7 @@ export interface WorkerRoles {
   testAuthor: Role;
   implementer: Role;
   classifier: Role;
+  reviewer: Role;
 }
 
 export interface WorkerDeps {
@@ -213,6 +223,8 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
     }
     case "plan":
       return runPlan(args, deps, token);
+    case "review":
+      return runReview(args, deps, token);
     case "step": {
       if (args.taskId === undefined) throw new InvalidInput("step needs --task");
       const workItem = await requireWorkItem(deps, issueNumber);
@@ -221,7 +233,7 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
       return reportStep(issueNumber, args.taskId, result, deps);
     }
     case "open-pr":
-      return report(state, issueNumber, await openPr({ db, forge, target }, await requireWorkItem(deps, issueNumber)), deps);
+      return report(state, issueNumber, await openPr({ db, forge, target, store: deps.store }, await requireWorkItem(deps, issueNumber)), deps);
     case "escalate": {
       if (args.reason === undefined) throw new InvalidInput("escalate needs --reason");
       const workItem = await escalateWorkItem({ db, forge, target }, issueNumber, args.reason);
@@ -240,7 +252,10 @@ async function runAdopt(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
   if (token === undefined) throw new InvalidInput(`intake --resume needs the task token in ${ENV.taskToken}`);
   if (args.executionArn === undefined) throw new InvalidInput("intake --resume needs --execution");
   const issue = `issue #${String(args.issueNumber)}`;
-  const adoption = await adopt({ db: deps.db, forge: deps.forge, target: deps.target }, { issueNumber: args.issueNumber, executionArn: args.executionArn });
+  // A fix round after a review escalation reopens tasks in a fresh clone; nothing is cloned otherwise.
+  const reopenReview: NonNullable<Parameters<typeof adopt>[0]["reopenReview"]> = async (ctx, item, reviewAttempt) =>
+    reviewReopener({ repo: await freshClone(deps), home: deps.home, ...committer(deps) })(ctx, item, reviewAttempt);
+  const adoption = await adopt({ db: deps.db, forge: deps.forge, target: deps.target, reopenReview }, { issueNumber: args.issueNumber, executionArn: args.executionArn });
   const output =
     adoption.kind === "entered"
       ? { exitCode: WORKER_EXIT.ok, entry: adoption.entry, changeId: adoption.workItem.changeId, tasks: adoption.tasks }
@@ -346,6 +361,42 @@ async function runPlan(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | un
   await requireTaskTokens(deps).succeed(token.value, JSON.stringify({ exitCode, changeId: workItem.changeId, tasks }));
   token.resumed = true;
   return code;
+}
+
+/**
+ * Review, as a waitForTaskToken task: the execution resumes with `{ exitCode, tasks }`, the
+ * reopened tasks for a fix round (14) and none otherwise. Any error is reported with
+ * SendTaskFailure by runWorker.
+ */
+async function runReview(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | undefined): Promise<number> {
+  if (token === undefined) throw new InvalidInput(`review needs the task token in ${ENV.taskToken}`);
+  const workItem = await requireWorkItem(deps, args.issueNumber);
+  const repo = await freshClone(deps);
+  const { reviewer, classifier } = deps.roles;
+  const outcome = await review(
+    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, reviewer, classifier, store: deps.store, repo, home: deps.home, ...committer(deps) },
+    workItem,
+  );
+  const exitCode = reviewExit(outcome);
+  await requireTaskTokens(deps).succeed(token.value, JSON.stringify({ exitCode, tasks: outcome.kind === "fix-round" ? outcome.tasks : [] }));
+  token.resumed = true;
+  const subject = `review for issue #${String(args.issueNumber)}`;
+  if (outcome.kind === "escalate") deps.err(`factory-worker: ${subject}: work item ${outcome.workItem.changeId} escalated: ${outcome.reason}\n`);
+  else deps.out(`factory-worker: ${subject}: ${outcome.kind}${outcome.kind === "fix-round" ? ` (tasks ${outcome.tasks.join(", ")})` : ""}; work item ${outcome.workItem.changeId} is ${outcome.workItem.state}\n`);
+  return exitCode;
+}
+
+function reviewExit(outcome: ReviewOutcome): number {
+  switch (outcome.kind) {
+    case "approve":
+      return WORKER_EXIT.ok;
+    case "fix-round":
+      return WORKER_EXIT.fixRound;
+    case "design-flaw":
+      return WORKER_EXIT.designFlaw;
+    case "escalate":
+      return WORKER_EXIT.escalated;
+  }
 }
 
 function reportStep(issueNumber: number, taskId: string, result: StepResult, deps: WorkerDeps): number {

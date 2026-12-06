@@ -49,6 +49,24 @@ export interface PullRequest extends NewPullRequest {
   url: string;
 }
 
+/** A review to post on a pull request (add-reviewer): the factory posts `COMMENT` reviews only, never an approval. */
+export interface NewReview {
+  /** The pull request's number. */
+  number: number;
+  body: string;
+  event: "COMMENT";
+}
+
+/** A review on a pull request. */
+export interface PullRequestReview {
+  id: number;
+  /** The reviewer's login. */
+  author: string;
+  body: string;
+  /** GitHub's review state: `COMMENTED` for a `COMMENT` review. */
+  state: string;
+}
+
 export interface Forge {
   /** Rejects with a `not-found` ForgeError when there is no such issue. */
   getIssue(issueNumber: number): Promise<Issue>;
@@ -56,6 +74,8 @@ export interface Forge {
   /** Rejects with a `not-found` ForgeError when there is no such comment. */
   getComment(commentId: number): Promise<IssueComment>;
   branchExists(branch: string): Promise<boolean>;
+  /** The branch's head commit, or undefined when the branch does not exist. */
+  branchHead(branch: string): Promise<string | undefined>;
   /** Creates the branch at the default branch's head; a no-op if the branch exists. */
   createBranch(branch: string): Promise<CreatedBranch>;
   /** Pushes the worktree's branch to the forge's repository. */
@@ -69,6 +89,10 @@ export interface Forge {
   openPullRequest(request: NewPullRequest): Promise<PullRequest>;
   /** The open pull request from `head`, if there is one. */
   findPullRequest(head: string): Promise<PullRequest | undefined>;
+  /** Posts a review on the pull request; rejects with a `not-found` ForgeError when there is no such pull request. */
+  createReview(review: NewReview): Promise<PullRequestReview>;
+  /** Every review on the pull request, oldest first; rejects with a `not-found` ForgeError when there is no such pull request. */
+  listReviews(number: number): Promise<PullRequestReview[]>;
 }
 
 export type ForgeErrorKind = "not-found" | "unauthorized" | "failed";

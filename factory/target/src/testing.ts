@@ -13,14 +13,14 @@ export const TEST_TARGET_CONFIG = {
     unit: "pnpm exec vitest run",
     specValidate: "pnpm exec openspec validate {changeId} --strict --no-interactive",
   },
-  unitTestPath: "app/",
-  coverageTestsDir: "app",
+  unitTestPath: ["app/", "infra/"],
+  coverageTestsDir: ["app", "infra"],
   contracts: "app/contracts/src",
   writable: {
-    "test-author": ["app/*/test/**", "app/e2e/**"],
-    implementer: ["app/*/src/**", "!app/contracts/**", "infra/app-stack.ts", "infra/preview-stack.ts", "infra/app/**"],
+    "test-author": ["app/*/test/**", "infra/test/**"],
+    implementer: ["app/*/src/**", "!app/contracts/**", "infra/src/app-stack.ts", "infra/src/app/**"],
   },
-  budgetUsd: 5,
+  budgetUsd: { "api-key": 5, subscription: 20 },
 } as const satisfies Target;
 
 /** The test target with `overrides` applied, checked by the schema like a loaded one. */

@@ -15,7 +15,7 @@
 import { join } from "node:path";
 import { PlanResult } from "@ceh/factory-artifacts";
 import { closeAttempt, findOpenApproval, listAttempts, listTasks, openAttempt, setWorkItemState, storePlan, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
-import { AttemptFailed, validatePlan, type PlanPaths, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, validatePlan, type PlanPaths, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { changeFiles, changeFolder, currentSpecs, readComplexity, readIfExists } from "./change-files.ts";
 import { lastDesignFlawId } from "./design-flaw.ts";
@@ -31,7 +31,7 @@ export const MAX_PLAN_ATTEMPTS = 3;
 const PLAN: WorkItemState = "plan";
 const BUILD: WorkItemState = "build";
 /** States Plan has finished with; a repeated Plan does nothing for them. */
-const PAST: readonly string[] = [BUILD, "pr-open"];
+const PAST: readonly string[] = [BUILD, "reviewing", "pr-open"];
 
 export interface PlanContext extends HandlerContext {
   runRole: RunRole;
@@ -155,10 +155,11 @@ async function unfinished(ctx: PlanContext, item: WorkItemRow): Promise<string[]
 
 async function escalate(ctx: PlanContext, item: WorkItemRow, used: number, last: RetryEvidence | undefined): Promise<Transition> {
   const reason = last?.reason ?? `no attempts left (${String(used)} used)`;
+  const limit = limitMessage(ctx.planner, last?.reason);
   const summary =
     last?.reason === "auth-mode-mismatch"
       ? "The plan attempt failed with `auth-mode-mismatch`, which is never retried."
-      : `The plan failed ${String(used)} attempts in a row${last === undefined ? "" : `; the last one failed with \`${last.reason}\``}.`;
+      : `The plan failed ${String(used)} attempts in a row${last === undefined ? "" : `; the last one failed with \`${last.reason}\``}.${limit === undefined ? "" : ` ${limit}`}`;
   const body = [`The factory escalated \`${item.changeId}\` to the owner. ${summary}`, ...(last === undefined ? [] : ["Evidence from the last attempt:", renderEvidence(last.evidence)])].join("\n\n");
   return escalateWith(ctx, item, body, `plan escalated after ${String(used)} attempt(s): ${reason}`);
 }

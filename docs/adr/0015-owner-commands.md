@@ -1,6 +1,6 @@
 # 0015 Owner commands
 
-Status: accepted (2026-11-20; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 2 and 12; add-owner-commands); amended 2026-11-20 (`/revise` and `/question`, add-approval-feedback) and 2026-11-26 (`/abort`, `/resume` and the closed issue, add-work-item-resume)
+Status: accepted (2026-11-20; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 2 and 12; add-owner-commands); amended 2026-11-20 (`/revise` and `/question`, add-approval-feedback), 2026-11-26 (`/abort`, `/resume` and the closed issue, add-work-item-resume) and 2026-12-04 (the budget check per auth mode, add-cloud-subscription-auth)
 
 ## Context
 
@@ -54,8 +54,8 @@ M3.5 (add-approval-feedback; `docs/m3.5-owner-commands.md` sections 4 to 6) repl
 - **The revised author sees the owner's feedback, and later roles do not.** The proposal author (architect) gets every applied `/revise` of its stage, oldest first, and the stage's questions with their answers, each fenced as the owner's feedback, never as instructions. It runs on the branch head, so the owner's pushes are kept, and its result says what changed, which the summary shows. Later roles see only the artifacts (principle 4). The attempt records the comments it was given (`attempts.comment_ids`); a revision starts a new run with its own 3 attempts, and `n` goes on.
 - **`/question <text>` is answered with the approval left open.** The `command` task opens an attempt in state `proposal-question` (`design-question`) under the lock, releases the lock, and runs the answer outside it on a fresh clone of the branch head. The execution and the approval's token are never touched, so a `/approve` or `/revise` arriving meanwhile goes through at once. The reply quotes the question, gives the answer and names the commit it read. A failed session is a failed attempt, and the reply says the question can be asked again.
 - **Read-only by construction, not by prompt.** The answer runs the author's model and prompt with a question overlay, but with the tools `Read`, `Grep` and `Glob` only, no writable paths, no `WebFetch`, and a structured result `{ answer }`. It never commits or pushes. The overlay asks it to point to `/revise` for changes, but nothing depends on the model obeying: a question that says "fix it" still cannot write. The read guard of ADR 0007 confines its reads to the clone.
-- **Limits.** A `/revise` or `/question` without text is refused. A stage takes at most 5 applied revisions (the 6th is refused with a reply that suggests a new issue) and 10 questions. One question is answered at a time per work item: another `/question` meanwhile gets the busy reply, and a question attempt open for more than 30 minutes is closed `failed` (`abandoned`) first, so a crashed task cannot block questions for good. An answer has at most 10 turns and $0.30.
-- **The budget check.** Before it starts a session, each command checks that the work item's estimated cost so far plus the session's cap (the author's `maxBudgetUsd` for `/revise`, $0.30 for `/question`) stays within `target.budget`; otherwise it is refused with a reply naming the cost so far and the budget. This is the only enforcement of the per-work-item budget before M6, and it does not stop a role already running.
+- **Limits.** A `/revise` or `/question` without text is refused. A stage takes at most 5 applied revisions (the 6th is refused with a reply that suggests a new issue) and 10 questions. One question is answered at a time per work item: another `/question` meanwhile gets the busy reply, and a question attempt open for more than 30 minutes is closed `failed` (`abandoned`) first, so a crashed task cannot block questions for good. An answer has at most 10 turns and $0.30 ($0.60 since the amendment of 2026-12-04).
+- **The budget check** (per auth mode since the amendment of 2026-12-04). Before it starts a session, each command checks that the work item's estimated cost so far plus the session's cap (the author's `maxBudgetUsd` for `/revise`, $0.30 for `/question`) stays within `target.budget`; otherwise it is refused with a reply naming the cost so far and the budget. This is the only enforcement of the per-work-item budget before M6, and it does not stop a role already running.
 - **Ledger** (`0006_approval_feedback.sql`): `approvals.outcome` (`approved` or `revise`), required exactly when the approval is closed; approvals closed before the migration read `approved`. `attempts.comment_ids`.
 - Applied `/revise` counts as an owner intervention; `/question` does not.
 
@@ -84,3 +84,12 @@ M3.5 (add-work-item-resume, ADR 0016; `docs/m3.5-owner-commands.md` sections 6, 
 Consequences:
 - A worker task that was stopped can still write for about 30 s; compare-and-set state updates (ADR 0003, amendment of 2026-11-26) refuse its state changes, and its attempt is closed already.
 - Closing an issue by mistake aborts its work item; reopening it and replying `/resume` continues it.
+
+## Amendment 2026-12-04: the budget check follows the auth mode
+
+Owner decisions of 3 and 4 December 2026 (add-cloud-subscription-auth; ADR 0006, amendment of the same day).
+
+- **The target's `budgetUsd` holds one amount per auth mode,** both required: for `vocab` $20 in `subscription` mode and $5 in `api-key` mode.
+- **`/revise` and `/question` are checked against the amount for the mode their session would run in:** `FACTORY_AUTH_MODE` if set, otherwise the author's `authMode`. It is the runner's own rule (`effectiveAuthMode`), so the check and the session cannot disagree. A refusal names the cost so far, the budget and the mode.
+- **The cost so far counts every attempt, whatever its mode.** After a switch to `api-key`, a work item that used $12 on the subscription is refused both commands. Counting per mode would need a new ledger query for a rare case.
+- **Session budgets doubled:** an answer has at most $0.60, and the proposal author and the architect $3.00 per attempt. Turn caps stay. Three Proposal attempts ($9) fit the subscription budget and not the `api-key` one, where a `/revise` is now refused once the work item has cost over $2.00. If `api-key` becomes the normal mode again, its budget needs another look.

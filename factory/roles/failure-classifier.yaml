@@ -13,6 +13,6 @@ skills: []
 # Structured output takes a turn of its own: the live test (task 2.13, 2026-11-12) measured 2 turns,
 # so 3 leaves one turn of headroom.
 maxTurns: 3
-maxBudgetUsd: 0.05
+maxBudgetUsd: 0.1
 resultSchema: classification-result
 authMode: subscription

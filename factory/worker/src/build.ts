@@ -31,7 +31,7 @@ import { execFile } from "node:child_process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, posix, relative, sep } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { BuildOutcome, PlanResult, type GatesResult } from "@ceh/factory-artifacts";
+import { BuildOutcome, CodeReviewFinding, PlanResult, type GatesResult } from "@ceh/factory-artifacts";
 import { redact, runGates as defaultRunGates, targetGates, type RunGatesOptions } from "@ceh/factory-gates";
 import {
   AttemptFailed,
@@ -104,6 +104,10 @@ export const BuildInput = z.strictObject({
   coveredSoFar: z.array(z.string()).optional(),
   /** The text of the `/resume` that started the execution, for the first build after it (add-work-item-resume). */
   ownerGuidance: z.string().min(1).optional(),
+  /** In a fix round (add-reviewer): the findings of the review that reopened this task. */
+  reviewFindings: z.array(CodeReviewFinding).optional(),
+  /** In a fix round: the red gate runs in its fix-round form. */
+  fixRound: z.literal(true).optional(),
 });
 export type BuildInput = z.infer<typeof BuildInput>;
 
@@ -314,6 +318,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       changeFiles: await changeFiles(worktree, changeId),
       ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
       ...(input.ownerGuidance === undefined ? {} : { ownerGuidance: input.ownerGuidance }),
+      ...(input.reviewFindings === undefined ? {} : { reviewFindings: input.reviewFindings }),
     });
     try {
       roleResult = await runRole(role, {
@@ -343,6 +348,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       changeId,
       task: { id: task.id, scenarios: task.scenarios, coveredSoFar: input.coveredSoFar },
       mode,
+      ...(input.fixRound === true ? { fixRound: true } : {}),
       secrets,
       ...targetGates(target),
     });

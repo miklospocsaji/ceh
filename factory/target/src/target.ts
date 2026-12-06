@@ -59,21 +59,21 @@ export const TargetSchema = z
       install: command(),
       typecheck: command(),
       lint: command(),
-      /** A Vitest run: the gates append their reporters and `unitTestPath`. */
+      /** A Vitest run: the gates append their reporters and every `unitTestPath`. */
       unit: command(),
       /** `{changeId}` is replaced by the change id. */
       specValidate: command(true),
     }),
-    /** What the unit command runs: its last argument. */
-    unitTestPath: path,
-    /** Where scenario coverage looks for tests when there is no Vitest report. */
-    coverageTestsDir: path,
+    /** What the unit command runs: its last arguments, in this order. */
+    unitTestPath: z.array(path).min(1),
+    /** Where scenario coverage looks for tests when there is no Vitest report: every one of them. */
+    coverageTestsDir: z.array(path).min(1),
     /** The architect's path, which no build role may write. */
     contracts: path,
     /** The writable globs per role name; a `!` glob excludes what it matches. */
     writable: z.record(z.string().regex(NAME, "must be a role name"), z.array(path).min(1)),
-    /** Model spend per work item, in USD. */
-    budgetUsd: z.number().positive(),
+    /** The estimated model cost a work item may reach, in USD, per auth mode (ADR 0006): real money only in `api-key` mode. */
+    budgetUsd: z.strictObject({ "api-key": z.number().positive(), subscription: z.number().positive() }),
   })
   .superRefine((target, ctx) => {
     // A probe file under the contracts path: no role's globs may match it.

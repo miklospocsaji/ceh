@@ -1,23 +1,54 @@
 /**
  * The read-only question mode of an author role (add-approval-feedback design, "Question mode"):
  * the author's name, model, prompt and auth mode, with the question overlay after its prompt, the
- * tools Read, Grep and Glob only, no writable paths, no WebFetch, 10 turns and $0.30, and the
- * structured output `{ answer }`. Read-only comes from the tool list and the empty writable list,
+ * tools Read, Grep and Glob only, no writable paths, no WebFetch, the turn cap and budget of
+ * `factory/roles/overlays/question.yaml` (D9), and the structured output `{ answer }`. Read-only comes from the tool list and the empty writable list,
  * which the runner's path guard enforces, never from the overlay's words; the read guard of
  * ADR 0007 still confines reads to the clone.
  */
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { QuestionAnswer } from "@ceh/factory-artifacts";
-import { RoleConfigSchema, type Role } from "./config.ts";
+import { parse } from "yaml";
+import { z } from "zod";
+import { RoleConfigError, RoleConfigSchema, type Role } from "./config.ts";
 import { fence, overlay, ownerFeedbackSections, ownerText, untrusted, type OwnerFeedback, type PromptArtifact, type PromptIssue } from "./prompt.ts";
 
-/** A question session's turn cap. */
-export const QUESTION_MAX_TURNS = 10;
-/** A question session's budget, in USD. */
-export const QUESTION_BUDGET_USD = 0.3;
+const REPO_ROOT = resolve(import.meta.dirname, "../../..");
+/** The only file that sets a question session's limits. */
+export const QUESTION_LIMITS_FILE = "factory/roles/overlays/question.yaml";
 const READ_TOOLS = ["Read", "Grep", "Glob"];
 
+const QuestionLimits = z.strictObject({
+  maxTurns: z.int().positive(),
+  maxBudgetUsd: z.number().positive(),
+});
+export type QuestionLimits = z.infer<typeof QuestionLimits>;
+
+export interface QuestionRoleOptions {
+  /** The repository root the overlay's YAML is read from; defaults to this repository. */
+  root?: string;
+}
+
+/** `maxTurns` and `maxBudgetUsd` of `factory/roles/overlays/question.yaml`, validated; a RoleConfigError names the file. */
+export function questionLimits(options: QuestionRoleOptions = {}): QuestionLimits {
+  let data: unknown;
+  try {
+    data = parse(readFileSync(join(options.root ?? REPO_ROOT, QUESTION_LIMITS_FILE), "utf8"));
+  } catch (error) {
+    throw new RoleConfigError("question", "config", `${QUESTION_LIMITS_FILE} cannot be read: ${String(error)}`);
+  }
+  const parsed = QuestionLimits.safeParse(data);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new RoleConfigError("question", issue?.path.join(".") || "config", `${QUESTION_LIMITS_FILE}: ${issue?.message ?? "invalid"}`);
+  }
+  return parsed.data;
+}
+
 /** The question mode of `author`, the proposal author or the architect. */
-export function questionRole(author: Role): Role {
+export function questionRole(author: Role, options: QuestionRoleOptions = {}): Role {
+  const { maxTurns, maxBudgetUsd } = questionLimits(options);
   const config = RoleConfigSchema.parse({
     name: author.name,
     model: author.model,
@@ -26,12 +57,12 @@ export function questionRole(author: Role): Role {
     allow: READ_TOOLS,
     writable: [],
     skills: [],
-    maxTurns: QUESTION_MAX_TURNS,
-    maxBudgetUsd: QUESTION_BUDGET_USD,
+    maxTurns,
+    maxBudgetUsd,
     resultSchema: "question-answer",
     authMode: author.authMode,
   });
-  return { ...config, prompt: `${author.prompt}\n\n${overlay("question")}`, schema: QuestionAnswer };
+  return { ...config, prompt: `${author.prompt}\n\n${overlay("question")}`, schema: QuestionAnswer, configFile: QUESTION_LIMITS_FILE };
 }
 
 export interface QuestionPromptInput {

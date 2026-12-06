@@ -10,10 +10,10 @@ export const TARGET_GATES = {
     typecheck: "pnpm typecheck",
     lint: "pnpm lint",
     unit: "pnpm exec vitest run",
-    unitTestPath: "app/",
+    unitTestPath: ["app/"],
     specValidate: "pnpm exec openspec validate {changeId} --strict --no-interactive",
   },
-  coverageTestsDir: "app",
+  coverageTestsDir: ["app"],
 } as const;
 const repoRoot = resolve(import.meta.dirname, "../../../..");
 

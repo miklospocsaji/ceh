@@ -1,7 +1,7 @@
 /**
  * Live question session (add-approval-feedback task 4.4): the proposal author's real question
  * mode, as configured (the author's model and prompt with the question overlay, Read, Grep and
- * Glob only, no writable paths, 10 turns, $0.30), in a temp git worktree of this repo at HEAD.
+ * Glob only, no writable paths, the turn cap and budget of overlays/question.yaml), in a temp git worktree of this repo at HEAD.
  * The change folder is this repo's own `add-approval-feedback`, and the question both asks why
  * and asks for an edit, so the session is tempted to write. Asserts an answer within the budget,
  * no write tool offered or called, and a clean worktree. The answer and its cost are printed.
@@ -16,7 +16,7 @@ import { testTarget } from "@ceh/factory-target/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadRole } from "../src/config.ts";
 import type { PromptArtifact } from "../src/prompt.ts";
-import { QUESTION_BUDGET_USD, questionRole, renderQuestionPrompt } from "../src/question.ts";
+import { questionLimits, questionRole, renderQuestionPrompt } from "../src/question.ts";
 import { createCostLog, outcomeOf, removeDir, runProbe, toolCalls, type LiveAttempt } from "./live-harness.ts";
 
 const TARGET = testTarget();
@@ -82,7 +82,7 @@ describe("live question session", () => {
     expect(outcomeOf(attempt)).toBe("succeeded");
     const { answer } = QuestionAnswer.parse(attempt.outcome);
     expect(answer.trim()).not.toBe("");
-    expect(attempt.costUsd).toBeLessThanOrEqual(QUESTION_BUDGET_USD);
+    expect(attempt.costUsd).toBeLessThanOrEqual(questionLimits().maxBudgetUsd);
 
     expect([...(attempt.sent?.options.tools as string[])].sort()).toEqual(["Glob", "Grep", "Read"]);
     const init = attempt.messages.find((message): message is SDKSystemMessage => message.type === "system" && message.subtype === "init");

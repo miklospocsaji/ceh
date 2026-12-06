@@ -13,7 +13,7 @@ import { loadTarget, repositoryParts, TargetConfigError, type Target } from "@ce
  * The states this worker runs: one per state machine state (add-cloud-proposal-run, add-build-loop),
  * and `command`, which the webhook starts for an owner command (add-owner-commands).
  */
-export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "open-pr", "escalate"] as const;
+export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "review", "open-pr", "escalate"] as const;
 export type WorkerState = (typeof WORKER_STATES)[number];
 
 export const USAGE = [
@@ -28,6 +28,7 @@ export const USAGE = [
   "  design --issue <n>",
   "  plan --issue <n>                    (the task token in FACTORY_TASK_TOKEN)",
   "  step --issue <n> --task <id>",
+  "  review --issue <n>                  (the task token in FACTORY_TASK_TOKEN)",
   "  open-pr --issue <n>",
   `  escalate --issue <n> --reason <${ESCALATION_REASONS.join("|")}>`,
   "",
@@ -44,6 +45,7 @@ const OPTIONS: Record<WorkerState, Partial<Record<OptionName, "optional" | "requ
   design: {},
   plan: {},
   step: { task: "required" },
+  review: {},
   "open-pr": {},
   escalate: { reason: "required" },
 };

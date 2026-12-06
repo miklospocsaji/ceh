@@ -119,13 +119,21 @@ function missingStore(): ArtifactStore {
 }
 
 async function loadRoles(target: Target): Promise<WorkerRoles> {
-  const [architect, designReviewer, planner, testAuthor, implementer, classifier] = await Promise.all(
-    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier"].map((name) => loadRole(name, target)),
+  const [architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(
+    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"].map((name) => loadRole(name, target)),
   );
-  if (architect === undefined || designReviewer === undefined || planner === undefined || testAuthor === undefined || implementer === undefined || classifier === undefined) {
+  if (
+    architect === undefined ||
+    designReviewer === undefined ||
+    planner === undefined ||
+    testAuthor === undefined ||
+    implementer === undefined ||
+    classifier === undefined ||
+    reviewer === undefined
+  ) {
     throw new Error("a role config is missing");
   }
-  return { architect, designReviewer, planner, testAuthor, implementer, classifier };
+  return { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer };
 }
 
 /** SendTaskSuccess and SendTaskFailure with the task role's credentials. */

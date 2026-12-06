@@ -93,6 +93,9 @@ export class FakeGitHubApi {
   readonly branches = new Map<string, string>();
   /** Pull requests, in the order they were opened. */
   readonly pullRequests: ApiPullRequest[] = [];
+  /** Reviews by pull request number, in order. */
+  readonly reviews = new Map<number, { id: number; body: string; event: string }[]>();
+  #nextReviewId = 7_000_001;
   /** The installation tokens issued so far, in order. */
   readonly issuedTokens: IssuedToken[] = [];
   intercept: Intercept | undefined;
@@ -214,6 +217,24 @@ export class FakeGitHubApi {
       const pr: ApiPullRequest = { number: this.#nextPullNumber++, head: branch, base, title, body: typeof body === "string" ? body : "", state: "open" };
       this.pullRequests.push(pr);
       return json(201, this.#pullJson(pr));
+    }
+
+    const reviews = /^(POST|GET) \/pulls\/(\d+)\/reviews$/.exec(route);
+    if (reviews) {
+      const number = Number(reviews[2]);
+      if (!this.pullRequests.some((pr) => pr.number === number)) return notFound();
+      const reviewJson = (review: { id: number; body: string; event: string }) => ({
+        id: review.id,
+        user: { login: FAKE_BOT_LOGIN, type: "Bot" },
+        body: review.body,
+        state: review.event === "COMMENT" ? "COMMENTED" : review.event === "APPROVE" ? "APPROVED" : "CHANGES_REQUESTED",
+      });
+      if (reviews[1] === "GET") return json(200, (this.reviews.get(number) ?? []).map(reviewJson));
+      const { body, event } = request.body as { body?: unknown; event?: unknown };
+      if (typeof body !== "string" || typeof event !== "string") return json(422, { message: "Validation Failed" });
+      const review = { id: this.#nextReviewId++, body, event };
+      this.reviews.set(number, [...(this.reviews.get(number) ?? []), review]);
+      return json(200, reviewJson(review));
     }
 
     if (route === "GET /pulls") {

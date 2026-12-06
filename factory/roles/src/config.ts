@@ -97,6 +97,8 @@ export interface Role extends RoleConfig {
   /** The system prompt: `factory/roles/<role>.md`, with any frontmatter stripped. */
   prompt: string;
   schema: z.ZodType;
+  /** The repository-relative file that sets `maxTurns` and `maxBudgetUsd` (D9); `factory/roles/<role>.yaml` when unset. */
+  configFile?: string;
 }
 
 export class RoleConfigError extends Error {
@@ -149,7 +151,7 @@ export async function loadRole(name: string, target: Target, options: LoadRoleOp
   const prompt = fill(name, "prompt", stripFrontmatter(await readText(name, "prompt", root, promptPath)), values);
   const schema = resultSchemas[config.resultSchema];
   if (schema === undefined) throw new RoleConfigError(name, "resultSchema", "unknown result schema");
-  return { ...config, prompt, schema };
+  return { ...config, prompt, schema, configFile: configPath };
 }
 
 function checked(name: string, data: unknown): RoleConfig {

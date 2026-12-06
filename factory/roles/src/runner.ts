@@ -83,6 +83,12 @@ export interface WorkItem {
   ownerGuidance?: OwnerComment;
   /** The attempt every message of the session is recorded into; otherwise the role's open attempt. */
   attemptId?: string;
+  /**
+   * A read-only folder outside the worktree the session may also read (add-reviewer: the
+   * reviewer's input folder). The read guard accepts it, and the SDK gets it as an additional
+   * directory so the session reads there without a prompt.
+   */
+  inputDir?: string;
 }
 
 /** The shape of the SDK's `query`, so tests can inject a stub. */
@@ -138,10 +144,11 @@ export function createRunner(options: RunnerOptions): RunRole {
             },
             {
               matcher: "Read|Grep|Glob",
-              hooks: [createReadGuard({ role: role.name, worktree: item.worktree })],
+              hooks: [createReadGuard({ role: role.name, worktree: item.worktree, inputDir: item.inputDir })],
             },
           ],
         },
+        ...(item.inputDir === undefined ? {} : { additionalDirectories: [item.inputDir] }),
         sandbox: sandboxFor(role, item),
         env: credential === undefined ? baseEnv : { ...baseEnv, [auth.credential]: credential },
         abortController,
@@ -200,7 +207,7 @@ function sandboxFor(role: Role, item: WorkItem): NonNullable<Options["sandbox"]>
 }
 
 /** FACTORY_AUTH_MODE if set, otherwise the role's config. The value is not echoed, in case a secret was set there by mistake. */
-function effectiveAuthMode(role: Role, env: Record<string, string | undefined>): RoleConfig["authMode"] {
+export function effectiveAuthMode(role: Pick<Role, "authMode">, env: Record<string, string | undefined>): RoleConfig["authMode"] {
   const override = env["FACTORY_AUTH_MODE"];
   if (override === undefined) return role.authMode;
   if (override === "api-key" || override === "subscription") return override;

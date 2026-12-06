@@ -10,7 +10,8 @@ import type { Target } from "@ceh/factory-target";
 /**
  * The states a work item moves through. After `proposal-approved`, a `small` change goes to
  * `plan`, and the others through `design` (with `design-review` for `medium`, or
- * `awaiting-design-approval` for `large`) first.
+ * `awaiting-design-approval` for `large`) first. After `build` comes `reviewing` (add-reviewer):
+ * a fix round goes back to `build`, a design flaw to `design`, an approving review to `pr-open`.
  */
 export type WorkItemState =
   | "intake"
@@ -22,6 +23,7 @@ export type WorkItemState =
   | "awaiting-design-approval"
   | "plan"
   | "build"
+  | "reviewing"
   | "pr-open"
   | "escalated";
 

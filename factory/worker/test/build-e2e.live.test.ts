@@ -10,7 +10,7 @@
  * container refuses a repository owned by another user, so the container copies it to its own
  * `/tmp` and then execs the real entry point; in the cloud the clone URL is GitHub's.
  *
- * Api-key mode, with the roles' own budgets ($1.00 and $1.50). Needs Docker and ANTHROPIC_API_KEY
+ * Api-key mode, with the roles' own budgets. Needs Docker and ANTHROPIC_API_KEY
  * in .env.local. The cost, the turns and the wall time of each role are printed for the task's
  * record.
  */
