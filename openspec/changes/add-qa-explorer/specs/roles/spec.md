@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: QA explorer only browses and reads
-The `qa-explorer` role SHALL have Read and the browser tools of its two browser servers, one per viewport, each pre-approved by name, and no other tool: no Edit, Write, Bash, WebFetch or Agent, and no browser tool that runs a script in the page. It SHALL have no writable paths. Its screenshots SHALL be written by the browser servers into a folder the runner gives them, outside any clone.
+The `qa-explorer` role SHALL have Read and the browser tools of its two browser servers, one per viewport, each pre-approved by name, and no other tool: no Edit, Write, Bash, WebFetch or Agent, and no browser tool that runs a page script or returns headers, storage or config. Pages SHALL register no tools. It SHALL have no writable paths. Its screenshots SHALL be written by the browser servers into a folder the runner gives them, outside any clone.
 
 #### Scenario: QA explorer cannot write files
 - **WHEN** the QA explorer tries to write a file with Write
@@ -12,7 +12,7 @@ The `qa-explorer` role SHALL have Read and the browser tools of its two browser 
 - **THEN** its tools are Read and the browser tools it pre-approves by name only, and none of them is Bash, WebFetch, Edit, Write or Agent
 
 #### Scenario: QA explorer cannot run page scripts
-- **WHEN** the QA explorer calls `browser_evaluate` or `browser_run_code` on either browser server
+- **WHEN** the QA explorer calls `browser_evaluate` or `browser_run_code_unsafe` on either browser server
 - **THEN** the call is denied, and nothing runs in the page
 
 ### Requirement: QA explorer runs only in the QA container
@@ -38,7 +38,7 @@ The QA explorer's input SHALL be the issue, `proposal.md`, the delta specs, the 
 - **THEN** the read is denied, naming the role
 
 ### Requirement: The browser reaches only the target's origins
-The QA explorer's browser SHALL load only the origins the target lists for its `test` environment. A request, navigation or redirect to any other origin, and any `file:` URL, SHALL be blocked. The list SHALL come from the target config, never from the session or the page.
+The QA explorer's browser SHALL load only the origins the target lists for its `test` environment. A request, navigation or redirect to any other origin or to an IP address, any WebSocket or WebRTC connection outside them, and any `file:` URL, SHALL be blocked. The list SHALL come from the target config, never from the session or the page.
 
 #### Scenario: Navigation outside the origins is blocked
 - **WHEN** a page on `https://test.vocab.logtion.app` links to `https://example.com` and the QA explorer follows it
@@ -47,6 +47,10 @@ The QA explorer's browser SHALL load only the origins the target lists for its `
 #### Scenario: Redirect outside the origins is blocked
 - **WHEN** a request to an allowed origin answers with a redirect to `http://169.254.170.2/`
 - **THEN** the browser loads nothing from the redirect's target
+
+#### Scenario: WebRTC outside the origins is blocked
+- **WHEN** a page on an allowed origin opens a WebRTC connection whose STUN or TURN server is an IP address outside the origins
+- **THEN** no packet of it leaves the browser
 
 #### Scenario: File URL is blocked
 - **WHEN** the QA explorer navigates to `file:///proc/self/environ`
@@ -89,7 +93,7 @@ A target's `test` environment SHALL list its allowed origins, and the target SHA
 
 #### Scenario: vocab's QA origins load
 - **WHEN** the target `vocab` is loaded
-- **THEN** its allowed origins are `https://test.vocab.logtion.app`, `https://api.test.vocab.logtion.app`, `https://vocab-test.auth.eu-central-1.amazoncognito.com` and `https://cognito-idp.eu-central-1.amazonaws.com`, its viewports are `desktop` and `mobile`, and QA signs in
+- **THEN** its allowed origins are `https://test.vocab.logtion.app`, `https://api.test.vocab.logtion.app`, `https://vocab-test.auth.eu-central-1.amazoncognito.com`, `https://cognito-idp.eu-central-1.amazonaws.com` and `https://d2tpstq7myhvzo.cloudfront.net`, its viewports are `desktop` and `mobile`, and QA signs in
 
 #### Scenario: Origin with a path is refused
 - **WHEN** a target lists the origin `https://test.vocab.logtion.app/app`
@@ -136,8 +140,8 @@ The QA image SHALL be built from the worker image with the Playwright MCP server
 - **THEN** its Playwright MCP server and Chromium are the pinned versions, and it holds no secret
 
 ### Requirement: QA boundaries hold in Fargate
-The QA container's boundaries SHALL be checked in a Fargate task of its own task definition: the allowed origins, the blocked `file:` URLs, the confined reads, and an environment that holds the model credential and the QA login and no other credential.
+The QA container's boundaries SHALL be checked in a Fargate task of its own task definition: the allowed origins, the blocked WebRTC and `file:` URLs, the confined reads, and an environment that holds the model credential and the QA login and no other credential.
 
 #### Scenario: QA boundaries hold on Fargate
 - **WHEN** the QA boundary check runs in a Fargate task of the QA task definition
-- **THEN** a navigation to a disallowed origin and to a `file:` URL load nothing, a read of `/proc/self/environ` is denied, and the task's environment holds no factory credential besides the model credential and the QA login
+- **THEN** a navigation to a disallowed origin and to a `file:` URL load nothing, a WebRTC connection to an IP address sends nothing, a read of `/proc/self/environ` is denied, and the task's environment holds no factory credential besides the model credential and the QA login

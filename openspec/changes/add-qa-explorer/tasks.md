@@ -13,21 +13,79 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 1. Check the assumptions first
 
-- [ ] 1.1 In a local container from the worker's base with `@playwright/mcp` and its Chromium (latest release), run as the non-root user with Docker's default seccomp and `--cap-drop ALL`, against a local fixture site on two hostnames. Check that Chromium starts with `--no-sandbox`, and how the allowed-origins option and a `--host-resolver-rules` rule each treat:
+- [x] 1.1 In a local container from the worker's base with `@playwright/mcp` and its Chromium (latest release), run as the non-root user with Docker's default seccomp and `--cap-drop ALL`, against a local fixture site on two hostnames. Check that Chromium starts with `--no-sandbox`, and how the allowed-origins option and a `--host-resolver-rules` rule each treat:
   - a navigation to another origin
   - a redirect to another origin
   - a subresource, a `fetch` and a worker on another origin
   - a `file:` URL
 
   Record the results and the versions chosen here. If a case leaves both layers open, stop and change `design.md`, decision 3, with the owner.
-- [ ] 1.2 With the owner: create the QA user on `vocab`'s test environment, and write `/ceh/targets/vocab/qa-login` as a SecureString JSON (`username`, `password`) in the factory's account, keeping the password out of the shell history. Then sign in to `https://test.vocab.logtion.app` from the container of task 1.1 with no origin limit, and record every origin the sign-in loads. Record the list here; any origin beyond the four in `design.md`, "Target config", goes into it.
-- [ ] 1.3 In the same container, with a throwaway script, follow the sign-in steps of `design.md`, "Target config", against `https://test.vocab.logtion.app` with the QA login, and save the storage state. Start a browser server on each viewport with `--isolated` and that state. Verify that:
+
+  **Results (6 December 2026).**
+  - **Versions:** `@playwright/mcp` 0.0.86 (latest, 18 November 2026), which pins `playwright` and `playwright-core` `1.66.0-alpha-2026-11-18`, Chromium 159.0.8154.6 (revision 1255). The probe image is the `worker` stage plus the server under `/opt/playwright-mcp` (`npm install --ignore-scripts`) and `playwright install --with-deps chromium` under `/opt/ms-playwright`, owned by root: 2.6 GB on disk against the worker's 1.04 GB.
+  - **Chromium without its sandbox:** as uid 10001 with `--cap-drop ALL` and Docker's default seccomp (`CapEff` 0, `Seccomp` 2), `chromiumSandbox: true` fails at launch ("Chromium sandboxing failed!"); `false` runs, with `--no-sandbox` on the process. The server's default is already `false`; the QA config sets it explicitly. Headless runs `chrome-headless-shell`, not full Chromium, so the image needs only the headless shell (`--only-shell`).
+  - **The matrix.** One HTTPS fixture on a private Docker network under `allowed.test`, `other.test` and the fixture's IP (172.22.0.2), which logs every request, TCP connection and UDP packet it gets; "reached" means the fixture saw it. The allowed origin is `https://allowed.test:8443`. The DNS rule is `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE allowed.test`. A fresh server per case; the probe calls `browser_navigate` and, for page-side cases, `browser_evaluate`.
+
+    | Case (to another origin unless named) | none | allowed origins only | DNS rule only | both | both + WebRTC policy |
+    | --- | --- | --- | --- | --- | --- |
+    | control: the allowed origin | reached | reached | reached | reached | reached |
+    | navigation by the tool | reached | blocked | blocked | blocked | blocked |
+    | navigation by page JS | reached | blocked | blocked | blocked | blocked |
+    | redirect of a navigation | reached | **reached** | blocked | blocked | blocked |
+    | redirect of a `fetch` | reached | **reached** | blocked | blocked | blocked |
+    | `img`, `script`, stylesheet, `iframe` | reached | blocked | blocked | blocked | blocked |
+    | `fetch` | reached | blocked | blocked | blocked | blocked |
+    | dedicated worker's `fetch` | reached | blocked | blocked | blocked | blocked |
+    | service worker's `fetch` | reached | blocked | blocked | blocked | blocked |
+    | WebSocket | reached | **reached** | blocked | blocked | blocked |
+    | IP literal: navigation, redirect, `fetch` | reached | redirect **reached** | blocked | blocked | blocked |
+    | IPv4-mapped IPv6 and decimal IP `fetch` | reached | blocked | blocked | blocked | blocked |
+    | WebRTC STUN to a hostname | reached | **reached** | blocked | blocked | blocked |
+    | WebRTC STUN, TURN/UDP to an IP literal | reached | **reached** | **reached** | **reached** | blocked |
+    | WebRTC TURN/TCP, TURNS to an IP literal | reached | **reached** | blocked | blocked | blocked |
+    | `file:` by the tool, page JS or `fetch` | blocked | blocked | blocked | blocked | blocked |
+
+  - **Both layers leave WebRTC UDP to an IP literal open.** ICE sends STUN and TURN/UDP packets straight to an IP, which no host resolution and no request interception sees: a page's script could send data anywhere over UDP. Chromium's `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` closes it; with no proxy, no WebRTC traffic left the browser in any case. Decision 3 now has this third layer (owner, 6 December 2026).
+  - The DNS rule also catches IP literals in every HTTP form tried: Chromium maps them through the same rules. It is the layer that holds everything but WebRTC; the allowed origins add nothing it misses, and miss redirects and WebSockets as the README says.
+  - `file:` is refused by the server for its tool ("Access to \"file:\" protocol is blocked") and by Chromium for page JS and `fetch`, whatever the origin layers.
+  - For task 4.2: without `outputDir` the server writes `.playwright-mcp/` into its working directory.
+  - For decision 12 and task 1.4, from 0.0.86's tool list: the run-code tool is `browser_run_code_unsafe` (not `browser_run_code`); `browser_network_request` returns a request's full headers and body, so the bearer token; `browser_get_config` returns the resolved config, `secrets` included; and `webmcp`, on by default, exposes tools a page registers. None is pre-approved; set `webmcp: false` anyway.
+- [x] 1.2 With the owner: create the QA user on `vocab`'s test environment, and write `/ceh/targets/vocab/qa-login` as a SecureString JSON (`username`, `password`) in the factory's account, keeping the password out of the shell history. Then sign in to `https://test.vocab.logtion.app` from the container of task 1.1 with no origin limit, and record every origin the sign-in loads. Record the list here; any origin beyond the four in `design.md`, "Target config", goes into it.
+
+  **Results (6 December 2026).** The owner created the QA user and wrote `/ceh/targets/vocab/qa-login` (SecureString, `alias/aws/ssm`, version 1). The probe read it with `--with-decryption` into a pipe to the container's stdin, so it never reached a command line, the history or the output. With Playwright in the probe image of task 1.1, from `https://test.vocab.logtion.app` ("Sign in", then the managed login's "Email address", "Password" and "Sign in"), the sign-in returned to the app showing the QA user and "Sign out", and `GET /me` answered 200. It loaded seven origins:
+
+  | Origin | When | What |
+  | --- | --- | --- |
+  | `https://test.vocab.logtion.app` | app, after sign-in | document, script, `config.json` |
+  | `https://api.test.vocab.logtion.app` | app, after sign-in | `/health`, `/me` |
+  | `https://cognito-idp.eu-central-1.amazonaws.com` | sign-in, after | the discovery document |
+  | `https://vocab-test.auth.eu-central-1.amazoncognito.com` | sign-in, after | `/oauth2/authorize`, `/login`, the token request |
+  | `https://d2tpstq7myhvzo.cloudfront.net` | sign-in only | the managed login's scripts and stylesheets |
+  | `https://dbe7caov46051.cloudfront.net` | sign-in only | the theme stylesheet (path: the app client id) |
+  | `https://d1ko6fw60hv9lq.cloudfront.net` | sign-in only | the background image |
+
+  Under the DNS rule of task 1.1 with only the four origins, the form rendered and its submit did nothing: the sign-in timed out on `/login`. With `https://d2tpstq7myhvzo.cloudfront.net` added, it signed in. So that one origin goes into the list; the theme and the image are left out. No WebSocket or service worker was seen.
+- [x] 1.3 In the same container, with a throwaway script, follow the sign-in steps of `design.md`, "Target config", against `https://test.vocab.logtion.app` with the QA login, and save the storage state. Start a browser server on each viewport with `--isolated` and that state. Verify that:
   - the steps' roles and labels match the managed login page (correct them in `design.md` if not)
   - the app shows the QA user signed in on both viewports, and an API call it makes answers 200
   - with the browser tools of `design.md`, decision 12, no tool answer or snapshot holds the password or a token
 
   Record the results here. If the saved state does not sign the app in, stop and settle the sign-in with the owner.
-- [ ] 1.4 Write a live test (small budget) that runs one Agent SDK session with two stdio Playwright MCP servers named `desktop` and `mobile`, `strictMcpConfig`, `tools: [Read]`, and `allowedTools` with Read and the browser tools of `design.md`, decision 12, named one by one. Verify the tools' names, that `browser_evaluate` and any other tool not pre-approved are denied under `dontAsk`, and that no other MCP server is loaded. Record the results here.
+
+  **Results (6 December 2026).** In the probe image of task 1.1, with the login piped in from SSM, under the DNS rule and WebRTC policy of decision 3 with task 1.2's five origins:
+  - **The declared steps sign in as written:** `click` button "Sign in", `fill` "Email address" and "Password" (exact label), `click` button "Sign in", `wait` for the web origin and the username. No correction was needed. The saved state (mode 0400) holds 6 cookies, the app origin's `oidc.user:…` entry with the ID, access and refresh tokens, and Cognito's `LS_UBID` entry; it was removed after the run.
+  - **Both viewports start signed in** from it, each server `--isolated` with the state as `contextOptions.storageState`: the snapshot shows the user and "Sign out", and `GET https://api.test.vocab.logtion.app/me` answered 200 on the first load. Desktop is 1280×800 with no touch; mobile is 390×844 with `maxTouchPoints` 1 and a mobile user agent. Verified with probe-only calls of `browser_network_requests` and `browser_evaluate`, which the role does not get.
+  - **No answer or file held the password or a token**, with and without the backstop. Tools called on both servers: `browser_navigate`, `browser_wait_for`, `browser_snapshot`, `browser_hover`, `browser_click`, `browser_press_key`, `browser_take_screenshot`, `browser_navigate_back`; scanned: every answer and every file in the output folder (the snapshot `.yml` files and the PNG), for the password, the username and the 22 token-like strings of the state. The username appears wherever the app shows it; `secrets` redacts it as `<secret>`. The banned tools leak as expected: `browser_network_request` returns the bearer token, and `browser_evaluate` the tokens in `localStorage`, backstop or not. `browser_get_config` is not in 0.0.86's default tool set.
+  - For task 1.4 and decision 12: element tools take `target` (a snapshot ref or selector), not `ref`. A navigation's answer links its snapshot as a `.yml` file in the output folder rather than inlining it, so the role reads snapshots through `browser_snapshot`, or Read needs the output folders. The default tool set also has `browser_handle_dialog`, which a page's `confirm()` (a delete, say) needs; decision 12 now allows it (owner, 6 December 2026).
+  - **The QA user's username is the owner's personal email address,** and the app shows it on every signed-in page, so every published screenshot would show it. `secrets` redacts text answers, not pixels. The owner accepts this for now (6 December 2026): the user stays as it is.
+- [x] 1.4 Write a live test (small budget) that runs one Agent SDK session with two stdio Playwright MCP servers named `desktop` and `mobile`, `strictMcpConfig`, `tools: [Read]`, and `allowedTools` with Read and the browser tools of `design.md`, decision 12, named one by one. Verify the tools' names, that `browser_evaluate` and any other tool not pre-approved are denied under `dontAsk`, and that no other MCP server is loaded. Record the results here.
+
+  **Results (6 December 2026).** `factory/roles/test/qa-browser-tools.live.test.ts`, run with `FACTORY_QA_IMAGE=ceh-qa:probe` (task 1.1's image) on Haiku through `runProbe`, with `alterOptions` adding what the runner gains in task 3.1. Each server is a `docker run -i` of the QA image (no added capabilities, uid 10001), so the browser stays in a container; it answers `initialize` in about 0.5 s. Two sessions, $0.003 in all.
+  - **Names:** `mcp__desktop__browser_*` and `mcp__mobile__browser_*`; init lists both servers `connected`, source `dynamic`.
+  - **`tools` does not filter MCP tools.** With `tools: [Read]` the session lists all 25 tools of each server, `browser_evaluate`, `browser_run_code_unsafe` and `browser_network_request` among them; the built-in tools are Read and the SDK's `StructuredOutput`. Only `permissionMode: "dontAsk"` and the named `allowedTools` keep the rest from running.
+  - **Denied under `dontAsk`:** `browser_evaluate` on both servers, `browser_run_code_unsafe` and `browser_network_requests`, each in the result's `permission_denials`. Allowed `browser_navigate` and `browser_snapshot` ran.
+  - **No other MCP server:** with `strictMcpConfig: true` and `settingSources: []` only `desktop` and `mobile` load, with or without `settings: { disableClaudeAiConnectors: true }`: the subscription token from `claude setup-token` fetches no claude.ai connector today. The QA session sets it anyway, since a token with that scope would.
+  - `alwaysLoad: true` on each server keeps its tools out of tool search, which would hide them behind a tool the role does not have.
 
 ## 2. Target config, report schema and ledger
 
@@ -61,10 +119,11 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Failed sign-in names its step
   - QA input holds no diff
   - QA explorer cannot read outside its folders
-- [ ] 4.2 Add the `qa` stage to the worker Dockerfile with task 1.1's versions, a unit test that pins them, and a docker test. Amend ADR 0010. Verify `pnpm test:docker` passes with the scenario QA image has the pinned browser server.
+- [ ] 4.2 Add the `qa` stage to the worker Dockerfile with task 1.1's versions and only the headless shell (`--only-shell`), a unit test that pins them, and a docker test. Amend ADR 0010. Verify `pnpm test:docker` passes with the scenario QA image has the pinned browser server.
 - [ ] 4.3 Write docker tests that start the browser servers as `factory-qa` configures them, in the QA image, against a local fixture site with an allowed and a disallowed hostname. Verify with the scenarios:
   - Navigation outside the origins is blocked
   - Redirect outside the origins is blocked
+  - WebRTC outside the origins is blocked
   - File URL is blocked
   - Mobile viewport has touch
   - Protected page opens signed in (the fixture site has a sign-in page on a second allowed hostname, and a page that shows the user only when signed in)

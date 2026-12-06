@@ -14,7 +14,7 @@ What this change builds on:
 
 Checked on 6 December 2026:
 
-- **`vocab` signs in through Cognito managed login**, at `vocab-test.auth.eu-central-1.amazoncognito.com` (`infra/src/app/auth.ts` on `master` at `c3f8fd6`). QA's origins must include that domain. The login page may load assets from other hosts; task 1.2 records what a sign-in needs.
+- **`vocab` signs in through Cognito managed login**, at `vocab-test.auth.eu-central-1.amazoncognito.com` (`infra/src/app/auth.ts` on `master` at `c3f8fd6`). QA's origins must include that domain. The login page's own scripts come from `d2tpstq7myhvzo.cloudfront.net`, which the sign-in needs too (task 1.2).
 - **`vocab`'s web app** (`app/web/src/auth.ts`) uses `oidc-client-ts` with the Cognito issuer (`https://cognito-idp.eu-central-1.amazonaws.com/<pool id>`) as its authority. The browser fetches the discovery document from there, so the issuer's origin is a QA origin too. Sign-in is the code flow through the managed login. The tokens are kept in the web origin's `localStorage`, and API calls send the access token as a bearer token. A browser whose `localStorage` holds them is signed in.
 - **`vocab`'s auth work item is merged** (#34, #35), so QA signs in from the start. No QA user exists yet.
 - **Playwright MCP 0.0.86's README:**
@@ -25,7 +25,6 @@ Checked on 6 December 2026:
 
 Not yet checked. Each is a task in group 1, before anything is built:
 
-- How the allowed origins and a host resolver rule each hold against navigations, redirects, subresources and `file:` URLs.
 - Whether declared sign-in steps sign in to vocab's managed login, and whether the saved state makes the app signed in on both viewports.
 - Whether one Agent SDK session can use two stdio MCP servers, and how their tools are named.
 - Whether Chromium, launched by the server without its own sandbox, runs in a Fargate task with no added capabilities.
@@ -76,7 +75,12 @@ Work item states: `deploying-test` → `qa` → `pr-open`. A fix round goes `qa`
    - Rejected: a comment after the deploy and another after QA. QA follows within minutes.
 2. **One session, two browser servers.** The session gets two stdio Playwright MCP servers, `desktop` and `mobile`, each with its own browser. Touch and the mobile user agent are set when the browser context is created, so one browser can't switch between viewports. Tools are named `mcp__desktop__browser_*` and `mcp__mobile__browser_*`.
    - Rejected: one session per viewport. That means twice the start-up and twice the prompt, for a 60-turn budget the doc sets per session. It stays the fallback (D9).
-3. **The origins are enforced twice.** The browser servers get the target's origins as allowed origins. Chromium also gets `--host-resolver-rules` that resolve every host but the origins' hosts to nothing. The second layer is DNS-level, so it also covers redirects, subresources, workers and `fetch`, whatever the server's filter does. `file:` URLs are blocked by the servers. The README confirms the first layer is no boundary; task 1.1 shows which layer stops what.
+3. **The origins are enforced in three ways** (task 1.1, owner, 6 December 2026):
+   - **The DNS rule is the boundary.** Chromium gets `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE <host>, …` for the origins' hosts. It blocked every HTTP case of task 1.1: navigations and redirects, subresources, `fetch`, dedicated and service workers, WebSockets, and IP literals in every form tried (dotted, IPv4-mapped IPv6, decimal), which Chromium maps through the same rules.
+   - **WebRTC off the network.** ICE sends STUN and TURN/UDP packets to an IP address with no host resolution and no request interception, so both other layers let them through (task 1.1). Chromium gets `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`; with no proxy, no WebRTC traffic leaves the browser.
+   - **The allowed origins**, the server's own filter, as defence in depth and for its clear refusal of a tool navigation. Alone it misses redirects, WebSockets and WebRTC, as its README says.
+
+   `file:` URLs are refused by the servers for their tools and by Chromium for page scripts, whatever the other layers. Task 4.3 and the Fargate boundary check (task 9.2) test the three together.
    - Rejected: a proxy, which would be one more process in the container for the same effect.
 4. **The QA task signs in; the model never does.** Before the session, `factory-qa` launches its own Chromium through Playwright, with the same origin limits, and follows the target's declared sign-in steps ("Target config"). It saves the storage state (cookies and `localStorage`, with the tokens) to a file, mode 0400, outside both read roots. Then it closes that browser. Both browser servers start `--isolated` with that state, so each has its own in-memory copy, and the session finds the app signed in. The password is typed on the Cognito origin, which the app's JavaScript can't read, and it is not used again.
    - The steps are data in `target.yaml`: a start URL, then `click`, `fill` and `wait` steps naming elements by role or label, with `{username}` and `{password}` only as fill values. `targets/` stays config only (owner, 6 December 2026), and no target code takes part in the sign-in.
@@ -94,7 +98,13 @@ Work item states: `deploying-test` → `qa` → `pr-open`. A fix round goes `qa`
 
     Then it copies the named screenshots to `qa-evidence/<32 hex random>/<viewport>-<k>.png` and links them in the comment. Names are the worker's, not the agent's.
 11. **QA's files have their own prefix**, so a build task can't forge a report ("Files of a QA run", below).
-12. **Browser tools are pre-approved one by one.** `qa-explorer.yaml` allows each browser tool it needs on both servers (navigate, back, snapshot, click, type, fill form, select, hover, press key, wait, screenshot, file upload). It leaves out `browser_evaluate` and `browser_run_code`, which would let the model read the tokens from `localStorage` into the transcript, and tools that save the storage state. Under `dontAsk` anything else is denied. As a backstop, the servers get the login as `secrets` and `code` and `state` as `redactUrlParams`, so an echo is redacted.
+12. **Browser tools are pre-approved one by one.** `qa-explorer.yaml` allows each browser tool it needs on both servers (navigate, back, snapshot, click, type, fill form, select, hover, press key, wait, screenshot, file upload, and handle dialog, which a page's `confirm()` needs, owner, 6 December 2026). It leaves out, by Playwright MCP 0.0.86's names (task 1.1):
+    - `browser_evaluate` and `browser_run_code_unsafe`, which would let the model read the tokens from `localStorage` into the transcript (the second runs code in the server's process)
+    - `browser_network_request`, which returns a request's full headers, the bearer token among them
+    - `browser_get_config`, which returns the resolved config, `secrets` included
+    - tools that save the storage state
+
+    Under `dontAsk` anything else is denied. The servers also get `webmcp: false`, so a page cannot register tools of its own. As a backstop, the servers get the login as `secrets` and `code` and `state` as `redactUrlParams`, so an echo is redacted.
 13. **Both browsers start signed in, and signed-out scenarios come last.** QA can't sign in again after it signs out, so the prompt checks signed-out behaviour last on each viewport. A scenario it can't reach that way is `blocked`, with a note.
     - Rejected: a third, signed-out browser. It would add a third set of tools to a 60-turn session for a few scenarios.
 
@@ -112,13 +122,13 @@ Work item states: `deploying-test` → `qa` → `pr-open`. A fix round goes `qa`
 
 ### The QA task
 
-`factory-qa --change <id>` is the entry point of a new Dockerfile stage, `qa`, built `FROM worker`. It adds `@playwright/mcp` under `/opt/playwright-mcp` with `npm install --ignore-scripts`, and the Chromium of the Playwright version that server pins, under `/opt/ms-playwright` with its system libraries. Both are owned by root, and a unit test pins both versions.
+`factory-qa --change <id>` is the entry point of a new Dockerfile stage, `qa`, built `FROM worker`. It adds `@playwright/mcp` under `/opt/playwright-mcp` with `npm install --ignore-scripts`, and the Chromium headless shell of the Playwright version that server pins (`--only-shell`: headless runs it, not full Chromium), under `/opt/ms-playwright` with its system libraries. Both are owned by root, and a unit test pins both versions.
 
 1. **Refuse** to start with any credential `factory-build` refuses. The model credential and `FACTORY_QA_LOGIN` are allowed.
 2. **Read** `next.json` and the input. Write the input folder (mode 0444 files, 0555 folders) and an empty working folder.
 3. **Sign in**, if the target's QA signs in (decision 4). Save the state to `<home>/qa-state.json` (mode 0400). On a failed step, upload the step's screenshot and the outcome `login-failed`, and exit 0 without a session.
-4. **Write each server's config:** viewport, `isMobile` and `hasTouch` for `mobile`, headless, `--isolated` with the storage state, the allowed origins, the host resolver rule, `--no-sandbox` for Chromium, an output folder per viewport, and the backstop `secrets` and `redactUrlParams` (decision 12).
-5. **Run the session** through the runner with `container: "qa"`: the role's YAML, the two servers as `mcpServers`, `strictMcpConfig`, `settingSources: []` (there is no project to load), and `sandbox: { enabled: false }`. It has no Bash, and the container is the boundary.
+4. **Write each server's config:** viewport, `isMobile` and `hasTouch` for `mobile`, headless, `--isolated` with the storage state, the allowed origins, the host resolver rule and the WebRTC policy (decision 3), `chromiumSandbox: false`, `webmcp: false`, an output folder per viewport (without one the server writes into its working folder), and the backstop `secrets` and `redactUrlParams` (decision 12).
+5. **Run the session** through the runner with `container: "qa"`: the role's YAML, the two servers as `mcpServers` with `alwaysLoad: true`, `strictMcpConfig`, `settingSources: []` (there is no project to load), `settings: { disableClaudeAiConnectors: true }`, and `sandbox: { enabled: false }`. It has no Bash, and the container is the boundary. `tools` does not filter MCP tools, so every tool of both servers is listed, and `dontAsk` with the named `allow` list is what denies the rest (task 1.4).
 6. **Upload** `messages.jsonl`, the PNG files of both output folders, `report.json` if the result parsed, then `outcome.json` (`{ passed, reason?, detail? }`), and exit 0. Remove the state file and the session's folders. A crash leaves no outcome; the state machine retries the task twice, then CheckQA counts a failed attempt with `no-outcome`.
 
 The task uses 2 vCPU and 4 GB, in the build security group, which the ledger doesn't admit. It has a 60-minute timeout. Its secrets are the auth mode's model credential and `/ceh/targets/<name>/qa-login`, a SecureString JSON `{ "username", "password" }`.
@@ -163,6 +173,7 @@ environments:
       - https://api.test.vocab.logtion.app
       - https://vocab-test.auth.eu-central-1.amazoncognito.com
       - https://cognito-idp.eu-central-1.amazonaws.com
+      - https://d2tpstq7myhvzo.cloudfront.net   # the managed login's scripts (task 1.2)
 qa:
   viewports: [desktop, mobile]
   # Run by the QA task before the session, never by the model. The credential is in ceh's
@@ -177,7 +188,9 @@ qa:
       - wait: { origin: https://test.vocab.logtion.app, text: "{username}" }
 ```
 
-`qa` is required; without `login`, QA runs signed out. Task 1.2 may add origins that the login page needs, and task 1.3 settles the steps' names against the real page.
+`qa` is required; without `login`, QA runs signed out. Task 1.3 settles the steps' names against the real page.
+
+The login page also loads a theme stylesheet and a background image from two other CloudFront hosts. They are left out: without them the page is unstyled and the sign-in still works (task 1.2). The managed login's hosts are Cognito's, not the target's, and can change with a Cognito release; a sign-in that breaks on one fails at a named step ("Risks").
 
 ### Infrastructure
 
@@ -207,6 +220,7 @@ qa:
 - **[Agent-written JavaScript in a browser without its own sandbox]** A renderer exploit could read the container's environment: the model credential and the QA login. → It is the risk ADR 0011 accepts for the build container, with the QA login added. That login is a throwaway user on `test`, and the new ADR records it.
 - **[Allowed origins as a filter only]** → The host resolver rule is the boundary. Task 1.1 tests both layers, and the cloud boundary check (task 9.2) tests them on Fargate.
 - **[Screenshots are public]** They show `test`'s data and the QA user's pages, on a public pull request. → `test` holds no personal data, and the QA user is a throwaway. The path is random, and objects expire after 180 days.
+- **[The QA user's username is the owner's email address]** `vocab` shows it on every signed-in page, so every published screenshot shows it; `secrets` redacts text, not pixels (task 1.3). → Accepted by the owner for now (6 December 2026). A user with a non-personal address needs only a new parameter value.
 - **[60 turns for two viewports may be too few]** → The limit names its file (D9). The fallback is one session per viewport.
 - **[A fix round holds `test` for an hour]** → Decision 5. `/status` and the waiting comment name the holder.
 - **[A flaky page fails a scenario]** → `flaky` counts as `infra`, so the round deploys again once, then escalates.
@@ -223,4 +237,4 @@ qa:
 
 ## Open Questions
 
-- The pinned versions of `@playwright/mcp` and its Chromium, chosen in task 1.1 from the latest release that passes it.
+- None for the versions: task 1.1 chose `@playwright/mcp` 0.0.86, with Playwright `1.66.0-alpha-2026-11-18` and Chromium 159.0.8154.6 (revision 1255), the latest release. Its Playwright is an alpha; a final 1.66 can replace it in a later change that reruns task 1.1's probe.
