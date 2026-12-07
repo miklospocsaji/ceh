@@ -113,6 +113,28 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
       });
     });
 
+    describe("listComments", () => {
+      it("lists every comment on the issue, posted or seeded, oldest first, with its author", async () => {
+        const h = setup();
+        h.addIssue({ number: 12, title: "Import Kindle vocab.db", body: "x", state: "open" });
+        h.addIssue({ number: 13, title: "Another", body: "x", state: "open" });
+        expect(await h.forge.listComments(12)).toEqual([]);
+        h.addComment({ id: 2_481_516_402, issueNumber: 12, author: "miklospocsaji", body: "/status" });
+        await h.forge.comment(12, "QA report\n\n<!-- factory-qa: 41 -->");
+        await h.forge.comment(13, "elsewhere");
+
+        const comments = await h.forge.listComments(12);
+        expect(comments.map((comment) => comment.body)).toEqual(["/status", "QA report\n\n<!-- factory-qa: 41 -->"]);
+        expect(comments[0]).toMatchObject({ id: 2_481_516_402, issueNumber: 12, author: "miklospocsaji" });
+        expect(comments[1]?.author.endsWith("[bot]")).toBe(true);
+      });
+
+      it("rejects a missing issue with a not-found ForgeError", async () => {
+        const h = setup();
+        await expect(h.forge.listComments(404)).rejects.toMatchObject({ kind: "not-found" });
+      });
+    });
+
     describe("getComment", () => {
       it("returns the comment's id, issue number, author and body", async () => {
         const h = setup();

@@ -73,6 +73,7 @@ async function main(argv: string[]): Promise<number> {
   // Only `step` uses the store; the other states run without one.
   const store = storeFromEnv(process.env) ?? missingStore();
   const taskToken = process.env[ENV.taskToken];
+  const qaEvidenceUrl = process.env[ENV.qaEvidenceUrl];
   // Read once; no child process (git, openspec, the role session) needs them.
   Reflect.deleteProperty(process.env, ENV.privateKey);
   Reflect.deleteProperty(process.env, DATABASE_URL_VAR);
@@ -103,6 +104,7 @@ async function main(argv: string[]): Promise<number> {
       executions: executions(process.env[STATE_MACHINE_VAR]),
       ecsTasks: ecsTasks(),
       ...(taskToken === undefined ? {} : { taskToken }),
+      ...(qaEvidenceUrl === undefined ? {} : { qaEvidenceUrl }),
       out,
       err,
     });
@@ -119,8 +121,8 @@ function missingStore(): FileStore {
 }
 
 async function loadRoles(target: Target): Promise<WorkerRoles> {
-  const [architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(
-    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"].map((name) => loadRole(name, target)),
+  const [architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer, qaExplorer] = await Promise.all(
+    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer", "qa-explorer"].map((name) => loadRole(name, target)),
   );
   if (
     architect === undefined ||
@@ -129,11 +131,12 @@ async function loadRoles(target: Target): Promise<WorkerRoles> {
     testAuthor === undefined ||
     implementer === undefined ||
     classifier === undefined ||
-    reviewer === undefined
+    reviewer === undefined ||
+    qaExplorer === undefined
   ) {
     throw new Error("a role config is missing");
   }
-  return { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer };
+  return { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer, qaExplorer };
 }
 
 /** SendTaskSuccess and SendTaskFailure with the task role's credentials. */

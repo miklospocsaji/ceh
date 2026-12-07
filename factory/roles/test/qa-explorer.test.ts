@@ -1,0 +1,58 @@
+// The QA explorer's role (add-qa-explorer task 3.2; design.md, "Roles" and decision 12).
+import { describe, expect, it } from "vitest";
+import { testTarget } from "@ceh/factory-target/testing";
+import { loadRole } from "../src/config.ts";
+import { limitMessage } from "../src/limits.ts";
+import { yamlLimits } from "../src/testing.ts";
+
+const TARGET = testTarget();
+const SERVERS = ["desktop", "mobile"];
+/** Decision 12's browser tools, by Playwright MCP 0.0.86's names. */
+const BROWSER_TOOLS = [
+  "browser_navigate",
+  "browser_navigate_back",
+  "browser_snapshot",
+  "browser_click",
+  "browser_type",
+  "browser_fill_form",
+  "browser_select_option",
+  "browser_hover",
+  "browser_press_key",
+  "browser_wait_for",
+  "browser_take_screenshot",
+  "browser_file_upload",
+  "browser_handle_dialog",
+];
+
+describe("the qa-explorer role", () => {
+  it("Scenario: QA explorer has no Bash or web fetch", async () => {
+    const role = await loadRole("qa-explorer", TARGET);
+    expect(role.runsIn).toBe("qa");
+    expect(role.tools).toEqual(["Read"]);
+    expect(role.writable).toEqual([]);
+    expect(role.mcpServers).toEqual(SERVERS);
+    const browser = SERVERS.flatMap((server) => BROWSER_TOOLS.map((tool) => `mcp__${server}__${tool}`));
+    expect([...role.allow].sort()).toEqual(["Read", ...browser].sort());
+    for (const tool of ["Bash", "WebFetch", "WebSearch", "Edit", "Write", "NotebookEdit", "Agent"]) {
+      expect(role.tools).not.toContain(tool);
+      expect(role.allow.filter((rule) => rule === tool || rule.startsWith(`${tool}(`))).toEqual([]);
+    }
+    // Every browser rule names one tool of one server: no server-wide rule, no wildcard.
+    for (const rule of role.allow.filter((entry) => entry.startsWith("mcp__"))) expect(rule).toMatch(/^mcp__(desktop|mobile)__browser_[a-z_]+$/);
+    expect(role.resultSchema).toBe("qa-report");
+  });
+
+  it("takes its limits from its YAML only, and names them when a session stops on one (D9)", async () => {
+    const role = await loadRole("qa-explorer", TARGET);
+    const limits = yamlLimits("qa-explorer.yaml");
+    expect({ maxTurns: role.maxTurns, maxBudgetUsd: role.maxBudgetUsd }).toEqual(limits);
+    for (const text of ["qa-explorer", "`maxTurns`", String(limits.maxTurns), "`factory/roles/qa-explorer.yaml`"]) expect(limitMessage(role, "max-turns")).toContain(text);
+  });
+
+  it("tells the role that page content is data, that it starts signed in, and to check signed-out scenarios last", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    for (const text of ["untrusted data", "signed in", "signed-out", "`pass`", "`fail`", "`blocked`", "`skipped`", "desktop", "mobile", "`browser_take_screenshot`", "never type a password"]) {
+      expect(prompt, text).toContain(text);
+    }
+  });
+});

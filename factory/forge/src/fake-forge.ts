@@ -162,6 +162,11 @@ export class FakeForge implements Forge {
     return Promise.resolve({ ...found });
   }
 
+  listComments(issueNumber: number): Promise<IssueComment[]> {
+    if (!this.#issues.has(issueNumber)) return Promise.reject(notFound(issueNumber));
+    return Promise.resolve(this.issueComments(issueNumber));
+  }
+
   async branchExists(branch: string): Promise<boolean> {
     return (await this.#headOf(branch)) !== undefined;
   }

@@ -1,18 +1,18 @@
 /**
  * The test deploy's worker states (add-test-deploy tasks 4.1, 4.3, 4.5 and 4.6): `runWorker` for
- * `acquire-test`, `prepare-test` and `check-test`, on the deploy fixture's bare remote, ledger,
- * store and fake Step Functions client.
+ * `acquire-test`, `prepare-test` and `check-test`, and `check-qa` (add-qa-explorer task 7.1), on
+ * the deploy fixture's bare remote, ledger, store and fake Step Functions client.
  */
 import { DeployInput } from "@ceh/factory-artifacts";
 import { environmentStatus, findWorkItemByIssue, LedgerRecorder } from "@ceh/factory-ledger";
-import { ACQUIRED_OUTPUT, deployInputKey, deployOutcomeKey, synthOutcomeKey, TEST_ENVIRONMENT } from "@ceh/factory-orchestrator";
+import { ACQUIRED_OUTPUT, deployInputKey, deployOutcomeKey, qaMessagesKey, qaOutcomeKey, qaReportKey, synthOutcomeKey, TEST_ENVIRONMENT } from "@ceh/factory-orchestrator";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createFakeRoleRunner, type FakeStep } from "../../orchestrator/test/fake-role-runner.ts";
 import { BOT } from "../../orchestrator/test/work-item-fixture.ts";
 import { classified } from "../../orchestrator/test/build-harness.ts";
 import { changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "../../orchestrator/test/deploy-fixture.ts";
-import { ACQUIRE_TEST_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
+import { ACQUIRE_TEST_FAILURE, CHECK_QA_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
 
 const f = useDeployFixture("worker_test_deploy");
 
@@ -20,11 +20,11 @@ let role: Role;
 let roles: WorkerRoles;
 
 beforeAll(async () => {
-  const names = ["proposal-author", "architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"] as const;
-  const [proposalAuthor, architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(names.map((name) => loadRole(name, TARGET)));
-  if (!proposalAuthor || !architect || !designReviewer || !planner || !testAuthor || !implementer || !classifier || !reviewer) throw new Error("a role config is missing");
+  const names = ["proposal-author", "architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer", "qa-explorer"] as const;
+  const [proposalAuthor, architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer, qaExplorer] = await Promise.all(names.map((name) => loadRole(name, TARGET)));
+  if (!proposalAuthor || !architect || !designReviewer || !planner || !testAuthor || !implementer || !classifier || !reviewer || !qaExplorer) throw new Error("a role config is missing");
   role = proposalAuthor;
-  roles = { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer };
+  roles = { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer, qaExplorer };
 });
 
 async function run(argv: string[], overrides: Partial<WorkerDeps> = {}, steps: FakeStep[] = []): Promise<{ code: number; out: string; err: string }> {
@@ -150,7 +150,7 @@ describe("factory-worker check-test", { timeout: 60_000 }, () => {
     const { code } = await run(["check-test", "--issue", "40"], { fetch, ...clock() });
 
     expect(code).toBe(WORKER_EXIT.ok);
-    expect(await stateOf(40)).toBe("pr-open");
+    expect(await stateOf(40)).toBe("qa");
   });
 
   it("exits 22 on a first infra failure, and 3 on the second", async () => {
@@ -184,5 +184,68 @@ describe("factory-worker escalate frees test", { timeout: 60_000 }, () => {
     expect(await stateOf(40)).toBe("escalated");
     expect((await status()).holder?.issueNumber).toBe(41);
     expect(f.tokens.successes.map((success) => success.taskToken)).toEqual(["token-40", "token-41"]);
+  });
+});
+
+describe("factory-worker check-qa", { timeout: 60_000 }, () => {
+  const PASSED = JSON.stringify({ passed: true, log: "" });
+  const EVIDENCE = { qaEvidenceUrl: "https://d1234abcd.cloudfront.net" };
+  const CLEAN = {
+    verdict: "clean",
+    scenarios: ["Thing is shown", "Thing is listed", "Thing is renamed on mobile"].flatMap((scenario) =>
+      ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", steps: ["open"], screenshots: [], note: "" })),
+    ),
+    findings: [],
+  };
+
+  /** #40 deployed and smoke-checked: in `qa`, QA attempt 1 open. */
+  async function inQa(): Promise<void> {
+    await reviewedWorkItem(f, 40);
+    await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+    await run(["prepare-test", "--issue", "40"]);
+    const { commit } = DeployInput.parse(JSON.parse(await f.store.get(deployInputKey(changeIdOf(40), 1))));
+    await f.store.put(synthOutcomeKey(changeIdOf(40), 1), PASSED);
+    await f.store.put(deployOutcomeKey(changeIdOf(40), 1), PASSED);
+    let now = 0;
+    const smoke = { fetch: () => Promise.resolve(Response.json({ commit })), now: () => now, sleep: (ms: number) => ((now += ms), Promise.resolve()) };
+    expect((await run(["check-test", "--issue", "40"], smoke)).code).toBe(WORKER_EXIT.ok);
+    expect(await stateOf(40)).toBe("qa");
+  }
+
+  it("answers its token with exit 0 and no tasks on a clean report, and exits 0", async () => {
+    await inQa();
+    await f.store.put(qaMessagesKey(changeIdOf(40), 1), "");
+    await f.store.put(qaReportKey(changeIdOf(40), 1), JSON.stringify(CLEAN));
+    await f.store.put(qaOutcomeKey(changeIdOf(40), 1), JSON.stringify({ passed: true }));
+
+    const { code, out } = await run(["check-qa", "--issue", "40"], { taskToken: "token-qa", ...EVIDENCE });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain("clean");
+    expect(f.tokens.successes.at(-1)).toEqual({ taskToken: "token-qa", output: JSON.stringify({ exitCode: 0, tasks: [] }) });
+    expect(await stateOf(40)).toBe("pr-open");
+  });
+
+  it("answers 23 for a retry, with no tasks", async () => {
+    await inQa();
+    await f.store.put(qaOutcomeKey(changeIdOf(40), 1), JSON.stringify({ passed: false, reason: "error", detail: "the session failed" }));
+
+    const { code } = await run(["check-qa", "--issue", "40"], { taskToken: "token-qa", ...EVIDENCE });
+
+    expect(code).toBe(WORKER_EXIT.qaRetry);
+    expect(f.tokens.successes.at(-1)).toEqual({ taskToken: "token-qa", output: JSON.stringify({ exitCode: 23, tasks: [] }) });
+  });
+
+  it("refuses to run without its task token, and fails the task with a fixed cause without the evidence URL", async () => {
+    await inQa();
+    const missing = await run(["check-qa", "--issue", "40"], EVIDENCE);
+    expect(missing.code).toBe(WORKER_EXIT.invalid);
+    expect(missing.err).toContain("FACTORY_TASK_TOKEN");
+
+    const unset = await run(["check-qa", "--issue", "40"], { taskToken: "token-qa" });
+    expect(unset.code).toBe(WORKER_EXIT.error);
+    expect(unset.err).toContain("FACTORY_QA_EVIDENCE_URL");
+    expect(f.tokens.failures).toEqual([{ taskToken: "token-qa", ...CHECK_QA_FAILURE }]);
+    expect(await stateOf(40)).toBe("qa");
   });
 });

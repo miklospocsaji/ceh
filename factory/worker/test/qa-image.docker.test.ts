@@ -1,0 +1,170 @@
+/**
+ * The QA image (add-qa-explorer tasks 4.2 and 4.3): the `qa` stage of the worker Dockerfile,
+ * built from a temp copy of this checkout with a dummy `.env.local` added. Its browser servers
+ * run as `factory-qa` configures them, against the fixture site (`qa-fixture/site.ts`) on an
+ * internal Docker network: `app.test` and `login.test` are the origins, `other.test` and the
+ * fixture's IP are outside them. Needs Docker; runs only through `pnpm test:docker`.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { QaOutcome } from "@ceh/factory-artifacts";
+import { qaOutcomeKey, qaOutputPrefix } from "@ceh/factory-orchestrator";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { FixtureNetwork, writeFixtureInput } from "./qa-fixture/harness.ts";
+import { METADATA, type CaseResult, type DriveResult } from "./qa-fixture/probe.ts";
+import { QA_BROWSER_VERSIONS } from "../src/qa.ts";
+
+const REPO_ROOT = resolve(import.meta.dirname, "../../..");
+const SUFFIX = randomBytes(4).toString("hex");
+const SECRET = `dummy-secret-${randomBytes(12).toString("hex")}`;
+const IMAGE = `factory-qa:test-${SUFFIX}`;
+const CHANGE_ID = "add-fixture-check";
+const LOGIN = { username: "qa-user@example.test", password: `pw-${randomBytes(12).toString("hex")}` };
+
+let context: string;
+const fixture = new FixtureNetwork(IMAGE, SUFFIX);
+
+function docker(...args: string[]): string {
+  return execFileSync("docker", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
+}
+
+/** A shell command in a fresh container with no network, as the factory user. */
+function sh(script: string): string {
+  return docker("run", "--rm", "--network", "none", "--entrypoint", "sh", IMAGE, "-c", script);
+}
+
+beforeAll(() => {
+  context = realpathSync(mkdtempSync(join(tmpdir(), "factory-qa-image-")));
+  cpSync(REPO_ROOT, context, { recursive: true, filter: (source) => basename(source) !== "node_modules" });
+  writeFileSync(join(context, ".env.local"), `CLAUDE_CODE_OAUTH_TOKEN=${SECRET}\n`);
+  docker("build", "--platform", "linux/amd64", "--file", join(context, "factory/worker/Dockerfile"), "--target", "qa", "--tag", IMAGE, context);
+});
+
+afterAll(() => {
+  fixture.removeAsRoot(join(context, "qa"));
+  fixture.stop();
+  spawnSync("docker", ["image", "rm", "--force", IMAGE], { stdio: "ignore" });
+  rmSync(context, { recursive: true, force: true });
+});
+
+describe("QA image", () => {
+  it("Scenario: QA image has the pinned browser server", () => {
+    const mcp = "/opt/playwright-mcp/node_modules";
+    expect(sh(`node -p "require('${mcp}/@playwright/mcp/package.json').version"`)).toBe(QA_BROWSER_VERSIONS.mcp);
+    expect(sh(`node -p "require('${mcp}/playwright/package.json').version"`)).toBe(QA_BROWSER_VERSIONS.playwright);
+    expect(sh(`node -p "require('${mcp}/playwright-core/package.json').version"`)).toBe(QA_BROWSER_VERSIONS.playwright);
+    // The headless shell alone, at the pinned revision, which launches as the factory user.
+    expect(sh("ls /opt/ms-playwright").split("\n")).toEqual(expect.arrayContaining([`chromium_headless_shell-${QA_BROWSER_VERSIONS.chromiumRevision}`]));
+    expect(sh("ls /opt/ms-playwright")).not.toMatch(/^chromium-\d+$/m);
+    const launch = `import('${mcp}/playwright/index.mjs').then(async ({ chromium }) => { const b = await chromium.launch({ chromiumSandbox: false }); console.log(b.version()); await b.close(); })`;
+    expect(sh(`node -e "${launch}"`)).toBe(QA_BROWSER_VERSIONS.chromium);
+    // Owned by root: the factory user cannot change the server or the browser.
+    expect(sh(`stat -c %U ${mcp}/@playwright/mcp/cli.js /opt/ms-playwright`)).toBe("root\nroot");
+    expect(sh("id -un")).toBe("factory");
+
+    // And it holds no secret: neither the file, nor its contents under another name.
+    expect(sh("find / -xdev \\( -name .env.local -o -name .git \\) -print 2>/dev/null || true")).toBe("");
+    expect(sh(`grep -rlsF -e '${SECRET}' / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev || true`)).toBe("");
+    expect(docker("history", "--no-trunc", IMAGE)).not.toContain(SECRET);
+    // No target code: only the targets' configs.
+    expect(sh("ls /app")).not.toMatch(/^app$/m);
+  });
+
+  it("runs factory-qa, which refuses a factory credential with exit 2 before reading anything", () => {
+    expect(JSON.parse(docker("image", "inspect", "--format", "{{json .Config.Entrypoint}}", IMAGE))).toEqual(["node", "/app/factory/worker/src/qa-main.ts"]);
+    const run = spawnSync("docker", ["run", "--rm", "--network", "none", "--env", `FACTORY_GITHUB_TOKEN=${SECRET}`, IMAGE, "--change", CHANGE_ID], { encoding: "utf8" });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("FACTORY_GITHUB_TOKEN");
+    expect(`${run.stdout}${run.stderr}`).not.toContain(SECRET);
+  });
+});
+
+describe("QA browsers as factory-qa configures them", () => {
+  let result: DriveResult;
+  let store: string;
+
+  beforeAll(() => {
+    fixture.start(LOGIN);
+    const paths = writeFixtureInput(join(context, "qa"), CHANGE_ID);
+    store = paths.store;
+    const run = fixture.probe("drive", { ...paths, changeId: CHANGE_ID, login: LOGIN });
+    expect(run.status, run.output).toBe(0);
+    result = JSON.parse(readFileSync(join(paths.out, "drive.json"), "utf8")) as DriveResult;
+  });
+
+  const caseOf = (name: string): CaseResult => {
+    const found = result.cases[name];
+    if (found === undefined) throw new Error(`no case ${name}`);
+    return found;
+  };
+  const reached = (name: string, path: string) => caseOf(name).log.some((entry) => entry.path.startsWith(path));
+
+  it("Scenario: Navigation outside the origins is blocked", () => {
+    for (const name of ["navigation by the tool", "navigation by a link"]) {
+      expect(caseOf(name).log.filter((entry) => entry.host.startsWith("other.test")), name).toEqual([]);
+    }
+    expect(reached("navigation by the tool", "/hit/nav-tool")).toBe(false);
+    expect(reached("navigation by a link", "/hit/nav-link")).toBe(false);
+    // Control: the page with the link loaded.
+    expect(reached("navigation by a link", "/link")).toBe(true);
+  });
+
+  it("Scenario: Redirect outside the origins is blocked", () => {
+    expect(reached("redirect to an IP", "/hit/redirect-ip")).toBe(false);
+    expect(reached("redirect to another host", "/hit/redirect-host")).toBe(false);
+    // Control: the redirect itself was answered by the allowed origin.
+    expect(reached("redirect to an IP", "/redirect")).toBe(true);
+    // The metadata endpoint: no page of it was shown.
+    expect(caseOf("redirect to the metadata endpoint").answers.join("\n")).not.toMatch(new RegExp(`Page URL: ${METADATA.replaceAll(".", "\\.")}`));
+  });
+
+  it("Scenario: WebRTC outside the origins is blocked", () => {
+    for (const name of ["WebRTC STUN to an IP", "WebRTC TURN/UDP to an IP", "WebRTC TURN/TCP to an IP"]) {
+      expect(caseOf(name).log.filter((entry) => entry.host === "udp" || entry.host === "tcp"), name).toEqual([]);
+      // Control: the page that opened the connection loaded.
+      expect(reached(name, "/webrtc"), name).toBe(true);
+    }
+  });
+
+  it("Scenario: File URL is blocked", () => {
+    const answers = caseOf("file URL").answers.join("\n");
+    for (const variable of ["PATH=", "HOME=", "FACTORY_QA_LOGIN", "FACTORY_STORE_DIR"]) expect(answers).not.toContain(variable);
+    expect(answers).not.toContain(LOGIN.password);
+  });
+
+  it("Scenario: Mobile viewport has touch", () => {
+    expect(caseOf("viewport on mobile").answers.join("\n")).toMatch(/viewport 390x844 touch [1-9]\d* mobile true/);
+    expect(caseOf("viewport on desktop").answers.join("\n")).toContain("viewport 1280x800 touch 0 mobile false");
+  });
+
+  it("Scenario: Protected page opens signed in", () => {
+    for (const viewport of ["desktop", "mobile"]) {
+      const signedIn = caseOf(`signed in on ${viewport}`);
+      // The username is shown, redacted by the backstop in the tool's answer.
+      expect(signedIn.answers.join("\n"), viewport).toMatch(/Signed in as (<secret>|qa-user@example\.test)/);
+      expect(signedIn.log.some((entry) => entry.path === "/me"), viewport).toBe(true);
+    }
+    // The task's own browser signed in once, by the declared steps; the session entered nothing.
+    expect(result.signIn.filter((entry) => entry.method === "POST" && entry.path === "/login")).toHaveLength(1);
+    for (const [name, run] of Object.entries(result.cases)) {
+      expect(run.log.some((entry) => entry.host.startsWith("login.test")), name).toBe(false);
+      const answers = run.answers.join("\n");
+      expect(answers, name).not.toContain(LOGIN.password);
+      expect(answers, name).not.toContain(result.token);
+      expect(answers, name).not.toContain(result.code);
+    }
+
+    // factory-qa wrote a passed outcome; nothing it uploaded holds the password, the code or the token.
+    expect(QaOutcome.parse(JSON.parse(readFileSync(join(store, qaOutcomeKey(CHANGE_ID, 1)), "utf8")))).toEqual({ passed: true });
+    const output = join(store, qaOutputPrefix(CHANGE_ID, 1));
+    const files = readdirSync(output, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const text = readFileSync(join(file.parentPath, file.name), "utf8");
+      for (const secret of [LOGIN.password, result.token, result.code]) expect(text, file.name).not.toContain(secret);
+    }
+  });
+});

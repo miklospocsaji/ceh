@@ -1,0 +1,469 @@
+// `factory-qa --change <id>` (add-qa-explorer task 4.1; design.md, "The QA task", steps 1 to 6),
+// with a fake runner, a fake sign-in browser and an FsStore.
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import type { HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
+import { QaOutcome, type QaInput, type QaReport } from "@ceh/factory-artifacts";
+import { qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaReportKey, qaScreenshotKey } from "@ceh/factory-orchestrator";
+import { AttemptFailed, createRunner, loadRole, type McpServerConfig, type Recorder, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
+import type { LoginElement, Target } from "@ceh/factory-target";
+import { testTarget } from "@ceh/factory-target/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fakeQuery, success } from "../../roles/test/fake-session.ts";
+import { FACTORY_CREDENTIALS } from "../src/build.ts";
+import { chromiumArgs, QA_EXIT, runQa, serverConfig, type LaunchSignIn, type QaDeps, type SignInBrowser } from "../src/qa.ts";
+import { onOrigins } from "../src/qa-browser.ts";
+import { FsStore } from "../src/store.ts";
+
+const CHANGE_ID = "add-trajectories";
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const LOGIN = { username: "qa@example.com", password: "correct-horse-battery-staple" };
+const TOKEN = "eyJhbGciOiJSUzI1NiJ9.access-token-of-the-qa-user.signature";
+const SCENARIOS = ["Trajectory is created", "Trajectory is renamed"];
+
+let tmp: string;
+let home: string;
+let store: FsStore;
+
+beforeEach(() => {
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "factory-qa-")));
+  home = join(tmp, "home");
+  store = new FsStore(join(tmp, "store"));
+});
+
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function qaInput(overrides: Partial<QaInput> = {}): QaInput {
+  return {
+    target: "vocab",
+    changeId: CHANGE_ID,
+    attempt: 1,
+    commit: COMMIT,
+    web: "https://test.vocab.logtion.app",
+    issue: { number: 44, title: "Trajectories", body: "Create, list, rename and delete trajectories." },
+    proposal: "# Proposal\n\nTrajectories.\n",
+    specs: [{ capability: "trajectories", content: `## ADDED Requirements\n\n#### Scenario: ${SCENARIOS[0] ?? ""}\n\n#### Scenario: ${SCENARIOS[1] ?? ""}\n` }],
+    scenarios: SCENARIOS,
+    ...overrides,
+  };
+}
+
+async function writeInput(input: QaInput = qaInput()): Promise<void> {
+  await store.put(qaNextKey(CHANGE_ID), JSON.stringify({ attempt: input.attempt }));
+  await store.put(qaInputKey(CHANGE_ID, input.attempt), JSON.stringify(input));
+}
+
+function report(): QaReport {
+  return {
+    verdict: "clean",
+    scenarios: SCENARIOS.flatMap((scenario) => (["desktop", "mobile"] as const).map((viewport) => ({ scenario, viewport, status: "pass" as const, steps: ["Opened the app"], screenshots: [`${viewport}.png`], note: "" }))),
+    findings: [],
+  };
+}
+
+/** A sign-in browser that records what it was asked, fails at `failAt` (a label or name), and saves a state holding the token. */
+class FakeSignIn implements SignInBrowser {
+  readonly calls: string[] = [];
+  closed = false;
+  readonly failAt: string | undefined;
+  constructor(failAt?: string) {
+    this.failAt = failAt;
+  }
+  private check(element: LoginElement): void {
+    const name = "label" in element ? element.label : element.name;
+    if (name === this.failAt) throw new Error(`locator.fill: Timeout 30000ms exceeded waiting for getByLabel('${name}', { exact: true })`);
+  }
+  goto(url: string) {
+    this.calls.push(`goto ${url}`);
+    return Promise.resolve();
+  }
+  click(element: LoginElement) {
+    this.calls.push(`click ${JSON.stringify(element)}`);
+    this.check(element);
+    return Promise.resolve();
+  }
+  fill(element: LoginElement, value: string) {
+    this.calls.push(`fill ${JSON.stringify(element)} ${value === LOGIN.password ? "<password>" : value}`);
+    this.check(element);
+    return Promise.resolve();
+  }
+  waitFor(wait: { origin?: string | undefined; text?: string | undefined }) {
+    this.calls.push(`wait ${JSON.stringify(wait)}`);
+    return Promise.resolve();
+  }
+  screenshot(path: string) {
+    writeFileSync(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    return Promise.resolve();
+  }
+  saveState(path: string) {
+    const state = { cookies: [{ name: "XSRF", value: "cookie-value-of-the-sign-in" }], origins: [{ origin: "https://test.vocab.logtion.app", localStorage: [{ name: "oidc.user", value: JSON.stringify({ access_token: TOKEN }) }] }] };
+    writeFileSync(path, JSON.stringify(state));
+    return Promise.resolve();
+  }
+  close() {
+    this.closed = true;
+    return Promise.resolve();
+  }
+}
+
+interface Session {
+  role: Role;
+  item: WorkItem;
+  servers: Record<string, McpServerConfig>;
+  /** Each server's config file, read while the session ran. */
+  configs: Record<string, Record<string, unknown>>;
+  /** The input folder's files, relative to it, as the session saw them. */
+  inputFiles: string[];
+  workFiles: string[];
+  stateExisted: boolean;
+}
+
+interface Run {
+  code: number;
+  out: string;
+  err: string;
+  sessions: Session[];
+  launches: { origins: readonly string[]; chromiumArgs: readonly string[] }[];
+  browser: FakeSignIn;
+}
+
+interface RunOptions {
+  env?: Record<string, string | undefined>;
+  target?: Target;
+  failAt?: string;
+  /** What the fake session does: it may write screenshots into the output folders and return a result or throw. */
+  act?: (session: Session) => unknown;
+  createRunRole?: QaDeps["createRunRole"];
+}
+
+function files(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
+    .sort();
+}
+
+async function qa(options: RunOptions = {}): Promise<Run> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const sessions: Session[] = [];
+  const launches: Run["launches"] = [];
+  const browser = new FakeSignIn(options.failAt);
+  const launchSignIn: LaunchSignIn = (launch) => {
+    launches.push(launch);
+    return Promise.resolve(browser);
+  };
+  const deps: QaDeps = {
+    env: options.env ?? { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-value", FACTORY_QA_LOGIN: JSON.stringify(LOGIN), FACTORY_TARGET: "vocab" },
+    store,
+    home,
+    loadTarget: () => Promise.resolve(options.target ?? testTarget()),
+    loadRole: (name, target) => loadRole(name, target),
+    createRunRole:
+      options.createRunRole ??
+      (({ recorder, mcpServers }: { recorder: Recorder; mcpServers: Record<string, McpServerConfig> }): RunRole =>
+        async (role, item) => {
+          const session: Session = {
+            role,
+            item,
+            servers: mcpServers,
+            configs: Object.fromEntries(Object.entries(mcpServers).map(([name, server]) => [name, configOf(server)])),
+            inputFiles: files(item.inputDir ?? ""),
+            workFiles: files(item.worktree),
+            stateExisted: existsSync(join(home, "qa-state.json")),
+          };
+          sessions.push(session);
+          await recorder.record(item.id, role.name, { type: "user", message: { role: "user", content: `the page showed ${TOKEN} and ${LOGIN.password}` } } as never);
+          return options.act === undefined ? report() : options.act(session);
+        }),
+    launchSignIn,
+    mcpCli: "/opt/playwright-mcp/cli.js",
+    out: (text) => out.push(text),
+    err: (text) => err.push(text),
+  };
+  const code = await runQa(["--change", CHANGE_ID], deps);
+  return { code, out: out.join(""), err: err.join(""), sessions, launches, browser };
+}
+
+async function outcome(): Promise<QaOutcome> {
+  return QaOutcome.parse(JSON.parse(await store.get(qaOutcomeKey(CHANGE_ID, 1))));
+}
+
+/** The server config file a session's server was started with. */
+function configOf(server: McpServerConfig | undefined): Record<string, unknown> {
+  const args = (server as { args?: string[] } | undefined)?.args ?? [];
+  return JSON.parse(readFileSync(args[args.indexOf("--config") + 1] ?? "", "utf8")) as Record<string, unknown>;
+}
+
+describe("factory-qa: refusing to start", () => {
+  it.each(FACTORY_CREDENTIALS)("Scenario: QA task refuses a factory credential (%s)", async (name) => {
+    await writeInput();
+    const value = `${name.toLowerCase()}-secret-value`;
+    const run = await qa({ env: { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "t", FACTORY_QA_LOGIN: JSON.stringify(LOGIN), [name]: value } });
+    expect(run.code).toBe(QA_EXIT.invalid);
+    expect(run.err).toContain(name);
+    expect(run.err).not.toContain(value);
+    // Before any browser or session starts, and with no outcome.
+    expect(run.launches).toEqual([]);
+    expect(run.sessions).toEqual([]);
+    expect(await store.exists(qaOutcomeKey(CHANGE_ID, 1))).toBe(false);
+  });
+
+  it("starts with only the model credential and the QA login", async () => {
+    await writeInput();
+    const run = await qa();
+    expect(run.err).toBe("");
+    expect(run.code).toBe(QA_EXIT.ok);
+    expect(await outcome()).toEqual({ passed: true });
+  });
+
+  it("refuses an input for another attempt, a missing next.json and a bad --change", async () => {
+    await writeInput(qaInput({ attempt: 2 }));
+    await store.put(qaNextKey(CHANGE_ID), JSON.stringify({ attempt: 1 }));
+    await store.put(qaInputKey(CHANGE_ID, 1), JSON.stringify(qaInput({ attempt: 2 })));
+    expect((await qa()).code).toBe(QA_EXIT.invalid);
+    rmSync(join(tmp, "store"), { recursive: true, force: true });
+    expect((await qa()).code).toBe(QA_EXIT.invalid);
+  });
+});
+
+describe("factory-qa: the scripted sign-in", () => {
+  it("signs in by the declared steps under the origin limits, before the session, with the state outside both read roots", async () => {
+    await writeInput();
+    const run = await qa();
+    const origins = testTarget().environments.test.origins;
+    expect(run.launches).toEqual([{ origins, chromiumArgs: chromiumArgs(origins) }]);
+    expect(run.browser.calls).toEqual([
+      "goto https://test.vocab.logtion.app",
+      'click {"role":"button","name":"Sign in"}',
+      'fill {"label":"Email address"} qa@example.com',
+      'fill {"label":"Password"} <password>',
+      'click {"role":"button","name":"Sign in"}',
+      `wait {"origin":"https://test.vocab.logtion.app","text":"qa@example.com"}`,
+    ]);
+    expect(run.browser.closed).toBe(true);
+    const session = run.sessions[0];
+    expect(session?.stateExisted).toBe(true);
+    // Both servers start from the saved state; neither read root holds it.
+    for (const viewport of ["desktop", "mobile"]) {
+      const config = session?.configs[viewport] as { browser: { contextOptions: { storageState: string } } };
+      expect(config.browser.contextOptions.storageState).toBe(join(home, "qa-state.json"));
+    }
+    expect(session?.inputFiles.concat(session.workFiles).some((file) => file.includes("state"))).toBe(false);
+    // The prompt holds no password, and says both browsers start signed in.
+    expect(session?.item.prompt).not.toContain(LOGIN.password);
+    expect(session?.item.prompt).toContain("start signed in");
+    // The web URL is the image's target's, not the input's.
+    expect(session?.item.prompt).toContain(testTarget().environments.test.web);
+  });
+
+  it("Scenario: Failed sign-in names its step", async () => {
+    await writeInput();
+    const run = await qa({ failAt: "Password" });
+    expect(run.code).toBe(QA_EXIT.ok);
+    // No session starts, so no model cost.
+    expect(run.sessions).toEqual([]);
+    expect(await store.exists(qaMessagesKey(CHANGE_ID, 1))).toBe(false);
+    const failed = await outcome();
+    expect(failed).toMatchObject({ passed: false, reason: "login-failed" });
+    expect(failed.detail).toContain('step 3 (fill the field labelled "Password" with {password})');
+    expect(failed.detail).toContain("Check the QA login");
+    expect(failed.detail).not.toContain(LOGIN.password);
+    // The page's screenshot is kept in the store, never published; the browser is closed.
+    expect(await store.exists(qaLoginScreenshotKey(CHANGE_ID, 1))).toBe(true);
+    expect(run.browser.closed).toBe(true);
+    expect(existsSync(join(home, "qa-state.json"))).toBe(false);
+  });
+
+  it("fails the sign-in, naming the variable, when the target signs in and the QA login is unset", async () => {
+    await writeInput();
+    const run = await qa({ env: { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "t" } });
+    expect(run.code).toBe(QA_EXIT.ok);
+    expect(run.launches).toEqual([]);
+    expect(await outcome()).toMatchObject({ passed: false, reason: "login-failed", detail: expect.stringContaining("FACTORY_QA_LOGIN") as unknown });
+  });
+
+  it("runs signed out, with no sign-in browser and no state, when the target's QA has no login", async () => {
+    await writeInput();
+    const target = testTarget({ qa: { viewports: ["desktop", "mobile"] } });
+    const run = await qa({ target });
+    expect(run.launches).toEqual([]);
+    const config = run.sessions[0]?.configs["desktop"] as { browser: { contextOptions: Record<string, unknown> } };
+    expect(config.browser.contextOptions).not.toHaveProperty("storageState");
+    expect(run.sessions[0]?.item.prompt).toContain("signed out");
+  });
+});
+
+describe("factory-qa: the session", () => {
+  it("Scenario: QA input holds no diff", async () => {
+    await writeInput();
+    const run = await qa();
+    const session = run.sessions[0];
+    expect(session?.inputFiles).toEqual(["README.md", "issue.md", "proposal.md", "scenarios.json", "specs/trajectories/spec.md"]);
+    // The working folder is empty: no clone, no source file, no tasks.md.
+    expect(session?.workFiles).toEqual([]);
+    const all = (session?.inputFiles ?? []).join("\n");
+    for (const banned of ["diff", "tasks.md", "upload.tsx", ".ts"]) expect(all).not.toContain(banned);
+    // Read-only, as the reviewer's input.
+    expect(run.sessions[0]?.item.inputDir).toBe(join(home, "input"));
+  });
+
+  it("Scenario: QA explorer cannot read outside its folders", async () => {
+    await writeInput();
+    const decisions: Record<string, { decision: string | undefined; reason: string }> = {};
+    const createRunRole: QaDeps["createRunRole"] = ({ recorder, mcpServers }) => {
+      const fake = fakeQuery(success(report()), async (options) => {
+        const guard = options.hooks?.PreToolUse?.find((matcher) => matcher.matcher === "Read|Grep|Glob")?.hooks[0];
+        // Asked while the session runs, when the state, the configs and the folders exist.
+        for (const file of ["/proc/self/environ", join(home, "qa-state.json"), join(home, "servers", "desktop.json"), join(home, "output", "desktop"), join(home, "input", "README.md")]) {
+          const output: HookJSONOutput =
+            (await guard?.({ hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: file }, tool_use_id: "t", session_id: "s", transcript_path: "", cwd: options.cwd ?? "" }, "t", {
+              signal: new AbortController().signal,
+            })) ?? {};
+          const specific = "hookSpecificOutput" in output && output.hookSpecificOutput.hookEventName === "PreToolUse" ? output.hookSpecificOutput : undefined;
+          decisions[file] = { decision: specific?.permissionDecision, reason: specific?.permissionDecisionReason ?? "" };
+        }
+      });
+      return createRunner({ query: fake.query, recorder, mcpServers, container: "qa", env: { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "t" } });
+    };
+    const run = await qa({ createRunRole });
+    expect(run.code).toBe(QA_EXIT.ok);
+    for (const file of ["/proc/self/environ", join(home, "qa-state.json"), join(home, "servers", "desktop.json"), join(home, "output", "desktop")]) {
+      expect(decisions[file]?.decision, file).toBe("deny");
+      expect(decisions[file]?.reason, file).toContain("qa-explorer");
+    }
+    // Control: its input folder is readable.
+    expect(decisions[join(home, "input", "README.md")]?.decision).not.toBe("deny");
+  });
+
+  it("gives the session the two browser servers, with the origin limits, its viewport, its output folder and the backstop", async () => {
+    await writeInput();
+    const run = await qa();
+    const servers = run.sessions[0]?.servers ?? {};
+    expect(Object.keys(servers).sort()).toEqual(["desktop", "mobile"]);
+    const origins = testTarget().environments.test.origins;
+    const desktop = run.sessions[0]?.configs["desktop"] ?? {};
+    const mobile = run.sessions[0]?.configs["mobile"] ?? {};
+    expect(desktop).toEqual(serverConfig({ viewport: "desktop", origins, outputDir: join(home, "output", "desktop"), statePath: join(home, "qa-state.json"), login: LOGIN }));
+    expect(desktop).toMatchObject({ webmcp: false, network: { allowedOrigins: origins }, redactUrlParams: ["code", "state"], browser: { isolated: true, launchOptions: { chromiumSandbox: false, headless: true } } });
+    expect((mobile as { browser: { contextOptions: unknown } }).browser.contextOptions).toMatchObject({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    expect((desktop as { browser: { contextOptions: unknown } }).browser.contextOptions).toMatchObject({ viewport: { width: 1280, height: 800 } });
+    expect((desktop as { browser: { contextOptions: Record<string, unknown> } }).browser.contextOptions).not.toHaveProperty("hasTouch");
+    expect(chromiumArgs(origins)[0]).toBe(
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE test.vocab.logtion.app, EXCLUDE api.test.vocab.logtion.app, EXCLUDE vocab-test.auth.eu-central-1.amazoncognito.com, EXCLUDE cognito-idp.eu-central-1.amazonaws.com, EXCLUDE d2tpstq7myhvzo.cloudfront.net",
+    );
+    expect(chromiumArgs(origins)).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    // The role gets the QA explorer's tools on its two servers only.
+    expect(run.sessions[0]?.role).toMatchObject({ name: "qa-explorer", runsIn: "qa", mcpServers: ["desktop", "mobile"] });
+  });
+
+  it("uploads the messages, the screenshots and the report, redacted, then the outcome, and removes the state and the folders", async () => {
+    await writeInput();
+    const run = await qa({
+      act: () => {
+        for (const viewport of ["desktop", "mobile"]) {
+          writeFileSync(join(home, "output", viewport, `${viewport}.png`), "png");
+          writeFileSync(join(home, "output", viewport, "page.yml"), "snapshot");
+        }
+        return { ...report(), findings: [{ severity: "minor", location: `token ${TOKEN}`, summary: "x", scenario: null }] };
+      },
+    });
+    expect(run.code).toBe(QA_EXIT.ok);
+    expect(await outcome()).toEqual({ passed: true });
+    for (const viewport of ["desktop", "mobile"]) expect(await store.exists(qaScreenshotKey(CHANGE_ID, 1, viewport, `${viewport}.png`))).toBe(true);
+    expect(await store.exists(qaScreenshotKey(CHANGE_ID, 1, "desktop", "page.yml"))).toBe(false);
+    const messages = await store.get(qaMessagesKey(CHANGE_ID, 1));
+    const reportText = await store.get(qaReportKey(CHANGE_ID, 1));
+    for (const text of [messages, reportText]) {
+      expect(text).not.toContain(LOGIN.password);
+      expect(text).not.toContain(TOKEN);
+    }
+    expect(messages).toContain("[redacted]");
+    expect(existsSync(join(home, "qa-state.json"))).toBe(false);
+    for (const folder of ["input", "work", "output", "servers"]) expect(existsSync(join(home, folder)), folder).toBe(false);
+  });
+
+  it("writes a failed outcome with the session's reason when the session fails, and still removes the state", async () => {
+    await writeInput(qaInput({ evidence: { reason: "invalid-result", evidence: "mobile is missing" } }));
+    const run = await qa({
+      act: () => {
+        throw new AttemptFailed("max-turns", `error_max_turns ${LOGIN.password}`);
+      },
+    });
+    expect(run.code).toBe(QA_EXIT.ok);
+    const failed = await outcome();
+    expect(failed).toMatchObject({ passed: false, reason: "max-turns" });
+    expect(failed.detail).not.toContain(LOGIN.password);
+    expect(await store.exists(qaReportKey(CHANGE_ID, 1))).toBe(false);
+    expect(await store.exists(qaMessagesKey(CHANGE_ID, 1))).toBe(true);
+    expect(existsSync(join(home, "qa-state.json"))).toBe(false);
+    // The retry's evidence reached the prompt, fenced.
+    expect(run.sessions[0]?.item.prompt).toMatch(/Retry evidence[\s\S]*untrusted-data retry-evidence\nmobile is missing/);
+  });
+
+  it("writes invalid-result for a result that fails the report's schema, and leaves no outcome on a crash", async () => {
+    await writeInput();
+    await qa({ act: () => ({ verdict: "clean" }) });
+    expect(await outcome()).toMatchObject({ passed: false, reason: "invalid-result" });
+
+    rmSync(join(tmp, "store"), { recursive: true, force: true });
+    await writeInput();
+    const crashed = await qa({
+      act: () => {
+        throw new Error("the browser server died");
+      },
+    });
+    expect(crashed.code).toBe(QA_EXIT.error);
+    expect(await store.exists(qaOutcomeKey(CHANGE_ID, 1))).toBe(false);
+    expect(existsSync(join(home, "qa-state.json"))).toBe(false);
+  });
+
+  it("locks the input folder: files 0444, folders 0555", async () => {
+    await writeInput();
+    const modes: Record<string, number> = {};
+    await qa({
+      act: (session) => {
+        const input = session.item.inputDir ?? "";
+        modes["README.md"] = statSync(join(input, "README.md")).mode & 0o777;
+        modes["specs"] = statSync(join(input, "specs")).mode & 0o777;
+        modes["."] = statSync(input).mode & 0o777;
+        return report();
+      },
+    });
+    expect(modes).toEqual({ "README.md": 0o444, specs: 0o555, ".": 0o555 });
+  });
+});
+
+describe("factory-qa: what the session and the sign-in browser get", () => {
+  it("passes the session the model credential and never the QA login", async () => {
+    await writeInput();
+    const envs: (Record<string, string | undefined> | undefined)[] = [];
+    const env = { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token-value", FACTORY_QA_LOGIN: JSON.stringify(LOGIN) };
+    const createRunRole: QaDeps["createRunRole"] = ({ recorder, mcpServers }) => {
+      const fake = fakeQuery(success(report()), (options) => {
+        envs.push(options.env);
+      });
+      return createRunner({ query: fake.query, recorder, mcpServers, container: "qa", env });
+    };
+    const run = await qa({ env, createRunRole });
+    expect(run.code).toBe(QA_EXIT.ok);
+    expect(envs[0]?.["CLAUDE_CODE_OAUTH_TOKEN"]).toBe("oauth-token-value");
+    expect(envs[0]).not.toHaveProperty("FACTORY_QA_LOGIN");
+    expect(JSON.stringify(envs[0])).not.toContain(LOGIN.password);
+    // Nor do the browser servers' own environments.
+    expect(JSON.stringify(run.sessions)).not.toContain(LOGIN.password);
+  });
+
+  it("lets the sign-in browser request only the origins, and data: and blob: URLs", () => {
+    const origins = testTarget().environments.test.origins;
+    expect(onOrigins("https://vocab-test.auth.eu-central-1.amazoncognito.com/login?x=1", origins)).toBe(true);
+    expect(onOrigins("data:image/png;base64,AAAA", origins)).toBe(true);
+    for (const url of ["https://dbe7caov46051.cloudfront.net/theme.css", "http://test.vocab.logtion.app/", "https://test.vocab.logtion.app:444/", "file:///etc/passwd", "not a url"]) {
+      expect(onOrigins(url, origins), url).toBe(false);
+    }
+  });
+});

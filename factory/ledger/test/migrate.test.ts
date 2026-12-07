@@ -21,12 +21,12 @@ async function tables(): Promise<string[]> {
 
 describe("migrate", () => {
   it("applies each migration once and is idempotent", async () => {
-    expect(await migrate(db.pool)).toEqual(["0001_init", "0002_cloud", "0003_build", "0004_repository", "0005_comments", "0006_approval_feedback", "0007_resume", "0008_review", "0009_environments"]);
+    expect(await migrate(db.pool)).toEqual(["0001_init", "0002_cloud", "0003_build", "0004_repository", "0005_comments", "0006_approval_feedback", "0007_resume", "0008_review", "0009_environments", "0010_qa"]);
     expect(await tables()).toEqual(["approvals", "attempts", "comments", "environment_queue", "environments", "events", "messages", "schema_migrations", "tasks", "work_items"]);
 
     expect(await migrate(db.pool)).toEqual([]);
     const { rows } = await db.pool.query<{ version: string }>("SELECT version FROM schema_migrations");
-    expect(rows.map((row) => row.version).sort()).toEqual(["0001_init", "0002_cloud", "0003_build", "0004_repository", "0005_comments", "0006_approval_feedback", "0007_resume", "0008_review", "0009_environments"]);
+    expect(rows.map((row) => row.version).sort()).toEqual(["0001_init", "0002_cloud", "0003_build", "0004_repository", "0005_comments", "0006_approval_feedback", "0007_resume", "0008_review", "0009_environments", "0010_qa"]);
   });
 
   it("Scenario: Existing work items are backfilled", async () => {
@@ -43,14 +43,14 @@ describe("migrate", () => {
       const rows = async () => (await old.pool.query<Record<string, unknown>>("SELECT * FROM work_items ORDER BY id")).rows;
       const earlier = await rows();
 
-      expect(await migrate(old.pool)).toEqual(["0004_repository", "0005_comments", "0006_approval_feedback", "0007_resume", "0008_review", "0009_environments"]);
+      expect(await migrate(old.pool)).toEqual(["0004_repository", "0005_comments", "0006_approval_feedback", "0007_resume", "0008_review", "0009_environments", "0010_qa"]);
 
       const later = await rows();
       expect(later.map((row) => row["repository"])).toEqual(["miklospocsaji/vocab", "miklospocsaji/vocab"]);
       // Nothing else of a work item changed; 0007's stopped_in is new, and null, and 0008's review_rounds 0.
       expect(later.map((row) => row["stopped_in"])).toEqual([null, null]);
       expect(later.map((row) => row["review_rounds"])).toEqual([0, 0]);
-      const added = new Set(["repository", "stopped_in", "review_rounds"]);
+      const added = new Set(["repository", "stopped_in", "review_rounds", "qa_rounds"]);
       expect(later.map((row) => Object.fromEntries(Object.entries(row).filter(([column]) => !added.has(column))))).toEqual(earlier);
       // The old keys are gone: the same issue number and change id fit in another repository.
       await old.pool.query("INSERT INTO work_items (repository, issue_number, change_id, branch, state) VALUES ('someone/other', 11, 'add-read-a-kindle-vocab-db', 'b', 'intake')");

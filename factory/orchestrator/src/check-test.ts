@@ -2,9 +2,10 @@
  * CheckTest (add-test-deploy design, "CheckTest"): after SynthTest and DeployTest, it reads both
  * outcomes, runs the smoke check, and decides.
  *
- * - **Deployed:** the smoke URL answered 200 with the commit pushed to `test`. The deploy attempt
- *   closes with `{ commit }`, the work item is `pr-open` again and keeps `test`, and the issue and
- *   the pull request each get one comment.
+ * - **Deployed:** the smoke URL answered 200 with the commit pushed to `test`. The first QA attempt
+ *   of the deployed commit is written and opened (add-qa-explorer, decision 1), the deploy attempt
+ *   closes with `{ commit }`, and the work item is `qa` and keeps `test`. Nothing is commented: the
+ *   owner hears once, when QA has run.
  * - **Deploy again** (exit 22): an `infra` failure, or a task that left no outcome, when no earlier
  *   deploy since the work item took `test` failed that way.
  * - **Escalate** (exit 3): any other failure, and a second infra one. A refused assembly escalates
@@ -35,6 +36,7 @@ import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import type { HandlerContext } from "./handler.ts";
 import { DEPLOY_ROLE, DEPLOYING_TEST } from "./prepare-test.ts";
+import { QA, startQa } from "./qa-run.ts";
 import { freeTest, TEST_ENVIRONMENT } from "./test-environment.ts";
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -46,10 +48,10 @@ export const SMOKE_REQUEST_TIMEOUT_MS = 10_000;
 /** How much of a step's log an escalation comment quotes: its end. */
 export const COMMENT_LOG_LIMIT = 4 * 1024;
 
-const PR_OPEN = "pr-open";
-
 export interface CheckTestContext extends HandlerContext {
   store: ArtifactStore;
+  /** A fresh clone of the target's repository: QA's input is read from the change's files in it. */
+  repo: string;
   /** For freeing `test` when the work item escalates. */
   taskTokens: TaskTokens;
   runRole: RunRole;
@@ -149,16 +151,10 @@ async function smokeCheck(ctx: Pick<CheckTestContext, "fetch" | "now" | "sleep">
 }
 
 async function deployedOutcome(ctx: CheckTestContext, item: WorkItemRow, attempt: AttemptRow, commit: string): Promise<CheckTestOutcome> {
-  const { web } = ctx.target.environments.test;
-  const body = [
-    `Deployed \`${item.changeId}\` to \`test\`: ${web} runs commit ${commit}, the default branch with this change merged in.`,
-    `\`test\` stays with this work item until issue #${String(item.issueNumber)} closes, as merging its pull request does, or until it is stopped with \`/abort\`. Other work items wait for it until then.`,
-  ].join("\n\n");
-  await ctx.forge.comment(item.issueNumber, body);
-  const pullRequest = await ctx.forge.findPullRequest(item.branch);
-  if (pullRequest !== undefined) await ctx.forge.comment(pullRequest.number, body);
+  // QA's input first: a crash after it finds the QA attempt open, and opens no second one.
+  await startQa(ctx, item, commit);
   await closeAttempt(ctx.db, attempt.id, { outcome: "succeeded", result: { commit } });
-  const workItem = await setWorkItemState(ctx.db, item.id, PR_OPEN, { from: DEPLOYING_TEST });
+  const workItem = await setWorkItemState(ctx.db, item.id, QA, { from: DEPLOYING_TEST });
   return { kind: "deployed", workItem, commit };
 }
 

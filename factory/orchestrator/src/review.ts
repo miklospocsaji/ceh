@@ -333,7 +333,27 @@ export async function reopenTasks(ctx: Pick<ReviewContext, "db" | "forge" | "com
   if (findings.some((finding) => finding.task === null) && last !== undefined) named.add(last.taskId);
   const ids = tasks.filter((task) => named.has(task.taskId)).map((task) => task.taskId);
 
-  const made = await git(worktree, "log", "-1", "--format=%H", "--extended-regexp", `--grep=^${REVIEW_TRAILER}: ${reviewAttempt.id}$`, "HEAD");
+  await commitReopened(ctx, item, worktree, ids, {
+    trailer: REVIEW_TRAILER,
+    attemptId: reviewAttempt.id,
+    message: `chore(${item.changeId}): reopen tasks ${ids.join(", ")} for review round ${String(round)}\n\nReview round ${String(round)} of issue #${String(item.issueNumber)} requested changes.`,
+  });
+  return ids;
+}
+
+/**
+ * Unticks the tasks' lines in `tasks.md` in one commit by the bot, with the reopening attempt in
+ * its trailer, pushes the branch, and makes the tasks pending in the ledger, named by that attempt.
+ * Repeat-safe: a commit with the trailer is pushed again, not made twice.
+ */
+export async function commitReopened(
+  ctx: Pick<ReviewContext, "db" | "forge" | "committer">,
+  item: WorkItemRow,
+  worktree: string,
+  ids: readonly string[],
+  commit: { trailer: string; attemptId: string; message: string },
+): Promise<void> {
+  const made = await git(worktree, "log", "-1", "--format=%H", "--extended-regexp", `--grep=^${commit.trailer}: ${commit.attemptId}$`, "HEAD");
   if (made === "") {
     const tasksMd = `${changeFolder(item.changeId)}/tasks.md`;
     const file = join(worktree, tasksMd);
@@ -343,13 +363,12 @@ export async function reopenTasks(ctx: Pick<ReviewContext, "db" | "forge" | "com
     await commitPaths({
       worktree,
       paths: [tasksMd],
-      message: `chore(${item.changeId}): reopen tasks ${ids.join(", ")} for review round ${String(round)}\n\nReview round ${String(round)} of issue #${String(item.issueNumber)} requested changes.\n\n${REVIEW_TRAILER}: ${reviewAttempt.id}`,
+      message: `${commit.message}\n\n${commit.trailer}: ${commit.attemptId}`,
       ...(ctx.committer === undefined ? {} : { identity: ctx.committer }),
     });
   }
   await ctx.forge.pushBranch({ worktree, branch: item.branch });
-  for (const id of ids) await reopenTask(ctx.db, item.id, id, reviewAttempt.id);
-  return ids;
+  for (const id of ids) await reopenTask(ctx.db, item.id, id, commit.attemptId);
 }
 
 /**

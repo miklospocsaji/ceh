@@ -178,6 +178,13 @@ export class FakeGitHubApi {
       return json(201, this.#commentJson(this.issueComments.get(id) as ApiComment));
     }
 
+    const list = /^GET \/issues\/(\d+)\/comments$/.exec(route);
+    if (list) {
+      const issueNumber = Number(list[1]);
+      if (!this.issues.has(issueNumber)) return notFound();
+      return json(200, [...this.issueComments.values()].filter((c) => c.issueNumber === issueNumber).map((c) => this.#commentJson(c)));
+    }
+
     const byId = /^GET \/issues\/comments\/(\d+)$/.exec(route);
     if (byId) {
       const found = this.issueComments.get(Number(byId[1]));

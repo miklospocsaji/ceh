@@ -49,7 +49,7 @@ import {
   type TaskRow,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { CodeReviewResult, type CodeReviewFinding } from "@ceh/factory-artifacts";
+import { CodeReviewResult, QaReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
 import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
@@ -58,6 +58,7 @@ import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
+import { QA_ROLE, qaFindingsFor } from "./qa-run.ts";
 import { resumeGuidance, retriesSince } from "./resume.ts";
 
 const run = promisify(execFile);
@@ -143,21 +144,32 @@ function startOf(task: TaskRow): bigint {
   return reopened > plan ? reopened : plan;
 }
 
-/** What a reopened task's builds get from the review that reopened it; undefined for a task never reopened. */
+/**
+ * What a reopened task's builds get from the review or the QA report that reopened it; undefined
+ * for a task never reopened.
+ */
 interface FixRound {
-  findings: CodeReviewFinding[];
-  /** The test author runs first: the task was re-planned, or a finding for it is about a test. */
+  /** A review's findings for the task. */
+  findings?: CodeReviewFinding[];
+  /** A QA report's failed scenarios and findings for the task (add-qa-explorer, decision 9). */
+  qa?: QaBuildFindings;
+  /** The test author runs first: the task was re-planned, or a review finding for it is about a test. */
   testFirst: boolean;
 }
 
 async function fixRoundOf(ctx: StepContext, item: WorkItemRow, task: TaskRow): Promise<FixRound | undefined> {
   if (task.reopenedBy === null) return undefined;
-  const reviewAttempt = (await listAttempts(ctx.db, item.id)).find((attempt) => attempt.id === task.reopenedBy);
-  const parsed = CodeReviewResult.safeParse(reviewAttempt?.result);
+  const reopening = (await listAttempts(ctx.db, item.id)).find((attempt) => attempt.id === task.reopenedBy);
   const tasks = await listTasks(ctx.db, item.id);
+  const replanned = BigInt(task.planAttemptId) > BigInt(task.reopenedBy);
+  if (reopening?.role === QA_ROLE) {
+    const report = QaReport.safeParse(reopening.result);
+    // The app failed, not a test: the implementer fixes it against the task's committed tests.
+    return { qa: report.success ? qaFindingsFor(report.data, tasks, task.taskId) : { scenarios: [], findings: [] }, testFirst: replanned };
+  }
+  const parsed = CodeReviewResult.safeParse(reopening?.result);
   const last = tasks.at(-1)?.taskId === task.taskId;
   const findings = parsed.success ? parsed.data.findings.filter((finding) => finding.task === task.taskId || (last && finding.task === null)) : [];
-  const replanned = BigInt(task.planAttemptId) > BigInt(task.reopenedBy);
   return { findings, testFirst: replanned || findings.some((finding) => finding.kind === "test") };
 }
 
@@ -436,7 +448,9 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
     ...(request.evidence === undefined ? {} : { evidence: request.evidence }),
     ...(covered === undefined ? {} : { coveredSoFar: covered }),
     ...(guidance === undefined ? {} : { ownerGuidance: guidance.text }),
-    ...(request.fix === undefined ? {} : { reviewFindings: request.fix.findings, fixRound: true }),
+    ...(request.fix === undefined
+      ? {}
+      : { ...(request.fix.findings === undefined ? {} : { reviewFindings: request.fix.findings }), ...(request.fix.qa === undefined ? {} : { qaFindings: request.fix.qa }), fixRound: true }),
   };
   const next: NextBuild = { role: request.role, mode: request.mode, input: `${prefix}/input.json`, ...(request.patch === undefined ? {} : { patch: request.patch }) };
   await store.put(next.input, `${JSON.stringify(input, null, 2)}\n`);

@@ -30,6 +30,26 @@ export const TEST_TARGET_CONFIG = {
       stacks: ["VocabApp-test"],
       smoke: "https://api.test.vocab.logtion.app/health",
       web: "https://test.vocab.logtion.app",
+      origins: [
+        "https://test.vocab.logtion.app",
+        "https://api.test.vocab.logtion.app",
+        "https://vocab-test.auth.eu-central-1.amazoncognito.com",
+        "https://cognito-idp.eu-central-1.amazonaws.com",
+        "https://d2tpstq7myhvzo.cloudfront.net",
+      ],
+    },
+  },
+  qa: {
+    viewports: ["desktop", "mobile"],
+    login: {
+      start: "https://test.vocab.logtion.app",
+      steps: [
+        { click: { role: "button", name: "Sign in" } },
+        { fill: { label: "Email address", value: "{username}" } },
+        { fill: { label: "Password", value: "{password}" } },
+        { click: { role: "button", name: "Sign in" } },
+        { wait: { origin: "https://test.vocab.logtion.app", text: "{username}" } },
+      ],
     },
   },
 } as const satisfies Target;

@@ -12,7 +12,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { query as sdkQuery, type Options, type SDKMessage, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { DENY_LIST, RoleConfigError, writableFor, type Role, type RoleConfig } from "./config.ts";
+import { DENIED_BROWSER_TOOLS, DENY_LIST, RoleConfigError, writableFor, type Role, type RoleConfig } from "./config.ts";
 import { createPathGuard, createReadGuard } from "./guard.ts";
 import { renderPrompt, type OwnerComment, type OwnerFeedback, type PromptArtifact, type PromptIssue, type RetryEvidence } from "./prompt.ts";
 
@@ -100,20 +100,39 @@ export interface RunnerOptions {
   query?: QueryFn;
   /** The parent env the child env is built from; defaults to `process.env`. */
   env?: Record<string, string | undefined>;
-  /** Where this runner runs; defaults to the worker. Only the build entry point passes `build` (ADR 0011). */
-  container?: "worker" | "build";
+  /**
+   * Where this runner runs; defaults to the worker. Only the build entry point passes `build`
+   * (ADR 0011), and only the QA entry point `qa` (add-qa-explorer, ADR 0019).
+   */
+  container?: "worker" | "build" | "qa";
+  /**
+   * The MCP servers the caller started for this runner's sessions, by name (the QA task: one
+   * browser server per viewport). A session gets only those its role names.
+   */
+  mcpServers?: Record<string, McpServerConfig>;
 }
+
+/** An MCP server as the SDK takes it. */
+export type McpServerConfig = NonNullable<Options["mcpServers"]>[string];
 
 /** Resolves to the role's parsed result; rejects with AttemptFailed. */
 export type RunRole = (role: Role, item: WorkItem, evidence?: RetryEvidence) => Promise<unknown>;
 
 export function createRunner(options: RunnerOptions): RunRole {
-  const { recorder, query = sdkQuery, env = process.env, container = "worker" } = options;
+  const { recorder, query = sdkQuery, env = process.env, container = "worker", mcpServers = {} } = options;
 
   return async (role, item, evidence) => {
     if (role.runsIn === "build" && container !== "build") {
       throw new RoleConfigError(role.name, "runsIn", `role ${role.name} runs only in the build container`);
     }
+    if (role.runsIn === "qa" && container !== "qa") {
+      throw new RoleConfigError(role.name, "runsIn", `role ${role.name} runs only in the QA container`);
+    }
+    // The QA container runs a browser on agent-written pages and holds the QA login: no other role runs there.
+    if (container === "qa" && role.runsIn !== "qa") {
+      throw new RoleConfigError(role.name, "runsIn", `role ${role.name} does not run in the QA container, which runs only QA roles`);
+    }
+    const servers = sessionServers(role, mcpServers);
     const authMode = effectiveAuthMode(role, env);
     const auth = AUTH[authMode];
     const baseEnv = childEnv(env);
@@ -127,10 +146,15 @@ export function createRunner(options: RunnerOptions): RunRole {
         systemPrompt: role.prompt,
         tools: role.tools.filter((tool) => !isAgentTool(tool)),
         allowedTools: role.allow.filter((rule) => !isAgentTool(rule)),
-        // Whatever the allowlist: git push, network and install commands (design.md).
-        disallowedTools: [...DENY_LIST],
+        // Whatever the allowlist: git push, network and install commands (design.md), and for a
+        // QA role the browser tools that run page scripts or read headers or config (decision 12).
+        disallowedTools: [...DENY_LIST, ...Object.keys(servers).flatMap((server) => DENIED_BROWSER_TOOLS.map((tool) => `mcp__${server}__${tool}`))],
         permissionMode: "dontAsk",
-        settingSources: ["project"],
+        // A QA role has no project to load (its cwd is an empty working folder), only its own
+        // servers, and no claude.ai connector, which a token with that scope would fetch.
+        ...(role.runsIn === "qa"
+          ? { settingSources: [], mcpServers: servers, strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } }
+          : { settingSources: ["project" as const] }),
         skills: role.skills,
         maxTurns: role.maxTurns,
         maxBudgetUsd: role.maxBudgetUsd,
@@ -195,7 +219,8 @@ export function createRunner(options: RunnerOptions): RunRole {
  * on Fargate; the diff check is their write boundary (ADR 0011).
  */
 function sandboxFor(role: Role, item: WorkItem): NonNullable<Options["sandbox"]> {
-  if (role.runsIn === "build") return { enabled: false };
+  // The QA role has no Bash at all; its container is the boundary (ADR 0019).
+  if (role.runsIn === "build" || role.runsIn === "qa") return { enabled: false };
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -204,6 +229,18 @@ function sandboxFor(role: Role, item: WorkItem): NonNullable<Options["sandbox"]>
     allowUnsandboxedCommands: false,
     filesystem: { denyWrite: [item.worktree] },
   };
+}
+
+/**
+ * The MCP servers a session gets: exactly those its role names, from the caller's, each loaded
+ * into the first prompt (`alwaysLoad`), since tool search would hide them behind a tool the role
+ * does not have. A role that names a server the caller did not start is a config error.
+ */
+function sessionServers(role: Role, given: Readonly<Record<string, McpServerConfig>>): Record<string, McpServerConfig> {
+  const names = role.mcpServers ?? [];
+  const missing = names.filter((name) => !Object.hasOwn(given, name));
+  if (missing.length > 0) throw new RoleConfigError(role.name, "mcpServers", `role ${role.name} uses the MCP servers ${missing.join(", ")}, which this runner was not given`);
+  return Object.fromEntries(names.map((name) => [name, { ...given[name], alwaysLoad: true } as McpServerConfig]));
 }
 
 /** FACTORY_AUTH_MODE if set, otherwise the role's config. The value is not echoed, in case a secret was set there by mistake. */

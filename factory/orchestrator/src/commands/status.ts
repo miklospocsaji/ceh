@@ -2,11 +2,13 @@
  * `/status` (add-owner-commands design, "/status"): where the work item stands, from the ledger
  * only. No Step Functions call, so it answers the same in the cloud and locally. With add-reviewer
  * it names the review rounds, and the limit the last failed attempt stopped on, if it did: the
- * role is loaded by name for its limits (D9).
+ * role is loaded by name for its limits (D9). With add-qa-explorer it names the QA rounds and the
+ * last QA report's verdict.
  */
 import { environmentStatus, heldEnvironment, listAttempts, listTasks, workItemCost, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import { limitMessage, loadRole, questionRole } from "@ceh/factory-roles";
 import type { HandlerContext } from "../handler.ts";
+import { MAX_QA_ROUNDS, QA, QA_ROLE } from "../qa-run.ts";
 import { MAX_REVIEW_ROUNDS } from "../review.ts";
 import { TEST_ENVIRONMENT } from "../test-environment.ts";
 import type { StatusFigures } from "./replies.ts";
@@ -37,11 +39,18 @@ export async function statusFigures(ctx: Pick<HandlerContext, "db" | "target">, 
     step,
     tasks: tasks.length === 0 ? undefined : { done: tasks.filter((task) => task.status === "done").length, total: tasks.length },
     reviewRounds: { done: workItem.reviewRounds, limit: MAX_REVIEW_ROUNDS },
+    qa: { rounds: workItem.qaRounds, limit: MAX_QA_ROUNDS, verdict: lastQaVerdict(attempts) },
     limit: await lastLimit(ctx, attempts),
     attempts: attempts.length,
     costUsd,
     ...(await testFigures(ctx, workItem)),
   };
+}
+
+/** The verdict of the work item's last accepted QA report; undefined before one. */
+function lastQaVerdict(attempts: readonly AttemptRow[]): string | undefined {
+  const report = attempts.filter((attempt) => attempt.state === QA && attempt.role === QA_ROLE && attempt.outcome === "succeeded").at(-1)?.result as { verdict?: unknown } | null | undefined;
+  return typeof report?.verdict === "string" ? report.verdict : undefined;
 }
 
 /** Whether the work item holds `test` or waits for it; nothing for one that does neither. */

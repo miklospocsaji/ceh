@@ -1,6 +1,6 @@
 # 0003 Ledger store
 
-Status: accepted (2026-10-27; owner decision of 2026-10-26); amended 2026-11-06 (no private subnets, results in the ledger until M3), 2026-11-13 (results in the ledger, build outputs in S3), 2026-11-15 (work items keyed by repository), 2026-11-26 (the M3.5 ledger), 2026-11-28 (review rounds) and 2026-12-06 (environments and their queue)
+Status: accepted (2026-10-27; owner decision of 2026-10-26); amended 2026-11-06 (no private subnets, results in the ledger until M3), 2026-11-13 (results in the ledger, build outputs in S3), 2026-11-15 (work items keyed by repository), 2026-11-26 (the M3.5 ledger), 2026-11-28 (review rounds), 2026-12-06 (environments and their queue) and 2026-12-07 (QA rounds and QA's files)
 
 ## Context
 
@@ -87,3 +87,13 @@ M4 (add-test-deploy, design "The lock") adds `0009_environments.sql`. It only ad
   - `releaseEnvironment` frees the environment if this work item holds it and takes it off the queue; for any other work item it changes nothing, so every stop can call it
   - `firstInQueue`, `heldEnvironment` and `environmentStatus` read the holder and the queue, the last with issue numbers for replies and comments
 - Rolling back the deploy leaves the tables unused; a work item waiting for or holding `test` must be aborted first.
+
+## Amendment 2026-12-07: QA rounds and QA's files
+
+M4 (add-qa-explorer, design "Ledger" and "Files of a QA run"; ADR 0019) adds `0010_qa.sql`. It only adds a column:
+- **`work_items.qa_rounds`** (default 0, never negative): the QA reports labelled `bug` counted toward the limit of 2 QA fix rounds, since the work item started or since the last `/resume` that met it escalated. CheckQA stores the count it reads from the ledger (`setQaRounds`), so a repeated CheckQA counts a report once. Adopt sets it back to 0 when it adopts an escalated work item (`adoptWorkItem`'s `freshRounds`), as the design-flaw count; an aborted one keeps it. A work item from before the migration has 0.
+- `work_items.state` takes `qa`, which needs no constraint. QA explorer attempts and their classifier's are in state `qa`; a QA explorer attempt's result is its `report.json`, and the classifier's label is stored on the QA attempt. A failed scripted sign-in runs no model: the QA attempt the worker opened for the task is closed failed with the reason `login-failed`, with no messages and no cost, and counts toward no QA attempt's limit.
+- **Two prefixes in the artifact bucket:**
+  - `qa/<change-id>/`: `next.json` (the current attempt) and `<n>/input.json` from the worker; `<n>/output/` (the screenshots, `messages.jsonl`, `report.json`, then `outcome.json`) from the QA task. The QA task may get `qa/*/next.json` and `qa/*/*/input.json`, and put `qa/*/*/output/*`; the worker may get, put and list `qa/*`. No build, synth or deployer task reaches it, so none can forge a report.
+  - `qa-evidence/<32 hex random>/<viewport>-<k>.png`: the screenshots of an accepted report, copied there by the worker, which alone may put `qa-evidence/*`. A CloudFront distribution with origin access control reads that prefix and nothing else (ADR 0019); the bucket still blocks all public access, and its 180-day expiry covers these objects too.
+- The attempt keeps its store prefix (`qa/<change-id>/<n>`); the worker replays `messages.jsonl` into the ledger, so a QA session's tokens and cost are queried as a build's.

@@ -1,6 +1,6 @@
 # 0014 Target configs
 
-Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists) and 2026-12-06 (environments)
+Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments) and 2026-12-07 (QA origins and sign-in)
 
 ## Context
 
@@ -87,3 +87,34 @@ environments:
   - an account that is not 12 digits as a string, a region that is not one, an empty stack list, a stack listed twice, and a name CloudFormation would not take
 - `origins` and the QA settings come with `add-qa-explorer`, and `prod` with `add-acceptance-release`.
 - Like the writable globs, the environment changes only through `ceh`: no work item of the target can widen the stacks the deployer may deploy.
+
+## Amendment 2026-12-07: QA origins and the declared sign-in
+
+M4 (add-qa-explorer, design "Target config"; ADR 0019) runs QA in a browser on the deployed `test` environment. A target now names what that browser may load and how it signs in:
+
+```yaml
+environments:
+  test:
+    # … as above, plus:
+    origins:
+      - https://test.vocab.logtion.app
+      - https://api.test.vocab.logtion.app
+      - https://vocab-test.auth.eu-central-1.amazoncognito.com
+      - https://cognito-idp.eu-central-1.amazonaws.com
+      - https://d2tpstq7myhvzo.cloudfront.net
+qa:
+  viewports: [desktop, mobile]
+  login:
+    start: https://test.vocab.logtion.app
+    steps:
+      - click: { role: button, name: Sign in }
+      - fill: { label: Email address, value: "{username}" }
+      - fill: { label: Password, value: "{password}" }
+      - click: { role: button, name: Sign in }
+      - wait: { origin: https://test.vocab.logtion.app, text: "{username}" }
+```
+
+- **`origins` are the browser's only network.** The QA task turns them into Chromium's host resolver rule and Playwright MCP's allowed origins (ADR 0019). Each is a literal `https` origin, exactly as the browser names it: no path, not even `/`, no query, credentials, wildcard or placeholder. The list is not empty, names no origin twice, and holds the web URL's origin. `vocab`'s are its app and API, the Cognito managed login and issuer, and the host of the managed login's scripts (add-qa-explorer task 1.2); the theme and background image hosts are left out, since the sign-in works without them.
+- **`qa` is required.** `viewports` is `desktop`, `mobile` or both, each once. Without `login`, QA runs signed out.
+- **The sign-in is data, never code** (owner, 6 December 2026). `targets/` stays config only. `start` is a literal `https` URL on one of the origins. Each step is exactly one of `click` (an element by `role` and `name`, or by `label`), `fill` (an element and a `value`) and `wait` (an `origin` from the list, a `text`, or both). `{password}` may appear only as a whole fill value, `{username}` as a whole fill value or in a wait's text, and no other placeholder anywhere, so the password can only ever be typed into a field. The loader refuses anything else, naming the target and the field, and the step's index.
+- As with the stacks and the writable globs, a target's work items cannot widen its origins or change its sign-in: both change only through `ceh`.

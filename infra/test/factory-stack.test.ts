@@ -351,6 +351,8 @@ describe("factory stack: worker", () => {
       FACTORY_STORE_BUCKET: { Ref: artifactBucket() },
       // The state machine a `/resume` starts (add-work-item-resume): an ARN, not a secret.
       FACTORY_STATE_MACHINE_ARN: { "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, `:states:${REGION}:${ACCOUNT}:stateMachine:${STATE_MACHINE_NAME}`]] },
+      // Where CheckQA's screenshots are served (add-qa-explorer): the distribution's address, not a secret.
+      FACTORY_QA_EVIDENCE_URL: { "Fn::Join": ["", ["https://", { "Fn::GetAtt": [only("AWS::CloudFront::Distribution")[0], "DomainName"] }]] },
     });
 
     // The webhook secret is the Lambda's alone (ADR 0009): neither the worker nor its roles name it.
@@ -388,8 +390,8 @@ describe("factory stack: worker", () => {
 
   it("runs the worker image on Fargate, 1 vCPU and 2 GB, linux/amd64", () => {
     template.resourceCountIs("AWS::ECS::Cluster", 1);
-    // The worker's, the boundary check's, the build task's, the build boundary check's, and the synth and deployer tasks' (below).
-    template.resourceCountIs("AWS::ECS::TaskDefinition", 6);
+    // The worker's, the boundary check's, the build task's, the build boundary check's, the synth and deployer tasks', and the QA task's and its boundary check's (below).
+    template.resourceCountIs("AWS::ECS::TaskDefinition", 8);
     template.hasResourceProperties("AWS::ECS::TaskDefinition", {
       RequiresCompatibilities: ["FARGATE"],
       NetworkMode: "awsvpc",
@@ -429,13 +431,14 @@ describe("factory stack: worker", () => {
         },
       ]),
     );
-    // The bucket: objects under work-items/ and deploys/ (add-test-deploy) read and written, and
-    // listed, so a missing key is a 404, not a 403.
+    // The bucket: objects under work-items/, deploys/ (add-test-deploy) and qa/ (add-qa-explorer)
+    // read and written, and listed, so a missing key is a 404, not a 403; qa-evidence/* only written.
     const s3 = statementsOf(taskRole).filter((statement) => statement.Action.some((action) => action.startsWith("s3:")));
     expect(new Set(s3.flatMap((statement) => statement.Action))).toEqual(new Set(["s3:GetObject", "s3:PutObject", "s3:ListBucket"]));
-    for (const action of ["s3:GetObject", "s3:PutObject"]) expect(resourcesFor(s3, action)).toEqual([bucketObjects(), bucketObjects("deploys/*")]);
+    expect(resourcesFor(s3, "s3:GetObject")).toEqual([bucketObjects(), bucketObjects("deploys/*"), bucketObjects("qa/*")]);
+    expect(resourcesFor(s3, "s3:PutObject")).toEqual([bucketObjects(), bucketObjects("deploys/*"), bucketObjects("qa/*"), bucketObjects("qa-evidence/*")]);
     expect(resourcesFor(s3, "s3:ListBucket")).toEqual([{ "Fn::GetAtt": [artifactBucket(), "Arn"] }]);
-    expect(s3.find((statement) => statement.Action.includes("s3:ListBucket"))?.Condition).toEqual({ StringLike: { "s3:prefix": ["work-items/*", "deploys/*"] } });
+    expect(s3.find((statement) => statement.Action.includes("s3:ListBucket"))?.Condition).toEqual({ StringLike: { "s3:prefix": ["work-items/*", "deploys/*", "qa/*"] } });
     // Besides: StartExecution, the three execution actions and StopTask (add-work-item-resume, below).
     expect(statements).toHaveLength(1 + 3 + s3.length);
     expect(resources[taskRole]?.Properties?.["ManagedPolicyArns"]).toBeUndefined();
@@ -580,8 +583,8 @@ describe("factory stack: boundary check", () => {
     const assets = dockerAssets();
     const worker = assets[imageHash(onlyContainer(taskDefinitionOf("WorkerTaskDefinitionArn")))]?.source;
     const check = assets[imageHash(onlyContainer(taskDefinitionOf("BoundaryCheckTaskDefinitionArn")))]?.source;
-    // The worker's, the boundary check's, the build task's (which synth runs too) and the deployer's.
-    expect(Object.keys(assets)).toHaveLength(4);
+    // The worker's, the boundary check's, the build task's (which synth runs too), the deployer's and QA's.
+    expect(Object.keys(assets)).toHaveLength(5);
     expect(worker).toMatchObject({ dockerFile: "factory/worker/Dockerfile", platform: "linux/amd64" });
     expect(worker).not.toHaveProperty("dockerBuildTarget");
     expect(omit(check ?? {}, "directory")).toEqual({ ...omit(worker ?? {}, "directory"), dockerBuildTarget: BOUNDARY_CHECK_TARGET });
@@ -804,7 +807,7 @@ describe("factory stack: state machine", () => {
     expect(definition).not.toMatch(/task-definition\//);
   });
 
-  it("may run only the worker, build, synth and deployer task definitions and pass only their roles", () => {
+  it("may run only the worker, build, synth, deployer and QA task definitions and pass only their roles", () => {
     const [, machine] = only("AWS::StepFunctions::StateMachine");
     const role = target(machine["RoleArn"]) ?? "";
     const statements = statementsOf(role);
@@ -814,15 +817,16 @@ describe("factory stack: state machine", () => {
     );
     // Each family at any revision, in the factory's cluster, and nothing else.
     const runTask = resourcesFor(statements, "ecs:RunTask").map((resource) => JSON.stringify(resource));
-    expect(runTask).toHaveLength(4);
-    for (const family of [workerFamily(), buildFamily(), familyOf("SynthTaskDefinitionArn"), familyOf("DeployerTaskDefinitionArn")]) {
+    expect(runTask).toHaveLength(5);
+    for (const family of [workerFamily(), buildFamily(), familyOf("SynthTaskDefinitionArn"), familyOf("DeployerTaskDefinitionArn"), familyOf("QaTaskDefinitionArn")]) {
       expect(runTask.filter((text) => text.includes(`:task-definition/${family}:*`)), family).toHaveLength(1);
     }
     for (const text of runTask) expect(text).not.toContain(String(taskDefinitionOf("BoundaryCheckTaskDefinitionArn")["Family"]));
     for (const text of runTask) expect(text).not.toContain(String(taskDefinitionOf("BuildBoundaryCheckTaskDefinitionArn")["Family"]));
+    for (const text of runTask) expect(text).not.toContain(familyOf("QaBoundaryCheckTaskDefinitionArn"));
     for (const statement of statements.filter((s) => s.Action.includes("ecs:RunTask"))) expect(JSON.stringify(statement.Condition)).toContain(outputTarget("ClusterArn"));
     expect(new Set(resourcesFor(statements, "iam:PassRole").map(target))).toEqual(
-      new Set([...workerRoles(), ...buildRoles(), ...rolesOf("SynthTaskDefinitionArn"), ...rolesOf("DeployerTaskDefinitionArn")]),
+      new Set([...workerRoles(), ...buildRoles(), ...rolesOf("SynthTaskDefinitionArn"), ...rolesOf("DeployerTaskDefinitionArn"), ...rolesOf("QaTaskDefinitionArn")]),
     );
     // StopTask and DescribeTasks for the `.sync` integration, on the factory cluster's tasks only.
     for (const action of ["ecs:StopTask", "ecs:DescribeTasks"]) {
@@ -1126,5 +1130,162 @@ describe("factory stack: the test deploy's tasks (add-test-deploy)", () => {
       expect(webhook).not.toContain(familyOf(output));
       for (const role of rolesOf(output)) expect(webhook).not.toContain(role);
     }
+  });
+});
+
+describe("factory stack: QA (add-qa-explorer)", () => {
+  const QA_LOGIN = `/ceh/targets/${TARGET.name}/qa-login`;
+  /** Every Allow statement's actions on the artifact bucket, by key pattern, of one role. */
+  const writesOf = (role: string) => resourcesFor(statementsOf(role), "s3:PutObject").map((resource) => JSON.stringify(resource));
+
+  it.each(AUTH_MODES)("Scenario: QA task holds only the model credential and the QA login (%s mode)", (authMode) => {
+    use(authMode);
+    const credential = CREDENTIALS[authMode];
+    const definition = taskDefinitionOf("QaTaskDefinitionArn");
+    const container = onlyContainer(definition);
+    const secrets = (container["Secrets"] as { Name: string; ValueFrom: unknown }[] | undefined) ?? [];
+    expect(secrets.map((secret) => secret.Name).sort()).toEqual([credential.secret, "FACTORY_QA_LOGIN"].sort());
+    const valueFrom = (name: string) => JSON.stringify(secrets.find((secret) => secret.Name === name)?.ValueFrom);
+    expect(valueFrom(credential.secret)).toContain(`parameter${credential.parameter}`);
+    expect(valueFrom("FACTORY_QA_LOGIN")).toContain(`parameter${QA_LOGIN}`);
+    const environment = (container["Environment"] as { Name: string; Value: unknown }[] | undefined) ?? [];
+    expect(Object.fromEntries(environment.map((variable) => [variable.Name, variable.Value]))).toEqual({
+      FACTORY_AUTH_MODE: authMode,
+      FACTORY_STORE_BUCKET: { Ref: artifactBucket() },
+      FACTORY_TARGET: "vocab",
+    });
+    expect(JSON.stringify(definition)).not.toMatch(/FACTORY_GITHUB_APP_PRIVATE_KEY|FACTORY_LEDGER_SECRET|FACTORY_DATABASE_URL/);
+
+    // Its task role reads only its input and writes only its output; it may assume no role.
+    const [taskRole, executionRole] = rolesOf("QaTaskDefinitionArn");
+    expect(statementsOf(taskRole ?? "")).toEqual([
+      { Action: ["s3:GetObject"], Resource: [bucketObjects("qa/*/next.json"), bucketObjects("qa/*/*/input.json")] },
+      { Action: ["s3:PutObject"], Resource: [bucketObjects("qa/*/*/output/*")] },
+    ]);
+    expect(resources[taskRole ?? ""]?.Properties?.["ManagedPolicyArns"]).toBeUndefined();
+    // Its own roles, so none of the worker's or the build task's grants reach it.
+    for (const role of [taskRole, executionRole]) {
+      expect(workerRoles()).not.toContain(role);
+      expect(buildRoles()).not.toContain(role);
+    }
+    // The execution role reads the two parameters and nothing else secret.
+    const reads = statementsOf(executionRole ?? "").filter((statement) => statement.Action.some((action) => /^(ssm|secretsmanager):/.test(action)));
+    const read = JSON.stringify(reads);
+    expect(read).toContain(credential.parameter);
+    expect(read).toContain(QA_LOGIN);
+    expect(read).not.toContain(PARAMETERS.githubAppPrivateKey);
+    expect(read).not.toContain("secretsmanager");
+    // The build security group, which the ledger does not admit.
+    expect(JSON.stringify(ingressOf(ledgerSecurityGroup()))).not.toContain(outputTarget("BuildSecurityGroupId"));
+  });
+
+  it("runs the qa stage of the worker image, 2 vCPU and 4 GB, linux/amd64, writing no core dumps", () => {
+    const definition = taskDefinitionOf("QaTaskDefinitionArn");
+    expect(definition).toMatchObject({ Cpu: "2048", Memory: "4096", RuntimePlatform: { CpuArchitecture: "X86_64", OperatingSystemFamily: "LINUX" } });
+    const container = onlyContainer(definition);
+    expect(container["Name"]).toBe("qa");
+    expect(container["EntryPoint"]).toBeUndefined();
+    expect(container["Ulimits"]).toEqual([{ Name: "core", SoftLimit: 0, HardLimit: 0 }]);
+    const assets = dockerAssets();
+    const worker = assets[imageHash(onlyContainer(taskDefinitionOf("WorkerTaskDefinitionArn")))]?.source;
+    expect(omit(assets[imageHash(container)]?.source ?? {}, "directory")).toEqual({ ...omit(worker ?? {}, "directory"), dockerBuildTarget: "qa" });
+  });
+
+  it("Scenario: Build task cannot forge a QA report", () => {
+    for (const output of ["BuildTaskDefinitionArn", "SynthTaskDefinitionArn", "DeployerTaskDefinitionArn"]) {
+      for (const write of writesOf(rolesOf(output)[0] ?? "")) {
+        // Nothing under qa/ or qa-evidence/, and no grant on every object.
+        expect(write, output).not.toMatch(/\/qa\/|\/qa-evidence\/|"\/\*"|"\*"/);
+      }
+    }
+    const qa = writesOf(rolesOf("QaTaskDefinitionArn")[0] ?? "");
+    expect(qa).toEqual([JSON.stringify(bucketObjects("qa/*/*/output/*"))]);
+  });
+
+  it("lets the worker read, write and list qa/*, and write qa-evidence/*, and tells it the distribution's URL", () => {
+    const [taskRole] = rolesOf("WorkerTaskDefinitionArn");
+    const statements = statementsOf(taskRole ?? "");
+    expect(resourcesFor(statements, "s3:GetObject")).toContainEqual(bucketObjects("qa/*"));
+    expect(resourcesFor(statements, "s3:GetObject")).not.toContainEqual(bucketObjects("qa-evidence/*"));
+    expect(resourcesFor(statements, "s3:PutObject")).toEqual(expect.arrayContaining([bucketObjects("qa/*"), bucketObjects("qa-evidence/*")]));
+    const list = statements.find((statement) => statement.Action.includes("s3:ListBucket"));
+    expect(list?.Condition).toEqual({ StringLike: { "s3:prefix": ["work-items/*", "deploys/*", "qa/*"] } });
+
+    const environment = (workerContainer()["Environment"] as { Name: string; Value: unknown }[] | undefined) ?? [];
+    const url = JSON.stringify(environment.find((variable) => variable.Name === "FACTORY_QA_EVIDENCE_URL")?.Value);
+    expect(url).toContain("https://");
+    expect(url).toContain(only("AWS::CloudFront::Distribution")[0]);
+  });
+
+  it("Scenario: Distribution serves only QA evidence", () => {
+    const [distributionId, distribution] = only("AWS::CloudFront::Distribution");
+    const config = distribution["DistributionConfig"] as Record<string, unknown>;
+    const origins = config["Origins"] as Record<string, unknown>[];
+    expect(origins).toHaveLength(1);
+    const [origin] = origins;
+    expect(origin?.["OriginPath"]).toBe("/qa-evidence");
+    expect(JSON.stringify(origin?.["DomainName"])).toContain(artifactBucket());
+    const [oacId] = only("AWS::CloudFront::OriginAccessControl");
+    expect(target(origin?.["OriginAccessControlId"])).toBe(oacId);
+    expect(config["Logging"]).toBeUndefined();
+    expect(config["Aliases"]).toBeUndefined();
+    expect((config["DefaultCacheBehavior"] as Record<string, unknown>)["ViewerProtocolPolicy"]).toBe("https-only");
+
+    // The bucket policy lets that distribution get qa-evidence/* and nothing else.
+    const [policy] = props("AWS::S3::BucketPolicy");
+    const statements = (policy?.["PolicyDocument"] as { Statement: Record<string, unknown>[] }).Statement;
+    const cloudfront = statements.filter((statement) => JSON.stringify(statement["Principal"]).includes("cloudfront"));
+    expect(cloudfront).toHaveLength(1);
+    expect(cloudfront[0]).toMatchObject({ Effect: "Allow", Action: "s3:GetObject", Resource: bucketObjects("qa-evidence/*") });
+    expect(JSON.stringify(cloudfront[0]?.["Condition"])).toContain(distributionId);
+    expect(statements.filter((statement) => statement["Effect"] === "Allow")).toHaveLength(1);
+
+    // The bucket keeps blocking all public access.
+    expect(resources[artifactBucket()]?.Properties?.["PublicAccessBlockConfiguration"]).toEqual({
+      BlockPublicAcls: true,
+      BlockPublicPolicy: true,
+      IgnorePublicAcls: true,
+      RestrictPublicBuckets: true,
+    });
+  });
+
+  it("caches the screenshots for long", () => {
+    const [, cachePolicy] = only("AWS::CloudFront::CachePolicy");
+    const config = cachePolicy["CachePolicyConfig"] as Record<string, number>;
+    expect(config["DefaultTTL"]).toBeGreaterThanOrEqual(30 * 24 * 3600);
+  });
+
+  it("is run by the state machine with the change id only, and never by the webhook", () => {
+    const [, machine] = only("AWS::StepFunctions::StateMachine");
+    const definition = JSON.stringify(machine["DefinitionString"]);
+    expect(definition).toContain(`\\"TaskDefinition\\":\\"${familyOf("QaTaskDefinitionArn")}\\"`);
+    expect(definition).toContain(`\\"Name\\":\\"qa\\"`);
+    const role = target(machine["RoleArn"]) ?? "";
+    const statements = statementsOf(role);
+    expect(resourcesFor(statements, "ecs:RunTask").map((resource) => JSON.stringify(resource)).filter((text) => text.includes(`:task-definition/${familyOf("QaTaskDefinitionArn")}:*`))).toHaveLength(1);
+    for (const qaRole of rolesOf("QaTaskDefinitionArn")) expect(resourcesFor(statements, "iam:PassRole").map(target)).toContain(qaRole);
+    const [, fn] = only("AWS::Lambda::Function");
+    const webhook = JSON.stringify(policiesOf(target(fn["Role"]) ?? ""));
+    expect(webhook).not.toContain(familyOf("QaTaskDefinitionArn"));
+    for (const qaRole of rolesOf("QaTaskDefinitionArn")) expect(webhook).not.toContain(qaRole);
+  });
+
+  it("has a test-only boundary check: the QA task in everything but its entry point and command, never run by the state machine or the webhook", () => {
+    const qa = taskDefinitionOf("QaTaskDefinitionArn");
+    const check = taskDefinitionOf("QaBoundaryCheckTaskDefinitionArn");
+    const { ContainerDefinitions: qaContainers, Family: qaFamily, ...qaRest } = qa;
+    const { ContainerDefinitions: checkContainers, Family: checkFamily, ...checkRest } = check;
+    expect(checkFamily).not.toBe(qaFamily);
+    expect(checkRest).toEqual(qaRest);
+    const container = onlyContainer(check);
+    expect(omit(container, "EntryPoint", "Command")).toEqual(omit(onlyContainer(qa), "EntryPoint", "Command"));
+    expect([qaContainers, checkContainers].every(Array.isArray)).toBe(true);
+    expect(container["EntryPoint"]).toEqual(["sh", "-c"]);
+    expect(String((container["Command"] as string[] | undefined)?.[0])).toContain("exit 2");
+
+    const [, machine] = only("AWS::StepFunctions::StateMachine");
+    expect(JSON.stringify(machine["DefinitionString"])).not.toContain(familyOf("QaBoundaryCheckTaskDefinitionArn"));
+    const [, fn] = only("AWS::Lambda::Function");
+    expect(JSON.stringify(policiesOf(target(fn["Role"]) ?? ""))).not.toContain(familyOf("QaBoundaryCheckTaskDefinitionArn"));
   });
 });

@@ -96,6 +96,12 @@ export interface Forge {
   comment(issueNumber: number, body: string): Promise<void>;
   /** Rejects with a `not-found` ForgeError when there is no such comment. */
   getComment(commentId: number): Promise<IssueComment>;
+  /**
+   * Every comment on the issue or pull request, oldest first (add-qa-explorer: a repeated CheckQA
+   * finds the report it posted by its marker). Rejects with a `not-found` ForgeError when there is
+   * no such issue.
+   */
+  listComments(issueNumber: number): Promise<IssueComment[]>;
   branchExists(branch: string): Promise<boolean>;
   /** The branch's head commit, or undefined when the branch does not exist. */
   branchHead(branch: string): Promise<string | undefined>;

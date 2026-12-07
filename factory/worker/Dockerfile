@@ -7,7 +7,9 @@
 # container, which runs the roles with Bash, starts from (ADR 0011; ADR 0010, amendments of
 # 2026-11-09 and add-target-repositories). `--target deployer` builds the deployer, which runs
 # factory-deploy with the factory's pinned CDK CLI (add-test-deploy; ADR 0010, amendment of
-# add-test-deploy; ADR 0018).
+# add-test-deploy; ADR 0018). `--target qa` builds the QA image, which runs factory-qa with the
+# Playwright MCP server and its headless Chromium (add-qa-explorer; ADR 0010, amendment of
+# add-qa-explorer; ADR 0019).
 
 # Moving the digest is a deliberate change (ADR 0010).
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
@@ -96,6 +98,25 @@ ENV PATH=/opt/cdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 USER factory:factory
 WORKDIR /home/factory
 ENTRYPOINT ["node", "/app/factory/worker/src/deploy-main.ts"]
+
+# The QA image (add-qa-explorer design, "The QA task"; ADR 0019): the worker with the Playwright
+# MCP server and the Chromium headless shell of the Playwright version it pins, at the versions
+# `QA_BROWSER_VERSIONS` in factory/worker/src/qa.ts names (a unit test compares them). The server
+# is installed from the registry with no scripts; `--only-shell` installs the headless shell
+# alone, which headless runs, with its system libraries. Both are owned by root, so the factory
+# user cannot change them. Like the worker, it holds no secret: the model credential and the QA
+# login come from the task's environment.
+FROM worker AS qa
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN mkdir /opt/playwright-mcp && cd /opt/playwright-mcp \
+ && npm init --yes > /dev/null \
+ && npm install --ignore-scripts --save-exact @playwright/mcp@0.0.86 playwright@1.66.0-alpha-2026-11-18 \
+ && node node_modules/playwright/cli.js install --with-deps --only-shell chromium \
+ && rm -rf /root/.npm /root/.cache /var/lib/apt/lists/*
+USER factory:factory
+WORKDIR /home/factory
+ENTRYPOINT ["node", "/app/factory/worker/src/qa-main.ts"]
 
 # The default build: the worker, unchanged.
 FROM worker

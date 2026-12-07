@@ -21,7 +21,8 @@ export type FailureReason =
   | "synth-failed"
   | "assembly-refused"
   | "deploy-failed"
-  | "smoke-failed";
+  | "smoke-failed"
+  | "login-failed";
 export type AttemptOutcome = "succeeded" | "failed" | "aborted";
 
 export interface WorkItemRow {
@@ -40,6 +41,8 @@ export interface WorkItemRow {
   stoppedIn: string | null;
   /** The `changes-requested` reviews counted toward the round limit (migration 0008). */
   reviewRounds: number;
+  /** The QA reports labelled `bug` counted toward the QA round limit (migration 0010). */
+  qaRounds: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -224,6 +227,7 @@ interface WorkItemRecord {
   design_flaws: number;
   stopped_in: string | null;
   review_rounds: number;
+  qa_rounds: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -288,7 +292,7 @@ interface MessageRecord {
   raw: unknown;
 }
 
-const WORK_ITEM_COLUMNS = "id, repository, issue_number, change_id, branch, state, execution_arn, design_flaws, stopped_in, review_rounds, created_at, updated_at";
+const WORK_ITEM_COLUMNS = "id, repository, issue_number, change_id, branch, state, execution_arn, design_flaws, stopped_in, review_rounds, qa_rounds, created_at, updated_at";
 const ATTEMPT_COLUMNS =
   "id, work_item_id, state, role, n, started_at, ended_at, outcome, failure_reason, auth_mode, cost_usd_estimate, result, task_id, store_prefix, classification, gates, comment_ids";
 const APPROVAL_COLUMNS = "id, work_item_id, kind, state, task_token, requested_at, resolved_at, resolved_by, outcome";
@@ -306,6 +310,7 @@ function toWorkItem(row: WorkItemRecord): WorkItemRow {
     designFlaws: row.design_flaws,
     stoppedIn: row.stopped_in,
     reviewRounds: row.review_rounds,
+    qaRounds: row.qa_rounds,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -466,19 +471,22 @@ export interface Adoption {
   executionArn: string;
   /** Whether the design-flaw count starts again, as for a resumed escalation. */
   freshDesignFlaws: boolean;
+  /** Whether the QA round count starts again: a resumed escalation (add-qa-explorer). */
+  freshRounds?: boolean;
 }
 
 /**
  * A resumed execution takes the work item over (add-work-item-resume, Adopt): its ARN is stored,
  * and the work item moves from `from` to `to` (compare-and-set, as `setWorkItemState`), which
- * clears `stopped_in`.
+ * clears `stopped_in`. A resumed escalation may start the design-flaw and QA round counts again.
  */
 export async function adoptWorkItem(db: Db, workItemId: string, adoption: Adoption): Promise<WorkItemRow> {
   const { rows } = await db.query<WorkItemRecord>(
     `UPDATE work_items SET state = $2, execution_arn = $4, stopped_in = NULL, updated_at = now(),
-       design_flaws = CASE WHEN $5 THEN 0 ELSE design_flaws END
+       design_flaws = CASE WHEN $5 THEN 0 ELSE design_flaws END,
+       qa_rounds = CASE WHEN $6 THEN 0 ELSE qa_rounds END
      WHERE id = $1 AND state = $3 RETURNING ${WORK_ITEM_COLUMNS}`,
-    [workItemId, adoption.to, adoption.from, adoption.executionArn, adoption.freshDesignFlaws],
+    [workItemId, adoption.to, adoption.from, adoption.executionArn, adoption.freshDesignFlaws, adoption.freshRounds ?? false],
   );
   if (rows[0] !== undefined) return toWorkItem(rows[0]);
   const found = await db.query<{ state: string }>("SELECT state FROM work_items WHERE id = $1", [workItemId]);
@@ -743,6 +751,13 @@ export async function reopenTask(db: Db, workItemId: string, taskId: string, att
 /** Stores the work item's review round count; a missing work item is an error. */
 export async function setReviewRounds(db: Db, workItemId: string, rounds: number): Promise<WorkItemRow> {
   const { rows } = await db.query<WorkItemRecord>(`UPDATE work_items SET review_rounds = $2, updated_at = now() WHERE id = $1 RETURNING ${WORK_ITEM_COLUMNS}`, [workItemId, rounds]);
+  if (rows[0] === undefined) throw new Error(`work item ${workItemId} not found`);
+  return toWorkItem(rows[0]);
+}
+
+/** Stores the work item's QA round count (add-qa-explorer); a missing work item is an error. */
+export async function setQaRounds(db: Db, workItemId: string, rounds: number): Promise<WorkItemRow> {
+  const { rows } = await db.query<WorkItemRecord>(`UPDATE work_items SET qa_rounds = $2, updated_at = now() WHERE id = $1 RETURNING ${WORK_ITEM_COLUMNS}`, [workItemId, rounds]);
   if (rows[0] === undefined) throw new Error(`work item ${workItemId} not found`);
   return toWorkItem(rows[0]);
 }

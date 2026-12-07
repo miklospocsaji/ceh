@@ -1,6 +1,6 @@
 # 0016 Resuming work items
 
-Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume); amended 2026-11-28 (resuming in and after Review) and 2026-12-06 (resuming at and after the test deploy)
+Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume); amended 2026-11-28 (resuming in and after Review) 2026-12-06 (resuming at and after the test deploy) and 2026-12-07 (resuming in and after QA)
 
 ## Context
 
@@ -71,3 +71,10 @@ M4's test deploy (ADR 0018) adds `awaiting-test` and `deploying-test`, and a wor
 Consequences:
 - A work item can stay `pr-open` and hold `test` for days; the issues waiting behind it name it, and `/status` shows the holder and the queue.
 - An abort leaves the `test` environment as the last deploy left it; nothing is deployed to undo it.
+
+## Amendment 2026-12-07: resuming in and after QA (add-qa-explorer)
+
+- **In QA, Review again.** Adopt maps `qa` to the entry `review`, as it maps `deploying-test`: a work item aborted in QA, or escalated there on a failed sign-in, a QA limit, three failed QA attempts or a second `infra` label, goes through Review, which reuses the approval of an unchanged head, then OpenPullRequest, which reuses the open pull request, then AcquireTest, the test deploy and QA. Its `/resume` needs no text.
+- **On a QA report, a fix round.** A work item escalated on an accepted QA report, labelled `design-flaw` or `spec-ambiguity` or labelled `bug` over the QA round limit (`qaEscalation`, the twin of `reviewEscalation`), resumes as a fix round on that report: Adopt reopens the report's tasks first, in one commit with the trailer `Factory-QA: <attempt id>`, and enters BuildTasks with them. The first build role of each gets the `/resume` text and the report's findings for it. Its `/resume` needs text, and one without is refused, saying so.
+- **Fresh counts.** Every resume of an escalated work item starts its QA round count (`work_items.qa_rounds`) again from 0, as it starts the design-flaw count; QA attempts and rounds before it count toward no limit.
+- **`test` is not held across a stop.** A stopped work item has freed `test` (aborted or escalated), so a resumed one waits for it again in AcquireTest like any other.

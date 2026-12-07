@@ -31,7 +31,7 @@ import { execFile } from "node:child_process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, posix, relative, sep } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { BuildOutcome, CodeReviewFinding, PlanResult, type GatesResult } from "@ceh/factory-artifacts";
+import { BuildOutcome, CodeReviewFinding, PlanResult, QaBuildFindings, type GatesResult } from "@ceh/factory-artifacts";
 import { redact, runGates as defaultRunGates, targetGates, type RunGatesOptions } from "@ceh/factory-gates";
 import {
   AttemptFailed,
@@ -106,6 +106,8 @@ export const BuildInput = z.strictObject({
   ownerGuidance: z.string().min(1).optional(),
   /** In a fix round (add-reviewer): the findings of the review that reopened this task. */
   reviewFindings: z.array(CodeReviewFinding).optional(),
+  /** In a QA fix round (add-qa-explorer): the failed scenarios and findings of the QA run that reopened this task. */
+  qaFindings: QaBuildFindings.optional(),
   /** In a fix round: the red gate runs in its fix-round form. */
   fixRound: z.literal(true).optional(),
 });
@@ -319,6 +321,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
       ...(input.ownerGuidance === undefined ? {} : { ownerGuidance: input.ownerGuidance }),
       ...(input.reviewFindings === undefined ? {} : { reviewFindings: input.reviewFindings }),
+      ...(input.qaFindings === undefined ? {} : { qaFindings: input.qaFindings }),
     });
     try {
       roleResult = await runRole(role, {

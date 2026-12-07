@@ -3,7 +3,7 @@
  * are written to the store as the synth and deployer tasks write them; the smoke URL is a fake
  * `fetch` on a fake clock, and the classifier a scripted role runner.
  */
-import { DeployInput, type DeployOutcome } from "@ceh/factory-artifacts";
+import { DeployInput, QaInput, QaNext, type DeployOutcome } from "@ceh/factory-artifacts";
 import { environmentStatus, findWorkItemByIssue, LedgerRecorder, listAttempts, listTasks, type WorkItemRow } from "@ceh/factory-ledger";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -12,9 +12,11 @@ import { NotApplicable } from "../src/approval.ts";
 import { checkTest, SMOKE_TIMEOUT_MS, type CheckTestContext, type Fetch } from "../src/check-test.ts";
 import { deployInputKey, deployOutcomeKey, synthOutcomeKey } from "../src/deploy-io.ts";
 import { prepareTest } from "../src/prepare-test.ts";
+import { qaAttemptPrefix, qaInputKey, qaNextKey } from "../src/qa-io.ts";
+import { startQa } from "../src/qa-run.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { classified } from "./build-harness.ts";
-import { changeIdOf, reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
+import { CHANGE_SCENARIOS, changeIdOf, reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
 import { createFakeRoleRunner, type FakeCall, type FakeStep } from "./fake-role-runner.ts";
 import { BOT, git } from "./work-item-fixture.ts";
 
@@ -64,7 +66,10 @@ let calls: FakeCall[];
 
 async function check(issueNumber: number, fetch: Fetch, steps: FakeStep[] = []) {
   const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), steps);
+  const repo = `${f.root}/check-${String(Math.random()).slice(2)}`;
+  git(f.root, "clone", "--quiet", f.remote, repo);
   const ctx: CheckTestContext = {
+    repo,
     db: f.db.pool,
     forge: f.forge,
     target: TARGET,
@@ -152,7 +157,7 @@ describe("CheckTest's smoke check (task 4.5)", { timeout: 60_000 }, () => {
     expect(requests.every((request) => request.url === SMOKE)).toBe(true);
   });
 
-  it("Scenario: Successful deploy is announced", async () => {
+  it("Scenario: Deployed change goes to QA", async () => {
     await reviewedWorkItem(f, 40);
     const pr = await f.forge.openPullRequest({ head: changeIdOf(40), base: "master", title: "Add thing 40", body: "" });
     f.forge.addIssue({ number: pr.number, title: pr.title });
@@ -163,18 +168,37 @@ describe("CheckTest's smoke check (task 4.5)", { timeout: 60_000 }, () => {
 
     expect(outcome.kind).toBe("deployed");
     const item = await current(40);
-    expect(item.state).toBe("pr-open");
+    expect(item.state).toBe("qa");
     expect((await status()).holder?.issueNumber).toBe(40);
     const [attempt] = await deployAttempts(40);
     expect(attempt).toMatchObject({ outcome: "succeeded", result: { commit } });
-    for (const number of [40, pr.number]) {
-      const comments = commentsOn(number);
-      expect(comments).toHaveLength(1);
-      expect(comments[0]?.body).toContain(WEB);
-      expect(comments[0]?.body).toContain(commit);
-      expect(comments[0]?.body).toMatch(/closes/);
-      expect(comments[0]?.body).toContain("/abort");
-    }
+    // No comment: the owner hears once, when QA has run.
+    expect(commentsOn(40)).toEqual([]);
+    expect(commentsOn(pr.number)).toEqual([]);
+
+    // The first QA attempt is open, and its input written, then next.json.
+    const qa = (await listAttempts(f.db.pool, item.id)).filter((row) => row.state === "qa");
+    expect(qa).toMatchObject([{ role: "qa-explorer", endedAt: null, storePrefix: qaAttemptPrefix(changeIdOf(40), 1) }]);
+    expect(QaNext.parse(JSON.parse(await f.store.get(qaNextKey(changeIdOf(40)))))).toEqual({ attempt: 1 });
+    const input = QaInput.parse(JSON.parse(await f.store.get(qaInputKey(changeIdOf(40), 1))));
+    expect(input).toMatchObject({ target: TARGET.name, changeId: changeIdOf(40), attempt: 1, commit, web: WEB, issue: { number: 40, title: "Issue 40" } });
+    expect(input.scenarios).toEqual(CHANGE_SCENARIOS);
+    expect(input.specs.map((spec) => spec.capability)).toEqual(["things"]);
+    expect(input.proposal).toContain("Show the thing of #40");
+    expect(input).not.toHaveProperty("evidence");
+    // No diff and no code: nothing of the change's source file.
+    const raw = JSON.stringify(input);
+    for (const banned of ["thing-40.ts", "export const thing", "diff --git"]) expect(raw).not.toContain(banned);
+  });
+
+  it("a repeated CheckTest after the QA attempt opened opens no second one", async () => {
+    await reviewedWorkItem(f, 40);
+    const { commit } = await deployed();
+    await outcomes(1, PASSED, PASSED);
+    const first = (await check(40, smokeAnswers({ status: 200, body: { commit } }))).workItem;
+    const ctx = { db: f.db.pool, forge: f.forge, target: TARGET, store: f.store, repo: f.remote };
+    await startQa(ctx, first, commit);
+    expect((await listAttempts(f.db.pool, first.id)).filter((row) => row.state === "qa")).toHaveLength(1);
   });
 });
 
@@ -193,7 +217,7 @@ describe("CheckTest's failures (task 4.6)", { timeout: 60_000 }, () => {
     await outcomes(n, PASSED, PASSED);
     expect((await check(40, smokeAnswers({ status: 200, body: { commit } }))).kind).toBe("deployed");
 
-    expect((await current(40)).state).toBe("pr-open");
+    expect((await current(40)).state).toBe("qa");
     expect((await status()).holder?.issueNumber).toBe(40);
     expect(f.forge.comments.filter((comment) => /escalated/.test(comment.body))).toEqual([]);
   });

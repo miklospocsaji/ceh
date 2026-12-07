@@ -65,6 +65,22 @@ const httpsUrl = z.string().superRefine((value, ctx) => {
   }
 });
 
+/**
+ * An origin the QA browser may load: a literal https origin, with no path, query, credentials or
+ * placeholder, written exactly as the browser would name it.
+ */
+const origin = z.string().superRefine((value, ctx) => {
+  let url: URL | undefined;
+  try {
+    url = /[{}*]/.test(value) ? undefined : new URL(value);
+  } catch {
+    url = undefined;
+  }
+  if (url?.protocol !== "https:" || url.origin !== value) {
+    ctx.addIssue({ code: "custom", message: `${value} must be a literal https origin, with no path, query, credentials or placeholder` });
+  }
+});
+
 /** A CloudFormation stack name. */
 const stackName = z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,127}$/, "must be a CloudFormation stack name");
 
@@ -82,6 +98,11 @@ const testEnvironment = z.strictObject({
   smoke: httpsUrl,
   /** Where the owner tries the change. */
   web: httpsUrl,
+  /** The only origins QA's browser may load (add-qa-explorer, decision 3); they hold the web URL's origin. */
+  origins: z
+    .array(origin)
+    .min(1)
+    .refine((origins) => new Set(origins).size === origins.length, "must not list an origin twice"),
 });
 
 /** Where the target's app runs: one AWS account and region, and its `test` environment (add-test-deploy). */
@@ -89,6 +110,69 @@ const environments = z.strictObject({
   account: z.string().regex(/^\d{12}$/, "must be a 12-digit AWS account id, quoted"),
   region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d+$/, "must be an AWS region"),
   test: testEnvironment,
+});
+
+/** The only placeholders of a sign-in, filled from the QA login by the QA task, never by the model. */
+const USERNAME = "{username}";
+const PASSWORD = "{password}";
+
+/** Text of a sign-in step that is not a fill value: `{username}` may stand in it (a wait for the signed-in name), `{password}` and any other placeholder never. */
+const stepText = z
+  .string()
+  .min(1)
+  .refine((text) => !/[{}]/.test(text.replaceAll(USERNAME, "")), `may hold only the placeholder ${USERNAME}; ${PASSWORD} is only a fill value`);
+/** Text that names an element: no placeholder at all. */
+const elementText = z
+  .string()
+  .min(1)
+  .refine((text) => !/[{}]/.test(text), "may hold no placeholder; {username} and {password} are only fill values");
+
+/** An element of the sign-in page: by its ARIA role and accessible name, or by its label. */
+const elementFields = { role: elementText.optional(), name: elementText.optional(), label: elementText.optional() };
+const namesOneElement = (element: { role?: string | undefined; name?: string | undefined; label?: string | undefined }): boolean =>
+  element.label !== undefined ? element.role === undefined && element.name === undefined : element.role !== undefined && element.name !== undefined;
+const NAMES_ONE_ELEMENT = "must name an element by role and name, or by label";
+
+/** A fill value: literal text, or exactly one of the placeholders. */
+const fillValue = z
+  .string()
+  .min(1)
+  .refine((text) => text === USERNAME || text === PASSWORD || !/[{}]/.test(text), `must be ${USERNAME}, ${PASSWORD} or text with no placeholder`);
+
+/**
+ * One declared sign-in step (add-qa-explorer, decision 4): data the QA task follows, never code.
+ * Exactly one of `click`, `fill` and `wait`, so an error names the step's own field.
+ */
+const loginStep = z
+  .strictObject({
+    click: z.strictObject(elementFields).refine(namesOneElement, NAMES_ONE_ELEMENT).optional(),
+    fill: z.strictObject({ ...elementFields, value: fillValue }).refine(namesOneElement, NAMES_ONE_ELEMENT).optional(),
+    wait: z
+      .strictObject({ origin: origin.optional(), text: stepText.optional() })
+      .refine((wait) => wait.origin !== undefined || wait.text !== undefined, "must wait for an origin, a text or both")
+      .optional(),
+  })
+  .refine((step) => Object.keys(step).length === 1, "must be exactly one of click, fill and wait")
+  .transform((step) => step as LoginStep);
+
+/** An element named by its ARIA role and accessible name, or by its label. */
+export type LoginElement = { role: string; name: string } | { label: string };
+/** One sign-in step, of exactly one kind. */
+export type LoginStep = { click: LoginElement } | { fill: LoginElement & { value: string } } | { wait: { origin?: string; text?: string } };
+
+/** QA's settings (add-qa-explorer): the viewports, and the sign-in if QA signs in; without one QA runs signed out. */
+const qa = z.strictObject({
+  viewports: z
+    .array(z.enum(["desktop", "mobile"]))
+    .min(1)
+    .refine((viewports) => new Set(viewports).size === viewports.length, "must not list a viewport twice"),
+  login: z
+    .strictObject({
+      /** Where the sign-in starts: a literal https URL on one of the test environment's origins. */
+      start: httpsUrl,
+      steps: z.array(loginStep).min(1),
+    })
+    .optional(),
 });
 
 const path = z.string().superRefine((value, ctx) => {
@@ -127,8 +211,31 @@ export const TargetSchema = z
     /** The estimated model cost a work item may reach, in USD, per auth mode (ADR 0006): real money only in `api-key` mode. */
     budgetUsd: z.strictObject({ "api-key": z.number().positive(), subscription: z.number().positive() }),
     environments,
+    qa,
   })
   .superRefine((target, ctx) => {
+    const { test } = target.environments;
+    // QA's browser opens the web URL, so its origin must be one it may load.
+    const webOrigin = originOf(test.web);
+    if (webOrigin !== undefined && !test.origins.includes(webOrigin)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["environments", "test", "origins"],
+        message: `the origins ${test.origins.join(", ")} do not hold the web URL's origin ${webOrigin}`,
+      });
+    }
+    const login = target.qa.login;
+    if (login !== undefined) {
+      const start = originOf(login.start);
+      if (start !== undefined && !test.origins.includes(start)) {
+        ctx.addIssue({ code: "custom", path: ["qa", "login", "start"], message: `the sign-in's start ${login.start} is on none of the test environment's origins` });
+      }
+      login.steps.forEach((step, index) => {
+        if ("wait" in step && step.wait.origin !== undefined && !test.origins.includes(step.wait.origin)) {
+          ctx.addIssue({ code: "custom", path: ["qa", "login", "steps", index, "wait", "origin"], message: `${step.wait.origin} is none of the test environment's origins` });
+        }
+      });
+    }
     // The worker force-pushes the test branch, so it can never be the branch pull requests merge into.
     if (target.environments.test.branch === target.defaultBranch) {
       ctx.addIssue({
@@ -147,6 +254,15 @@ export const TargetSchema = z
   });
 
 export type Target = z.infer<typeof TargetSchema>;
+
+/** A URL's origin, or undefined if it is no URL: another check names that problem. */
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
 
 /** As the role guard matches: a path is writable if a glob matches it and no `!` glob does. */
 function isWritable(file: string, globs: readonly string[]): boolean {

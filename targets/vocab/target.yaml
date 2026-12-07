@@ -54,3 +54,27 @@ environments:
     # Must answer 200 with the deployed commit (`{ status, database, commit }`).
     smoke: https://api.test.vocab.logtion.app/health
     web: https://test.vocab.logtion.app
+    # The only origins QA's browser may load (add-qa-explorer, decision 3): the app, its API, the
+    # Cognito managed login and issuer, and the host of the managed login's scripts. The login
+    # page's theme and background image hosts are left out; it signs in without them.
+    origins:
+      - https://test.vocab.logtion.app
+      - https://api.test.vocab.logtion.app
+      - https://vocab-test.auth.eu-central-1.amazoncognito.com
+      - https://cognito-idp.eu-central-1.amazonaws.com
+      - https://d2tpstq7myhvzo.cloudfront.net
+# QA after a good test deploy (add-qa-explorer): one browser per viewport, desktop 1280x800 and
+# mobile 390x844 with touch.
+qa:
+  viewports: [desktop, mobile]
+  # Run by the QA task before the session, never by the model. The credential is in ceh's SSM,
+  # /ceh/targets/vocab/qa-login. {password} may appear only as a fill value, {username} as a
+  # fill value or a wait's text; an element is named by role and name, or by label.
+  login:
+    start: https://test.vocab.logtion.app
+    steps:
+      - click: { role: button, name: Sign in }
+      - fill: { label: Email address, value: "{username}" }
+      - fill: { label: Password, value: "{password}" }
+      - click: { role: button, name: Sign in }
+      - wait: { origin: https://test.vocab.logtion.app, text: "{username}" }

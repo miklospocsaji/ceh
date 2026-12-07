@@ -194,6 +194,7 @@ describe("the test environment", () => {
         stacks: ["VocabApp-test"],
         smoke: "https://api.test.vocab.logtion.app/health",
         web: "https://test.vocab.logtion.app",
+        origins: TEST_TARGET_CONFIG.environments.test.origins,
       },
     });
   });
@@ -268,5 +269,114 @@ describe("what a target gives", () => {
   it("gives the repository's clone URL, owner and name", () => {
     expect(cloneUrl(testTarget())).toBe("https://github.com/miklospocsaji/vocab.git");
     expect(repositoryParts(testTarget())).toEqual({ owner: "miklospocsaji", repo: "vocab" });
+  });
+});
+
+describe("QA origins and settings", () => {
+  const environments = TEST_TARGET_CONFIG.environments;
+  /** The test target with `origins` in its test environment replaced. */
+  const withOrigins = (origins: unknown): Record<string, unknown> =>
+    config({ environments: { ...structuredClone(environments), test: { ...structuredClone(environments.test), origins } } });
+  /** The test target with its QA settings' sign-in replaced. */
+  const withLogin = (login: unknown): Record<string, unknown> => config({ qa: { ...structuredClone(TEST_TARGET_CONFIG.qa), login } });
+  const login = TEST_TARGET_CONFIG.qa.login;
+
+  it("Scenario: vocab's QA origins load", async () => {
+    const target = await loadTarget("vocab");
+    expect(target.environments.test.origins).toEqual([
+      "https://test.vocab.logtion.app",
+      "https://api.test.vocab.logtion.app",
+      "https://vocab-test.auth.eu-central-1.amazoncognito.com",
+      "https://cognito-idp.eu-central-1.amazonaws.com",
+      "https://d2tpstq7myhvzo.cloudfront.net",
+    ]);
+    expect(target.qa.viewports).toEqual(["desktop", "mobile"]);
+    expect(target.qa.login).toBeDefined();
+  });
+
+  it.each(["https://test.vocab.logtion.app/app", "https://test.vocab.logtion.app/", "https://test.vocab.logtion.app?x=1", "http://test.vocab.logtion.app", "https://user:pw@test.vocab.logtion.app", "https://*.cloudfront.net", "{web}"])(
+    "Scenario: Origin with a path is refused (%s)",
+    async (origin) => {
+      const error = await failure(await rootWith({ vocab: withOrigins([...environments.test.origins, origin]) }));
+      expect(error.target).toBe("vocab");
+      expect(error.field).toBe(`environments.test.origins.${String(environments.test.origins.length)}`);
+      expect(error.message).toContain(origin);
+    },
+  );
+
+  it("refuses an empty origin list and an origin listed twice", async () => {
+    expect((await failure(await rootWith({ vocab: withOrigins([]) }))).field).toBe("environments.test.origins");
+    const twice = await failure(await rootWith({ vocab: withOrigins([...environments.test.origins, environments.test.origins[1]]) }));
+    expect(twice.field).toBe("environments.test.origins");
+  });
+
+  it("Scenario: Origins without the web origin are refused", async () => {
+    const error = await failure(await rootWith({ vocab: config({ ...withOrigins(["https://api.test.vocab.logtion.app"]), qa: { viewports: ["desktop"] } }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.test.origins");
+    expect(error.message).toContain("https://api.test.vocab.logtion.app");
+    expect(error.message).toContain("https://test.vocab.logtion.app");
+  });
+
+  it("refuses a target without QA settings, and viewports that are not desktop or mobile", async () => {
+    const without = config();
+    delete without["qa"];
+    expect((await failure(await rootWith({ vocab: without }))).field).toBe("qa");
+    for (const viewports of [[], ["tablet"], ["mobile", "mobile"], "desktop"]) {
+      const error = await failure(await rootWith({ vocab: config({ qa: { viewports } }) }));
+      expect(error.field.startsWith("qa.viewports")).toBe(true);
+    }
+    // Control: QA without a sign-in loads, and runs signed out.
+    const signedOut = await loadTarget("vocab", { root: await rootWith({ vocab: config({ qa: { viewports: ["mobile"] } }) }) });
+    expect(signedOut.qa).toEqual({ viewports: ["mobile"] });
+  });
+
+  it("Scenario: vocab's sign-in steps load", async () => {
+    const { qa, environments: loaded } = await loadTarget("vocab");
+    expect(qa.login?.start).toBe("https://test.vocab.logtion.app");
+    const fills = (qa.login?.steps ?? []).flatMap((step) => ("fill" in step ? [step.fill.value] : []));
+    expect(fills.filter((value) => value === "{username}")).toHaveLength(1);
+    expect(fills.filter((value) => value === "{password}")).toHaveLength(1);
+    const last = qa.login?.steps.at(-1);
+    expect(last !== undefined && "wait" in last ? last.wait.origin : undefined).toBe(loaded.test.web);
+  });
+
+  it.each([
+    ["a step of an unknown kind", { run: "node login.js" }],
+    ["two kinds in one step", { click: { role: "button", name: "Sign in" }, fill: { label: "Password", value: "{password}" } }],
+    ["a click with no element", { click: {} }],
+    ["a fill with no value", { fill: { label: "Password" } }],
+    ["a wait for nothing", { wait: {} }],
+  ])("Scenario: Sign-in step of an unknown kind is refused (%s)", async (_what, step) => {
+    const error = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), steps: [...structuredClone(login.steps), step] }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field.startsWith(`qa.login.steps.${String(login.steps.length)}`)).toBe(true);
+  });
+
+  it("Scenario: Password outside a fill step is refused", async () => {
+    const start = "https://test.vocab.logtion.app/?p={password}";
+    const error = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), start }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("qa.login.start");
+    expect(error.message).toContain(start);
+
+    for (const [step, field] of [
+      [{ click: { role: "button", name: "{password}" } }, "click"],
+      [{ wait: { text: "{password}" } }, "wait"],
+      [{ fill: { label: "{username}", value: "x" } }, "fill"],
+      [{ fill: { label: "Email address", value: "{token}" } }, "fill"],
+      [{ fill: { label: "Email address", value: "{username}x" } }, "fill"],
+    ] as const) {
+      const failed = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), steps: [step] }) }));
+      expect(failed.field.startsWith(`qa.login.steps.0.${field}`)).toBe(true);
+    }
+  });
+
+  it("refuses a sign-in that starts or waits outside the origins", async () => {
+    const outside = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), start: "https://example.com/login" }) }));
+    expect(outside.field).toBe("qa.login.start");
+    expect(outside.message).toContain("https://example.com");
+    const waiting = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), steps: [{ wait: { origin: "https://example.com" } }] }) }));
+    expect(waiting.field).toBe("qa.login.steps.0.wait.origin");
   });
 });

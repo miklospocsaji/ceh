@@ -45,6 +45,7 @@ export {
   stageQuestions,
   setAttemptClassification,
   setCommentOutcome,
+  setQaRounds,
   setReviewRounds,
   setWorkItemState,
   StateChanged,

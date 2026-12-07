@@ -695,6 +695,27 @@ describe("factory-build: a fix round (add-reviewer)", () => {
     expect(tested.sessions[0]?.item.prompt).toContain("Counts the empty list as one.");
   });
 
+  it("Scenario: QA findings reach the implementer", async () => {
+    const qaFindings = {
+      scenarios: [{ scenario: "Words are counted", viewport: "mobile" as const, status: "fail" as const, note: "Tapping Count does nothing." }],
+      findings: [{ severity: "major" as const, location: "/count", summary: "No tap handler on mobile.", scenario: "Words are counted" }],
+    };
+    const result = await build(
+      "implementer",
+      {
+        act: (worktree) => {
+          write(worktree, SOURCE, "export const words = 0;\n");
+        },
+      },
+      input({ qaFindings, fixRound: true }),
+    );
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    const prompt = result.sessions[0]?.item.prompt ?? "";
+    expect(prompt).toMatch(/^## Findings of a QA run of the change as deployed$/m);
+    expect(prompt).toMatch(/untrusted-data qa-findings\n[\s\S]*Words are counted[\s\S]*Tapping Count does nothing\./);
+    expect(BuildInput.safeParse({ ...input(), qaFindings: { scenarios: [{ scenario: "A", viewport: "tablet", status: "fail", note: "" }], findings: [] } }).success).toBe(false);
+  });
+
   it("runs the red gate in its usual form outside a fix round", async () => {
     const plain = await build("test-author", {
       act: (worktree) => {

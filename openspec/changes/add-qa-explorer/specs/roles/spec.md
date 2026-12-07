@@ -104,7 +104,7 @@ A target's `test` environment SHALL list its allowed origins, and the target SHA
 - **THEN** loading the target fails, and the error names the origins
 
 ### Requirement: Targets declare their QA sign-in steps
-A target whose QA signs in SHALL declare its sign-in as data: a start URL on one of its origins, then steps of the kinds `click`, `fill` and `wait`, each naming an element by its role or label. `{username}` and `{password}` SHALL appear only as the value of a `fill` step, and no other placeholder SHALL appear. The loader SHALL refuse anything else, naming the target and the step.
+A target whose QA signs in SHALL declare its sign-in as data: a start URL on one of its origins, then steps of the kinds `click`, `fill` and `wait`, each naming an element by its role or label. `{password}` SHALL appear only as the value of a `fill` step, `{username}` only as such a value or in the text a `wait` step waits for, and no other placeholder SHALL appear. The loader SHALL refuse anything else, naming the target and the step.
 
 #### Scenario: vocab's sign-in steps load
 - **WHEN** the target `vocab` is loaded

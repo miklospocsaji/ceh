@@ -100,9 +100,28 @@ export async function approveHead(f: DeployFixture, item: WorkItemRow, head: str
   await closeAttempt(f.db.pool, attempt.id, { outcome: "succeeded", result: { verdict: "approve", findings: [] } });
 }
 
+/** The scenarios of the delta spec `reviewedWorkItem` pushes, in order. */
+export const CHANGE_SCENARIOS = ["Thing is shown", "Thing is listed", "Thing is renamed on mobile"];
+
+/** Pushes the change's `proposal.md` and one delta spec with CHANGE_SCENARIOS, as the planner's branch holds them. Returns the head. */
+export function pushChangeFolder(f: Fixture, issueNumber: number): string {
+  const folder = `openspec/changes/${changeIdOf(issueNumber)}`;
+  pushChange(f, issueNumber, `${folder}/proposal.md`, `# Proposal\n\nShow the thing of #${String(issueNumber)}.\n`);
+  const spec = [
+    "## ADDED Requirements",
+    "",
+    "### Requirement: Things are shown",
+    "The app SHALL show the thing.",
+    "",
+    ...CHANGE_SCENARIOS.flatMap((title) => [`#### Scenario: ${title}`, "- **WHEN** the user opens the app", "- **THEN** the thing is there", ""]),
+  ].join("\n");
+  return pushChange(f, issueNumber, `${folder}/specs/things/spec.md`, spec);
+}
+
 /** A work item of the issue in `state`, its change pushed and its head approved by Review. */
 export async function reviewedWorkItem(f: DeployFixture, issueNumber: number, state = "pr-open"): Promise<WorkItemRow> {
-  const head = pushChange(f, issueNumber);
+  pushChange(f, issueNumber);
+  const head = pushChangeFolder(f, issueNumber);
   const changeId = changeIdOf(issueNumber);
   const item = await createWorkItem(f.db.pool, { repository: TARGET.repository, issueNumber, changeId, branch: changeId, state });
   await approveHead(f, item, head);

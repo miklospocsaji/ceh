@@ -15,6 +15,7 @@ import {
 import { deriveChangeId } from "./change-id.ts";
 import type { Entry } from "./entries.ts";
 import type { HandlerContext, Transition, WorkItemState } from "./handler.ts";
+import { qaEscalation } from "./check-qa.ts";
 import { reviewEscalation, type ReopenReview } from "./review.ts";
 
 /** The input of the Intake state: only the issue, since no work item exists yet. */
@@ -86,6 +87,8 @@ export async function intake(ctx: HandlerContext, item: IntakeItem): Promise<Tra
 export interface AdoptContext extends HandlerContext {
   /** Reopens an escalated review's tasks (add-reviewer); needed only to resume a work item escalated after a review. */
   reopenReview?: ReopenReview;
+  /** Reopens an escalated QA report's tasks (add-qa-explorer); needed only to resume a work item escalated on one. */
+  reopenQa?: ReopenReview;
 }
 
 /** The input of Adopt (`intake --resume`): the issue, and the execution a `/resume` started. */
@@ -119,6 +122,8 @@ const ENTRY: Partial<Record<string, { entry: Entry; state: WorkItemState }>> = {
   // unchanged head after an abort, then the open pull request, then the queue for `test`.
   "awaiting-test": { entry: "review", state: "reviewing" },
   "deploying-test": { entry: "review", state: "reviewing" },
+  // In QA (add-qa-explorer): Review again, then the test deploy and QA.
+  qa: { entry: "review", state: "reviewing" },
 };
 
 /** Entries only for a work item that stopped there: a live `pr-open` one has nothing to resume. */
@@ -141,15 +146,18 @@ const STOPPED: readonly string[] = ["aborted", "escalated"];
  * A work item escalated after a `changes-requested` review (add-reviewer: a spec ambiguity or the
  * round limit) resumes as a fix round: that review's tasks are reopened first, its review rounds
  * start again from 0, and it enters BuildTasks with them, so the `/resume` text reaches the first
- * build role.
+ * build role. A work item escalated on an accepted QA report (add-qa-explorer: `design-flaw`,
+ * `spec-ambiguity`, or a third `bug`) resumes the same way, on that report's tasks. In QA otherwise,
+ * it enters Review, as from the test deploy.
  */
 export async function adopt(ctx: AdoptContext, item: AdoptItem): Promise<Adoption> {
   const workItem = await findWorkItemByIssue(ctx.db, ctx.target.repository, item.issueNumber);
   if (workItem === undefined) return { kind: "ended", reason: `issue #${String(item.issueNumber)} has no work item to resume` };
   const source = STOPPED.includes(workItem.state) ? workItem.stoppedIn : workItem.state;
   const escalatedReview = await reviewEscalation(ctx.db, workItem);
+  const escalatedQa = escalatedReview === undefined ? await qaEscalation(ctx.db, workItem) : undefined;
   const entries = STOPPED.includes(workItem.state) ? STOPPED_ENTRY : ENTRY;
-  const target = escalatedReview !== undefined ? ENTRY["build"] : source === null ? undefined : entries[source];
+  const target = escalatedReview !== undefined || escalatedQa !== undefined ? ENTRY["build"] : source === null ? undefined : entries[source];
   if (target === undefined) {
     const stopped = workItem.stoppedIn === null ? "" : `, stopped in ${workItem.stoppedIn}`;
     return { kind: "ended", reason: `work item ${workItem.changeId} is ${workItem.state}${stopped}, where no resume enters` };
@@ -163,11 +171,17 @@ export async function adopt(ctx: AdoptContext, item: AdoptItem): Promise<Adoptio
       if (ctx.reopenReview === undefined) throw new Error(`work item ${workItem.changeId} resumes as a fix round, and Adopt has no way to reopen tasks`);
       await ctx.reopenReview(ctx, workItem, escalatedReview);
     }
+    if (escalatedQa !== undefined) {
+      if (ctx.reopenQa === undefined) throw new Error(`work item ${workItem.changeId} resumes as a QA fix round, and Adopt has no way to reopen tasks`);
+      await ctx.reopenQa(ctx, workItem, escalatedQa);
+    }
     adopted = await inTransaction(ctx.db, async (tx) => {
       await abortOpenAttempts(tx, workItem.id);
       await closeApproval(tx, workItem.id, ctx.target.owner, "aborted");
       if (escalatedReview !== undefined) await setReviewRounds(tx, workItem.id, 0);
-      return adoptWorkItem(tx, workItem.id, { from: workItem.state, to: target.state, executionArn: item.executionArn, freshDesignFlaws: workItem.state === "escalated" });
+      // A resumed escalation starts its design-flaw and QA round counts again.
+      const fresh = workItem.state === "escalated";
+      return adoptWorkItem(tx, workItem.id, { from: workItem.state, to: target.state, executionArn: item.executionArn, freshDesignFlaws: fresh, freshRounds: fresh });
     });
   }
   const tasks = target.entry === "build" ? (await listTasks(ctx.db, adopted.id)).filter((task) => task.status === "pending").map((task) => task.taskId) : [];

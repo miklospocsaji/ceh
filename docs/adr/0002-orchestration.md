@@ -1,6 +1,6 @@
 # 0002 Orchestration
 
-Status: accepted (2026-10-27); amended 2026-11-06 (every state a worker task), 2026-11-13 (the build loop), 2026-11-20 (owner commands), 2026-11-20 (the owner's decision at an approval), 2026-11-26 (resuming and stopping executions), 2026-11-28 (Review) and 2026-12-06 (the test deploy)
+Status: accepted (2026-10-27); amended 2026-11-06 (every state a worker task), 2026-11-13 (the build loop), 2026-11-20 (owner commands), 2026-11-20 (the owner's decision at an approval), 2026-11-26 (resuming and stopping executions), 2026-11-28 (Review), 2026-12-06 (the test deploy) and 2026-12-07 (QA)
 
 ## Context
 
@@ -95,3 +95,16 @@ M4 (add-test-deploy, ADR 0018) deploys each reviewed change to the target's `tes
 - **The `escalate` task frees `test`,** so a crash past its retries in any deploy state releases the environment.
 - States still pass only pointers: the issue number, the change id, exit codes and task tokens. The deploy's number, commit and log stay in the artifact store and the ledger.
 - Executions started before this deploy keep the old definition and end at Done after OpenPullRequest, undeployed.
+
+## Amendment 2026-12-07: QA after the test deploy (add-qa-explorer)
+
+- **CheckTest's exit 0 goes to QA,** not Done. QA is one more kind of task with its own task definition: the worker image's `qa` stage (ADR 0019), a 60-minute timeout. Its command is `--change <id>`, and it reads the rest from `qa/<change-id>/next.json` (ADR 0003). Like a build, it exits 0 once it wrote its outcome; a crash or a timeout is retried twice after 30 and 90 seconds, then CheckQA records the missing outcome as `no-outcome`.
+- **CheckQA** (`check-qa --issue <n>`) is a `waitForTaskToken` worker task with a one-hour timeout, as Review is, since a fix round answers task ids: `{ exitCode, tasks }`. It routes on:
+  - 0, a clean report: Done. The work item is `pr-open` and keeps `test`.
+  - 23 (`WORKER_EXIT.qaRetry`), a failed QA attempt or a first failed sign-in: QA again, on the next attempt's input, with the retries unused.
+  - 14, a report labelled `bug`: BuildTasks on the reopened tasks, then Review, OpenPullRequest (which reuses the pull request) and AcquireTest, which the holder of `test` passes at once.
+  - 22, a report labelled `infra`, the first in its round: WaitDeploy, then PrepareTest.
+  - 3, escalated, with `test` freed: Escalated. Any other answer or a failure of the task: Escalate, with no retry.
+- **Done** now means the change passed QA on `test` as well.
+- States still pass only pointers: the issue number, the change id, task ids, exit codes and task tokens. The QA report, its findings and screenshots stay in the artifact store and the ledger; CheckQA's output keeps only `exitCode`, and its tasks only on exit 14.
+- Executions started before this deploy keep the old definition and end at Done after CheckTest, without QA.

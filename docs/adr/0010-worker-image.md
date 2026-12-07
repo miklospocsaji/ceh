@@ -1,6 +1,6 @@
 # 0010 Worker image
 
-Status: accepted (2026-11-04; owner decision on Bash of 2026-11-04); amended 2026-11-06 (boundary-check image), 2026-11-09 (build target, prompts), 2026-11-15 (build base, a build image per target) and 2026-12-06 (the deployer image, add-test-deploy)
+Status: accepted (2026-11-04; owner decision on Bash of 2026-11-04); amended 2026-11-06 (boundary-check image), 2026-11-09 (build target, prompts), 2026-11-15 (build base, a build image per target) 2026-12-06 (the deployer image, add-test-deploy) and 2026-12-07 (the QA image, add-qa-explorer)
 
 ## Context
 
@@ -85,3 +85,15 @@ A test deploy runs agent-written infrastructure code (ADR 0018). Synth runs it w
   - Like `boundary-check` and `build-base`, it adds no `COPY` or `ADD` of the factory's files; the last stage stays a bare `FROM worker`.
 - **`factory-synth`** has no image of its own. It runs in the target's build image (`build-base` and `targets/<name>/build.Dockerfile`), whose toolchain the synth command needs. Its task definition overrides the entry point with `node /app/factory/worker/src/synth-main.ts`.
 - `@aws-sdk/client-sts` and `@aws-sdk/client-cloudformation` become production dependencies of the worker package, for the deployer's wait on a stack that is still busy.
+
+## Amendment 2026-12-07: the QA image (add-qa-explorer)
+
+QA drives the app on `test` in a browser, with a session of its own (ADR 0019). The browser and its server must not sit next to the factory's secrets, and the build image holds Bash.
+
+- **`qa`**, a stage built `FROM worker`, with the entry point `node /app/factory/worker/src/qa-main.ts` (`factory-qa --change <id>`):
+  - `@playwright/mcp` 0.0.86 and the `playwright` it pins, `1.66.0-alpha-2026-11-18`, under `/opt/playwright-mcp`, installed with `npm install --ignore-scripts --save-exact`. The `factory-qa` sign-in imports that same Playwright at run time, so the worker package takes no dependency on it and the image holds one copy.
+  - Only the Chromium headless shell of that Playwright (revision 1255, Chromium 159.0.8154.6), with its system libraries: `playwright install --with-deps --only-shell chromium`, under `/opt/ms-playwright` (`PLAYWRIGHT_BROWSERS_PATH`). Headless runs the shell, never full Chromium (`add-qa-explorer` task 1.1).
+  - Both are owned by root, so the factory user cannot change the server or the browser.
+- **The versions are pinned in one place**, `QA_BROWSER_VERSIONS` in `factory/worker/src/qa.ts`. A unit test compares it with the stage, and `pnpm test:docker` with the built image: the packages' versions, the headless shell's revision, and the version a launched browser reports. "QA image has the pinned browser server" also checks that it holds no secret and no target code.
+- Like the other stages, it adds no `COPY` or `ADD` of the factory's files, and the last stage stays a bare `FROM worker`. The image is about 2.6 GB on disk, against the worker's 1.04 GB, most of it the browser's libraries.
+- Moving to a later server or browser is a deliberate change that reruns task 1.1's probe: the tool names (decision 12 of `add-qa-explorer`) and the origin layers depend on them.

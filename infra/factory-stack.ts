@@ -17,11 +17,17 @@
  * - orchestration: the work item's Step Functions state machine (JSONata, from `definition()`),
  *   which runs only the worker task definition, and the webhook Lambda behind a Function URL,
  *   outside the VPC and with no access to the ledger (ADR 0002, amendment of 2026-11-06)
+ * - QA (add-qa-explorer, ADR 0019): the QA task definition from the worker image's `qa` stage,
+ *   holding only the model credential and the target's QA login, with a task role limited to its
+ *   files under `qa/*`; and a CloudFront distribution that serves `qa-evidence/*` of the artifact
+ *   bucket, and nothing else of it, through origin access control
  * - budget: a $50 monthly alarm for the whole account
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { ArnFormat, CfnOutput, Duration, Fn, IgnoreMode, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
+import { Annotations, ArnFormat, CfnOutput, Duration, Fn, IgnoreMode, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
+import { CachePolicy, Distribution, PriceClass, ViewerProtocolPolicy } from "aws-cdk-lib/aws-cloudfront";
+import { S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
 import { CfnBudget } from "aws-cdk-lib/aws-budgets";
 import { Port, SecurityGroup, SubnetType, Vpc, type ISecurityGroup, type ISubnet } from "aws-cdk-lib/aws-ec2";
 import { DockerImageAsset, Platform } from "aws-cdk-lib/aws-ecr-assets";
@@ -36,7 +42,7 @@ import {
   Secret as EcsSecret,
   UlimitName,
 } from "aws-cdk-lib/aws-ecs";
-import { PolicyStatement, Role, ServicePrincipal } from "aws-cdk-lib/aws-iam";
+import { Effect, PolicyStatement, Role, ServicePrincipal } from "aws-cdk-lib/aws-iam";
 import { BlockPublicAccess, Bucket, BucketEncryption } from "aws-cdk-lib/aws-s3";
 import { Architecture, FunctionUrlAuthType, Runtime } from "aws-cdk-lib/aws-lambda";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
@@ -75,6 +81,19 @@ export const SYNTH_CONTAINER = "synth";
 export const DEPLOYER_CONTAINER = "deployer";
 /** The worker Dockerfile's stage that holds the CDK CLI (ADR 0010). */
 export const DEPLOYER_TARGET = "deployer";
+/** QA's files (add-qa-explorer): out of a build, synth or deployer task's reach, so none can forge a report. */
+export const QA_PREFIX = "qa/";
+/** The published screenshots, the only part of the bucket the distribution serves. */
+export const QA_EVIDENCE_PREFIX = "qa-evidence/";
+/** The QA container in its task definition, and the worker Dockerfile's stage it runs. */
+export const QA_CONTAINER = "qa";
+export const QA_TARGET = "qa";
+/** The SecureString JSON `{ username, password }` of a target's QA user, which the owner creates. */
+export function qaLoginParameter(targetName: string): string {
+  return `/ceh/targets/${targetName}/qa-login`;
+}
+/** How long CloudFront keeps a screenshot: a published one never changes. */
+const QA_EVIDENCE_TTL = Duration.days(365);
 /** How long build outputs are kept (design, "Factory stack"). */
 const ARTIFACT_RETENTION_DAYS = 180;
 
@@ -146,6 +165,10 @@ export class FactoryStack extends Stack {
   readonly synthTaskDefinition: FargateTaskDefinition;
   /** The deployer task, which DeployTest runs: the CDK CLI, and the target's two CDK roles (add-test-deploy). */
   readonly deployerTaskDefinition: FargateTaskDefinition;
+  /** The QA task, which QA runs: a browser, the model credential and the target's QA login (add-qa-explorer). */
+  readonly qaTaskDefinition: FargateTaskDefinition;
+  /** Test only: the QA task with an `sh -c` entry point, for the Fargate boundary check (add-qa-explorer task 9.2). */
+  readonly qaBoundaryCheckTaskDefinition: FargateTaskDefinition;
   readonly artifactBucket: Bucket;
   readonly ledger: DatabaseCluster;
   readonly stateMachine: StateMachine;
@@ -212,6 +235,36 @@ export class FactoryStack extends Stack {
     });
     const workItemObjects = this.artifactBucket.arnForObjects(`${WORK_ITEMS_PREFIX}*`);
     const deployObjects = (pattern: string) => this.artifactBucket.arnForObjects(`${DEPLOYS_PREFIX}${pattern}`);
+    const qaObjects = (pattern: string) => this.artifactBucket.arnForObjects(`${QA_PREFIX}${pattern}`);
+
+    // The published QA screenshots (add-qa-explorer): CloudFront on the default *.cloudfront.net
+    // domain, with origin access control, serving qa-evidence/* only. CDK's own grant would cover
+    // every object, so the origin is given the bucket as a reference it cannot change, and the one
+    // statement below grants the distribution qa-evidence/* alone. The bucket keeps blocking public access.
+    const evidenceOrigin = S3BucketOrigin.withOriginAccessControl(
+      Bucket.fromBucketAttributes(this, "QaEvidenceBucket", { bucketArn: this.artifactBucket.bucketArn, bucketRegionalDomainName: this.artifactBucket.bucketRegionalDomainName }),
+      { originPath: `/${QA_EVIDENCE_PREFIX.slice(0, -1)}` },
+    );
+    const evidence = new Distribution(this, "QaEvidence", {
+      comment: "factory QA screenshots: qa-evidence/* of the artifact bucket",
+      defaultBehavior: {
+        origin: evidenceOrigin,
+        viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
+        cachePolicy: new CachePolicy(this, "QaEvidenceCache", { defaultTtl: QA_EVIDENCE_TTL, minTtl: QA_EVIDENCE_TTL, maxTtl: QA_EVIDENCE_TTL }),
+      },
+      priceClass: PriceClass.PRICE_CLASS_100,
+      enableLogging: false,
+    });
+    Annotations.of(evidence).acknowledgeWarning("@aws-cdk/aws-cloudfront-origins:updateImportedBucketPolicyOac", "the bucket policy below grants qa-evidence/* only");
+    this.artifactBucket.addToResourcePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        principals: [new ServicePrincipal("cloudfront.amazonaws.com")],
+        actions: ["s3:GetObject"],
+        resources: [this.artifactBucket.arnForObjects(`${QA_EVIDENCE_PREFIX}*`)],
+        conditions: { StringEquals: { "AWS:SourceArn": this.formatArn({ service: "cloudfront", region: "", resource: "distribution", resourceName: evidence.distributionId }) } },
+      }),
+    );
 
     // Compute: the worker (ADR 0010).
     this.cluster = new Cluster(this, "Cluster", { vpc });
@@ -250,12 +303,14 @@ export class FactoryStack extends Stack {
     // The worker reads and writes build inputs and outputs. ListBucket on the prefix, so a missing
     // key is a 404 rather than a 403: `step` asks whether an outcome exists.
     // The same for the test deploy's files (add-test-deploy): CheckTest asks whether an outcome exists.
-    this.taskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:GetObject", "s3:PutObject"], resources: [workItemObjects, deployObjects("*")] }));
+    // And QA's (add-qa-explorer): CheckQA asks whether an outcome exists, and publishes screenshots to qa-evidence/*, which it never reads.
+    this.taskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:GetObject", "s3:PutObject"], resources: [workItemObjects, deployObjects("*"), qaObjects("*")] }));
+    this.taskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:PutObject"], resources: [this.artifactBucket.arnForObjects(`${QA_EVIDENCE_PREFIX}*`)] }));
     this.taskDefinition.addToTaskRolePolicy(
       new PolicyStatement({
         actions: ["s3:ListBucket"],
         resources: [this.artifactBucket.bucketArn],
-        conditions: { StringLike: { "s3:prefix": [`${WORK_ITEMS_PREFIX}*`, `${DEPLOYS_PREFIX}*`] } },
+        conditions: { StringLike: { "s3:prefix": [`${WORK_ITEMS_PREFIX}*`, `${DEPLOYS_PREFIX}*`, `${QA_PREFIX}*`] } },
       }),
     );
 
@@ -295,6 +350,8 @@ export class FactoryStack extends Stack {
         FACTORY_GITHUB_APP_SLUG: props.github.slug,
         // The state machine a `/resume` starts; its ARN from its name, so no dependency cycle.
         FACTORY_STATE_MACHINE_ARN: stateMachineArn,
+        // Where CheckQA's published screenshots are served (add-qa-explorer).
+        FACTORY_QA_EVIDENCE_URL: `https://${evidence.distributionDomainName}`,
       },
       // Secrets only through `secrets`, injected by ECS at start (ADR 0009).
       secrets: {
@@ -386,10 +443,42 @@ export class FactoryStack extends Stack {
       environment: { FACTORY_STORE_BUCKET: this.artifactBucket.bucketName, FACTORY_TARGET: target.name },
     });
 
-    // Orchestration: the work item's state machine, which runs the worker, build, synth and deployer tasks and nothing else (ADR 0002).
+    // QA (add-qa-explorer, ADR 0019): the qa stage of the worker image, with a browser, in the
+    // build security group. Only the model credential and the QA login, and a role that only reads
+    // its input and writes its output under qa/*.
+    this.qaTaskDefinition = new FargateTaskDefinition(this, "Qa", { cpu: 2048, memoryLimitMiB: 4096, runtimePlatform: taskSize.runtimePlatform });
+    this.qaTaskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:GetObject"], resources: [qaObjects("*/next.json"), qaObjects("*/*/input.json")] }));
+    this.qaTaskDefinition.addToTaskRolePolicy(new PolicyStatement({ actions: ["s3:PutObject"], resources: [qaObjects("*/*/output/*")] }));
+    const qaContainer: ContainerDefinitionOptions = {
+      image: image("QaImage", QA_TARGET),
+      logging: LogDrivers.awsLogs({ logGroup, streamPrefix: "qa" }),
+      environment: { FACTORY_AUTH_MODE: authMode, FACTORY_STORE_BUCKET: this.artifactBucket.bucketName, FACTORY_TARGET: target.name },
+      secrets: { ...modelSecret, FACTORY_QA_LOGIN: EcsSecret.fromSsmParameter(parameter("QaLogin", qaLoginParameter(target.name))) },
+      ulimits: [{ name: UlimitName.CORE, softLimit: 0, hardLimit: 0 }],
+    };
+    this.qaTaskDefinition.addContainer(QA_CONTAINER, qaContainer);
+
+    // The QA boundary check (test only; owner decision, 2026-12-07): the QA task in everything
+    // but its entry point, as the build boundary check is the build task's, since ECS overrides a
+    // command but never an entry point. The state machine and the webhook never run it.
+    this.qaBoundaryCheckTaskDefinition = new FargateTaskDefinition(this, "QaBoundaryCheck", {
+      cpu: 2048,
+      memoryLimitMiB: 4096,
+      runtimePlatform: taskSize.runtimePlatform,
+      taskRole: this.qaTaskDefinition.taskRole,
+      executionRole: this.qaTaskDefinition.obtainExecutionRole(),
+    });
+    this.qaBoundaryCheckTaskDefinition.addContainer(QA_CONTAINER, {
+      ...qaContainer,
+      entryPoint: ["sh", "-c"],
+      // Without a command override it refuses to run.
+      command: ["echo 'QA boundary check: pass the script to run as the command' >&2; exit 2"],
+    });
+
+    // Orchestration: the work item's state machine, which runs the worker, build, synth, deployer and QA tasks and nothing else (ADR 0002).
     const workerRoleArns = [this.taskDefinition.taskRole.roleArn, this.taskDefinition.obtainExecutionRole().roleArn];
     const buildRoleArns = [this.buildTaskDefinition.taskRole.roleArn, this.buildTaskDefinition.obtainExecutionRole().roleArn];
-    const deployRoleArns = [this.synthTaskDefinition, this.deployerTaskDefinition].flatMap((task) => [task.taskRole.roleArn, task.obtainExecutionRole().roleArn]);
+    const deployRoleArns = [this.synthTaskDefinition, this.deployerTaskDefinition, this.qaTaskDefinition].flatMap((task) => [task.taskRole.roleArn, task.obtainExecutionRole().roleArn]);
     const familyArn = (task: FargateTaskDefinition) => this.formatArn({ service: "ecs", resource: "task-definition", resourceName: `${task.family}:*` });
     const inCluster = { ArnEquals: { "ecs:cluster": this.cluster.clusterArn } };
     // States and `/approve` run the worker's family, which ECS resolves to its latest revision.
@@ -403,6 +492,7 @@ export class FactoryStack extends Stack {
     stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [buildFamilyArn], conditions: inCluster }));
     stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [familyArn(this.synthTaskDefinition)], conditions: inCluster }));
     stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [familyArn(this.deployerTaskDefinition)], conditions: inCluster }));
+    stateMachineRole.addToPolicy(new PolicyStatement({ actions: ["ecs:RunTask"], resources: [familyArn(this.qaTaskDefinition)], conditions: inCluster }));
     stateMachineRole.addToPolicy(
       new PolicyStatement({
         actions: ["ecs:StopTask", "ecs:DescribeTasks"],
@@ -425,6 +515,7 @@ export class FactoryStack extends Stack {
       build: { taskDefinition: this.buildTaskDefinition.family, securityGroup: buildSecurityGroup.securityGroupId, container: BUILD_CONTAINER },
       synth: { taskDefinition: this.synthTaskDefinition.family, securityGroup: buildSecurityGroup.securityGroupId, container: SYNTH_CONTAINER },
       deployer: { taskDefinition: this.deployerTaskDefinition.family, securityGroup: buildSecurityGroup.securityGroupId, container: DEPLOYER_CONTAINER },
+      qa: { taskDefinition: this.qaTaskDefinition.family, securityGroup: buildSecurityGroup.securityGroupId, container: QA_CONTAINER },
     };
     this.stateMachine = new StateMachine(this, "StateMachine", {
       stateMachineName: STATE_MACHINE_NAME,
@@ -501,6 +592,10 @@ export class FactoryStack extends Stack {
     new CfnOutput(this, "BuildContainerName", { value: BUILD_CONTAINER });
     new CfnOutput(this, "SynthTaskDefinitionArn", { value: this.synthTaskDefinition.taskDefinitionArn });
     new CfnOutput(this, "DeployerTaskDefinitionArn", { value: this.deployerTaskDefinition.taskDefinitionArn });
+    new CfnOutput(this, "QaTaskDefinitionArn", { value: this.qaTaskDefinition.taskDefinitionArn });
+    new CfnOutput(this, "QaBoundaryCheckTaskDefinitionArn", { value: this.qaBoundaryCheckTaskDefinition.taskDefinitionArn });
+    new CfnOutput(this, "QaContainerName", { value: QA_CONTAINER });
+    new CfnOutput(this, "QaEvidenceUrl", { value: `https://${evidence.distributionDomainName}` });
     new CfnOutput(this, "BuildSecurityGroupId", { value: buildSecurityGroup.securityGroupId });
     new CfnOutput(this, "ArtifactBucketName", { value: this.artifactBucket.bucketName });
     new CfnOutput(this, "WorkerSubnetIds", { value: Fn.join(",", vpc.publicSubnets.map((subnet) => subnet.subnetId)) });

@@ -14,6 +14,9 @@ export type { LocalApproveContext, LocalApproveOutcome, RunContext, RunOutcome, 
 export { nextBuildKey, parseNextBuild, taskPrefix } from "./build-io.ts";
 export type { ArtifactStore, NextBuild, RunBuild } from "./build-io.ts";
 export { assemblyKey, deployInputKey, deployNextKey, deployOutcomeKey, deployPrefix, deploysPrefix, synthOutcomeKey } from "./deploy-io.ts";
+export { qaAttemptPrefix, qaCheckKey, qaEvidenceKey, qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaOutputPrefix, qaPrefix, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";
+export { checkQa, MAX_SCREENSHOT_BYTES, QA_TRAILER, qaEscalation, qaReopener, type CheckQaContext, type CheckQaOutcome } from "./check-qa.ts";
+export { MAX_QA_ATTEMPTS, MAX_QA_LOGINS, MAX_QA_ROUNDS, QA, QA_ROLE, startQa, type QaStore } from "./qa-run.ts";
 export { MAX_DESIGN_FLAWS, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, step } from "./step.ts";
 export type { StepContext, StepResult } from "./step.ts";
 export { openPr, type OpenPrContext } from "./open-pr.ts";

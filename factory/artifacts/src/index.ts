@@ -1,11 +1,14 @@
 import type { z } from "zod";
 import { GatesResult } from "./gates-result.ts";
 import { ProposalResult } from "./proposal-result.ts";
+import { QaReport } from "./qa.ts";
 import { ClassificationResult, CodeReviewResult, DesignResult, ImplementationResult, PlanResult, QuestionAnswer, ReviewResult, TestResult } from "./role-results.ts";
 
 export { Capability, Complexity, ProposalResult } from "./proposal-result.ts";
 export { GATE_CHECKS, GatesResult } from "./gates-result.ts";
 export { DEPLOY_FAILURE_REASONS, DEPLOY_LOG_LIMIT, DeployInput, DeployNext, DeployOutcome } from "./deploy.ts";
+export { QA_FAILURE_REASONS, QA_VIEWPORTS, QaBuildFindings, QaCheck, QaFailedScenario, QaFinding, QaInput, QaNext, QaOutcome, QaPublished, QaReport } from "./qa.ts";
+export type { QaFailureReason, QaViewport } from "./qa.ts";
 export type { GateCheck } from "./gates-result.ts";
 export {
   BUILD_FAILURE_REASONS,
@@ -33,4 +36,5 @@ export const resultSchemas: Readonly<Record<string, z.ZodType>> = {
   "implementation-result": ImplementationResult,
   "classification-result": ClassificationResult,
   "question-answer": QuestionAnswer,
+  "qa-report": QaReport,
 };

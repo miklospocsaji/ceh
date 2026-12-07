@@ -25,8 +25,10 @@ export const WORKER_EXIT = {
   build: 20,
   /** Step: an infrastructure failure; build again after a wait. */
   buildAfterWait: 21,
-  /** CheckTest: an infrastructure failure; deploy again from PrepareTest after a wait (add-test-deploy). */
+  /** CheckTest, or CheckQA on a QA report labelled `infra`: deploy again from PrepareTest after a wait (add-test-deploy, add-qa-explorer). */
   deployAfterWait: 22,
+  /** CheckQA: a QA attempt failed, or the first sign-in; the next attempt's input is written, and QA runs again (add-qa-explorer). */
+  qaRetry: 23,
 } as const;
 
 /** Fixed codes, never environment values or an ECS message (design, "Worker states"). */

@@ -242,3 +242,63 @@ describe("writable globs", () => {
     expect(writableFor({ writable: ["openspec/changes/{changeId}/tasks.md"] }, "add-sample")).toEqual(["openspec/changes/add-sample/tasks.md"]);
   });
 });
+
+describe("roles that run in the QA container (add-qa-explorer)", () => {
+  const SERVERS = ["desktop", "mobile"];
+  const browser = (tool: string) => SERVERS.map((server) => `mcp__${server}__${tool}`);
+  const qaConfig = {
+    ...validConfig,
+    runsIn: "qa",
+    tools: ["Read"],
+    allow: ["Read", ...browser("browser_navigate"), ...browser("browser_snapshot")],
+    writable: [],
+    mcpServers: SERVERS,
+    resultSchema: "qa-report",
+  };
+
+  it("loads a QA role with browser tools pre-approved by name on its servers", async () => {
+    writeRole(qaConfig);
+    const role = await loadRole(ROLE, TARGET, { root });
+    expect(role).toMatchObject({ runsIn: "qa", mcpServers: SERVERS, writable: [] });
+    expect(role.allow).toContain("mcp__mobile__browser_snapshot");
+  });
+
+  it.each(["Write", "Edit", "NotebookEdit", "Bash", "WebFetch", "WebSearch"])("Scenario: QA explorer cannot write files (refuses %s among its tools)", async (tool) => {
+    writeRole({ ...qaConfig, tools: ["Read", tool] });
+    await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ role: ROLE, field: "tools" });
+  });
+
+  it("refuses writable paths for a QA role", async () => {
+    writeRole({ ...qaConfig, writable: ["notes/**"] });
+    await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ field: "writable" });
+  });
+
+  it.each([
+    ["a server-wide rule", "mcp__desktop"],
+    ["a wildcard rule", "mcp__desktop__*"],
+    ["a wildcard tool", "mcp__mobile__browser_*"],
+    ["a server the role does not name", "mcp__tablet__browser_navigate"],
+    ["a page script", "mcp__desktop__browser_evaluate"],
+    ["code in the server", "mcp__mobile__browser_run_code_unsafe"],
+    ["a request's headers", "mcp__desktop__browser_network_request"],
+    ["the server's config", "mcp__desktop__browser_get_config"],
+    ["the storage state", "mcp__desktop__browser_storage_state"],
+    ["a built-in tool the role does not have", "Grep"],
+  ])("Scenario: QA explorer cannot run page scripts (refuses %s)", async (_what, rule) => {
+    writeRole({ ...qaConfig, allow: [...qaConfig.allow, rule] });
+    const error: unknown = await loadRole(ROLE, TARGET, { root }).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({ role: ROLE, field: "allow" });
+    expect(String(error)).toContain(rule);
+  });
+
+  it("refuses MCP servers or browser rules for a role outside the QA container, and a QA role without servers", async () => {
+    writeRole({ ...validConfig, mcpServers: SERVERS });
+    await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ field: "mcpServers" });
+    writeRole({ ...validConfig, allow: [...validConfig.allow, "mcp__desktop__browser_navigate"] });
+    await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ field: "allow" });
+    writeRole({ ...qaConfig, mcpServers: [] });
+    await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ field: "mcpServers" });
+    writeRole({ ...qaConfig, mcpServers: ["desktop", "Desktop Server"] });
+    await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ field: "mcpServers.1" });
+  });
+});

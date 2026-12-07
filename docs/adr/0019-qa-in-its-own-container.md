@@ -1,0 +1,67 @@
+# 0019 QA in its own container
+
+Status: accepted (owner decisions of 2026-12-06, `openspec/changes/add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer)
+
+## Context
+
+M4's third change checks every deployed change on `test` the way a user would: a model drives a browser through the change's scenarios, on a desktop and a mobile viewport, and reports what it saw (`docs/m4-review-preview-qa-release.md`, section 5). Unlike the reviewer, it reads no code and runs none; it reads the change's specs and uses the app.
+
+A browser is a large attack surface, and it runs agent-written JavaScript: the app on `test` was written by the build roles. What QA must hold makes it worse:
+- **The app needs a signed-in user.** `vocab`'s pages show nothing signed out. The QA login is a real Cognito user on `test`, and the signed-in browser holds that user's tokens in `localStorage`.
+- **The model must not see a secret.** Whatever a tool answers reaches the transcript, the ledger and, through the report, a public pull request.
+- **The browser can reach anything the task can.** There is no egress control (ADR 0008). A page's script, or a redirect, could reach the ECS credential endpoint or send data anywhere.
+- **Chromium's own sandbox does not start on Fargate.** It needs namespaces that `--cap-drop ALL` and the default seccomp profile refuse (task 1.1: "Chromium sandboxing failed!"), and Fargate cannot relax either (ADR 0007).
+
+## Decision
+
+- **QA runs in a task of its own (D4).** `factory-qa --change <id>` runs in the worker image's `qa` stage, which adds the Playwright MCP server and the Chromium headless shell at pinned versions (ADR 0010, amendment of 2026-12-07). Its task holds only the auth mode's model credential and the QA login (`FACTORY_QA_LOGIN`, from the SecureString `/ceh/targets/<name>/qa-login`, D6), and refuses to start with any credential `factory-build` refuses. It runs in the build security group, which the ledger does not admit. Its role may only read the attempt's input and write its outputs under `qa/<change-id>/`.
+- **One session, two browser servers (decision 2).** The session gets two stdio Playwright MCP servers, `desktop` (1280×800, no touch) and `mobile` (390×844, touch, a mobile user agent), each with its own browser, so its tools are `mcp__desktop__browser_*` and `mcp__mobile__browser_*`. Touch and the user agent are fixed when the browser context is created, so one browser cannot switch. The session has `strictMcpConfig`, `settingSources: []`, `alwaysLoad: true` on both servers and `settings: { disableClaudeAiConnectors: true }`, so no other server loads. The runner refuses the QA role outside the QA container and any other role inside it.
+- **The origins are enforced three ways (decision 3).** The target lists its test environment's origins (ADR 0014, amendment of 2026-12-07). Each browser gets:
+  - **Chromium's host resolver rule**, `MAP * ~NOTFOUND, EXCLUDE <host>, …`, the boundary. It held every HTTP case of task 1.1: navigations and redirects, subresources, `fetch`, dedicated and service workers, WebSockets, and IP literals in every form tried.
+  - **`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.** WebRTC sends STUN and TURN/UDP packets straight to an IP address, which no host resolution and no request interception sees; with no proxy, no WebRTC traffic leaves the browser.
+  - **The server's allowed origins**, defence in depth and a clear refusal of a tool navigation. Alone it misses redirects, WebSockets and WebRTC.
+
+  `file:` URLs are refused by the server for its tools and by Chromium for pages, whatever the layers. `pnpm test:docker` checks all of them on a fixture site, and the Fargate boundary check on the QA task definition.
+- **The QA task signs in; the model never does (decision 4).** Before the session, `factory-qa` launches its own Chromium with the same limits, follows the target's declared steps (`qa.login` in `target.yaml`: a start URL, then `click`, `fill` and `wait` naming elements by role or label, with `{username}` and `{password}` only as fill values), saves the storage state to a file (mode 0400, outside the session's read roots), and closes that browser. Both servers start `--isolated` from that state, each with its own in-memory copy. The password is typed on Cognito's origin, which the app's JavaScript cannot read, and never again. A failed step writes the outcome `login-failed`, naming the step, with a screenshot kept in the store and never published; no session starts, so it costs no tokens. The state file and every folder of the session are removed when the task ends, whatever happened.
+- **Browser tools are pre-approved one by one (decision 12).** `qa-explorer.yaml` allows navigate, back, snapshot, click, type, fill form, select, hover, press key, wait, screenshot, file upload and handle dialog, on both servers, and nothing else; under `dontAsk` every other tool is denied, since `tools` does not filter MCP tools. Left out, by Playwright MCP 0.0.86's names:
+  - `browser_evaluate` and `browser_run_code_unsafe`, which would read the tokens from `localStorage` into the transcript (the second runs code in the server's process);
+  - `browser_network_request(s)`, which return a request's full headers, the bearer token among them;
+  - `browser_get_config`, which returns the resolved config, `secrets` included;
+  - every tool that saves the storage state.
+
+  The role config refuses those for any QA role, and refuses a server-wide rule such as `mcp__desktop`. The servers also get `webmcp: false`, so a page cannot register tools, and, as a backstop that is not the boundary, the login as `secrets` and `code` and `state` as `redactUrlParams`. `factory-qa` also redacts the password and every token-length value of the saved state from what it uploads.
+- **The QA explorer reads no code.** Its input folder holds the issue, `proposal.md`, the change's delta specs and the scenario titles, read-only; its working folder is empty. It has Read and the browser tools only: no Bash, Edit, Write or WebFetch.
+- **Screenshots are published at an unguessable public path (D5).** The worker copies only the screenshots an accepted report names, after checking each is an uploaded PNG under 5 MB, to `qa-evidence/<128 random bits>/<viewport>-<k>.png`, names of its own. A CloudFront distribution with origin access control serves that prefix only; the bucket keeps blocking public access, and its lifecycle rule removes them after 180 days.
+- **Both browsers start signed in, and signed-out scenarios come last (decision 13).** QA cannot sign in again after it signs out, so the prompt checks signed-out behaviour last on each viewport; a scenario it cannot reach that way is `blocked`, with a note.
+- **The work item keeps `test` through a QA fix round (decision 5).** The fix round goes from Build through Review and the deploy again without AcquireTest, and every escalation frees `test` (decision 6; ADR 0017, amendment of 2026-12-07).
+
+## Alternatives
+
+| Option | For | Against |
+| --- | --- | --- |
+| **A QA task of its own (chosen, D4)** | The browser is next to the model credential and a throwaway login only | One more task definition and image stage |
+| QA in the worker | No new task | A browser running agent-written JavaScript next to the GitHub App key and the ledger |
+| QA in the build image | Reuses a container with no factory secret | That image holds Bash and the target's toolchain, which QA does not need; its role writes `work-items/*` |
+| **One session, two servers (chosen, decision 2)** | One start-up and one prompt for both viewports | 60 turns for both; one session per viewport stays the fallback (D9) |
+| One session per viewport | Each viewport gets the whole budget | Twice the start-up and the prompt |
+| **The host resolver rule, with the WebRTC policy and the allowed origins (chosen, decision 3)** | Holds every case tried, IP literals included, with no extra process | Chromium-specific; a Chromium change could weaken it, which the boundary checks would show |
+| The allowed origins alone | The server's own option | Misses redirects, WebSockets and WebRTC (task 1.1) |
+| A filtering proxy | One place for every request | One more process in the container for the same effect |
+| **Scripted sign-in from declared steps (chosen, decision 4)** | The model never sees the password; no target code runs | A changed login page fails at a named step until the steps are fixed |
+| Playwright MCP's named secrets, typed by the model | No sign-in code in the factory | They only redact answers: the model would type the password, and it would reach the transcript and the ledger |
+| A sign-in module in TypeScript per target | Any login flow | Puts code in `targets/`, which stays config only |
+| Fetching tokens from the Cognito API | No browser for the sign-in | `vocab`'s app client does not allow it, and it would tie QA to how `oidc-client-ts` stores tokens |
+| **Tools pre-approved one by one (chosen, decision 12)** | A new tool in a server upgrade is denied until named | The list moves with the server's tool names |
+| A server-wide rule per server | Short | Allows `browser_evaluate`, `browser_network_request` and anything a later version adds |
+| **Screenshots behind CloudFront at a random path (chosen, D5)** | The owner sees them in the pull request; the bucket stays private | They are public to anyone with the link |
+| Screenshots only in the private bucket | Nothing public | The owner would need AWS access to see what QA saw |
+| **Chromium without its own sandbox (accepted)** | It runs on Fargate | A renderer exploit runs as the task's user (below) |
+
+## Consequences
+
+- **Accepted risk: the browser runs without its own sandbox.** Agent-written JavaScript runs in a Chromium whose renderer is not sandboxed. A renderer exploit would run as the task's user and could read the container's environment: the model credential and the QA login. It is the risk ADR 0011 accepts for the build container, plus the QA login, which belongs to a throwaway user on `test`. The origin rules still bind what such code could reach through the browser's network stack, but not through its own sockets; there is no egress control (ADR 0008).
+- The QA user's tokens live in the storage state for the task's lifetime, the same class of secret as the login beside them. The file is 0400, outside the read roots, and removed with the session; no allowed tool reads it.
+- Published screenshots show `test`'s data and the QA user's pages, including its username where the app shows it: `secrets` redacts text, not pixels. `test` holds no personal data, and the owner accepts the username for now (6 December 2026).
+- The server's tool names, its config keys and the host resolver rule's behaviour are tied to `@playwright/mcp` 0.0.86 and Chromium 159. An upgrade reruns task 1.1's probe and the docker and Fargate boundary checks.
+- The managed login's hosts are Cognito's, not the target's, and can change with a Cognito release. A sign-in that breaks fails at a named step, is retried once, and escalates with no model cost.
+- The QA image is about 2.6 GB, against the worker's 1.04 GB; Fargate pulls it once per task.

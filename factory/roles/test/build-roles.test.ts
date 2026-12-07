@@ -333,7 +333,9 @@ describe("role limits (D9)", () => {
 
         // The session the runner starts gets the new cap.
         const fake = fakeQuery(success({}));
-        const runRole = createRunner({ query: fake.query, recorder: { record: () => Promise.resolve() }, env: { PATH: "/usr/bin" }, container: role.runsIn });
+        // A QA role needs its browser servers; any command will do for a fake session.
+        const mcpServers = Object.fromEntries((role.mcpServers ?? []).map((server) => [server, { type: "stdio" as const, command: "true" }]));
+        const runRole = createRunner({ query: fake.query, recorder: { record: () => Promise.resolve() }, env: { PATH: "/usr/bin" }, container: role.runsIn, mcpServers });
         await runRole(role, { id: "item-1", changeId: "add-sample", worktree: root, issue: { title: "t", body: "b" }, changeFiles: [], specs: [], prompt: "p" }).catch(() => undefined);
         expect(fake.calls[0]?.options.maxTurns, name).toBe(before.maxTurns + 7);
         expect(fake.calls[0]?.options.maxBudgetUsd, name).toBe(before.maxBudgetUsd);

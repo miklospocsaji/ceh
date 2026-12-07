@@ -128,12 +128,13 @@ export function resumePullRequestOpenReply(command: Command, workItem: WorkItemR
   return `${quote(command)}\n\nThe pull request is open for review${link}, so there is nothing to resume. The work item \`${workItem.changeId}\` is \`${workItem.state}\`.`;
 }
 
-/** `/resume` on an issue with no work item. */
-/** A `/resume` with no text of a work item escalated after a review (add-reviewer). */
-export function resumeNeedsGuidanceReply(command: Command): string {
-  return `${quote(command)}\n\nThe review sent this back to the builders. Reply \`/resume <what they should change>\` so they get your guidance.`;
+/** A `/resume` with no text of a work item escalated after a review (add-reviewer) or on a QA report (add-qa-explorer). */
+export function resumeNeedsGuidanceReply(command: Command, source: "review" | "qa" = "review"): string {
+  const why = source === "qa" ? "The work item escalated on QA's report, and resuming sends it back to the builders." : "The review sent this back to the builders.";
+  return `${quote(command)}\n\n${why} Reply \`/resume <what they should change>\` so they get your guidance.`;
 }
 
+/** `/resume` on an issue with no work item. */
 export function resumeNoWorkItemReply(command: Command): string {
   return `${quote(command)}\n\nThis issue has no factory work item, so there is nothing to resume. Labelling it \`factory\` starts one.`;
 }
@@ -246,6 +247,8 @@ export interface StatusFigures {
   tasks: { done: number; total: number } | undefined;
   /** The review rounds so far, and the limit (add-reviewer). */
   reviewRounds: { done: number; limit: number };
+  /** The QA rounds so far, the limit, and the last accepted QA report's verdict (add-qa-explorer). */
+  qa: { rounds: number; limit: number; verdict: string | undefined };
   /** The limit the last failed attempt stopped on, as `limitMessage` names it; undefined if it stopped on none (D9). */
   limit?: string | undefined;
   attempts: number;
@@ -256,7 +259,7 @@ export interface StatusFigures {
 
 export function statusReply(figures: StatusFigures | undefined): string {
   if (figures === undefined) return "This issue has no factory work item. Labelling it `factory` starts one.";
-  const { changeId, state, step, tasks, reviewRounds, limit, attempts, costUsd, test } = figures;
+  const { changeId, state, step, tasks, reviewRounds, qa, limit, attempts, costUsd, test } = figures;
   return [
     `Status of \`${changeId}\`:`,
     "",
@@ -264,6 +267,7 @@ export function statusReply(figures: StatusFigures | undefined): string {
     `- Current step: ${step}`,
     `- Tasks: ${tasks === undefined ? "no plan yet" : `${String(tasks.done)} of ${String(tasks.total)} tasks done`}`,
     `- Review: ${String(reviewRounds.done)} of ${String(reviewRounds.limit)} review rounds`,
+    `- QA: ${String(qa.rounds)} of ${String(qa.limit)} QA rounds, ${qa.verdict === undefined ? "no QA report yet" : `last QA verdict: \`${qa.verdict}\``}`,
     ...(limit === undefined ? [] : [`- Last failure: ${limit}`]),
     ...(test === undefined ? [] : [`- Test: ${testLine(test)}`]),
     `- Attempts: ${String(attempts)} ${attempts === 1 ? "attempt" : "attempts"}`,

@@ -22,7 +22,7 @@
  * | build                            | refused: nothing awaits        | refused: `/abort`, a new issue | applied: stops      | refused: running         | applied        |
  * | aborted, escalated               | refused: `/resume`             | refused: `/resume`             | refused: nothing runs | applied: starts        | applied        |
  * | pr-open                          | refused: the PR is open        | refused: the PR is open        | refused: nothing runs | refused: the PR is open | applied        |
- * | deploying-test                   | busy                           | busy                           | applied: stops      | refused: running         | applied        |
+ * | deploying-test, qa               | busy                           | busy                           | applied: stops      | refused: running         | applied        |
  * | awaiting-test                    | refused: waits for `test`      | refused: waits for `test`      | applied: stops      | refused: running         | applied        |
  * | pr-open, holding `test`          | refused: the PR is open        | refused: the PR is open        | applied: frees test | refused: the PR is open | applied        |
  *
@@ -31,7 +31,8 @@
  * closes it, only frees `test` and comments once; the work item stays `pr-open`.
  *
  * A `/resume` with no text of a work item escalated after a `changes-requested` review is refused:
- * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer).
+ * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer). So is one
+ * of a work item escalated on an accepted QA report (add-qa-explorer, `qaEscalation`).
  * An unknown verb is `unknown` in every state. `/resume` is "running" while DescribeExecution says
  * so, whatever the state; a work item in a running state whose execution ended (stopped or failed
  * outside the factory) can be resumed. A local run's work item, with no execution, answers `/abort`
@@ -64,6 +65,7 @@ import { effectiveAuthMode, questionLimits, type Role, type RunRole } from "@ceh
 import type { Approver, Reviser, TaskTokens } from "../approval.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
+import { qaEscalation } from "../check-qa.ts";
 import { reviewEscalation } from "../review.ts";
 import { freeTestLocked, TEST_ENVIRONMENT, type FreeOutcome } from "../test-environment.ts";
 import { ABORT_ERROR, clusterOf, latestOpenTask, resumeExecutionName, type EcsTasks, type Executions } from "./executions.ts";
@@ -281,7 +283,7 @@ function requireAws(ctx: ClosedContext): { executions: Executions; ecsTasks: Ecs
 }
 
 /** The states in which a role runs, so a command that needs the owner's turn is busy. */
-const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing", "deploying-test"];
+const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing", "deploying-test", "qa"];
 /** Waiting for the target's `test` environment: nothing awaits the owner, and the reply names the holder. */
 const AWAITING_TEST = "awaiting-test";
 /** The commands the busy reply covers; the others have their own answer in a running state. */
@@ -419,6 +421,7 @@ async function decideResume(ctx: CommandContext, command: Command, workItem: Wor
   const { executions } = ctx;
   if ((await executions.describe(workItem.executionArn)).status === "RUNNING") return { outcome: "refused", reply: resumeRunningReply(command, workItem) };
   if (command.text === "" && (await reviewEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
+  if (command.text === "" && (await qaEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command, "qa") };
   try {
     await executions.start(resumeExecutionName(workItem.issueNumber, recorded.githubCommentId), JSON.stringify({ issueNumber: workItem.issueNumber, resume: true }));
   } catch (error) {

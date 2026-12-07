@@ -6,6 +6,7 @@
 import type { Forge } from "@ceh/factory-forge";
 import type { Db, WorkItemRow } from "@ceh/factory-ledger";
 import type { Target } from "@ceh/factory-target";
+import type { TaskTokens } from "./approval.ts";
 
 /**
  * The states a work item moves through. After `proposal-approved`, a `small` change goes to
@@ -13,7 +14,8 @@ import type { Target } from "@ceh/factory-target";
  * `awaiting-design-approval` for `large`) first. After `build` comes `reviewing` (add-reviewer):
  * a fix round goes back to `build`, a design flaw to `design`, an approving review to `pr-open`.
  * In the cloud the work item then waits for the target's `test` environment (`awaiting-test`), is
- * deployed to it (`deploying-test`), and is `pr-open` again while it holds `test` (add-test-deploy).
+ * deployed to it (`deploying-test`), checked by QA (`qa`, add-qa-explorer), and is `pr-open` again
+ * while it holds `test` (add-test-deploy).
  */
 export type WorkItemState =
   | "intake"
@@ -29,6 +31,7 @@ export type WorkItemState =
   | "pr-open"
   | "awaiting-test"
   | "deploying-test"
+  | "qa"
   | "escalated";
 
 /**
@@ -45,6 +48,11 @@ export interface HandlerContext {
   forge: Forge;
   /** The repository this run works on: work items are found by its repository (ADR 0014). */
   target: Target;
+  /**
+   * Step Functions' task tokens, in the cloud: every escalation frees `test` and hands it to the
+   * next work item through them (add-qa-explorer, decision 6). A local run has none.
+   */
+  taskTokens?: TaskTokens;
 }
 
 /**

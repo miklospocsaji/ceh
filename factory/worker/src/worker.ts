@@ -66,10 +66,12 @@ import {
   prepareTest,
   proposal,
   review,
+  checkQa,
+  qaReopener,
   reviewReopener,
   step,
   WORKER_EXIT,
-  type ArtifactStore,
+  type CheckQaOutcome,
   type CheckTestOutcome,
   type EcsTasks,
   type Executions,
@@ -85,6 +87,7 @@ import type { Role, RunRole } from "@ceh/factory-roles";
 import type { Target } from "@ceh/factory-target";
 import type pg from "pg";
 import { ENV, parseWorkerArgs, USAGE, type WorkerArgs, type WorkerState } from "./config.ts";
+import type { FileStore } from "./store.ts";
 
 export { WORKER_EXIT } from "@ceh/factory-orchestrator";
 
@@ -96,6 +99,8 @@ export const PLAN_FAILURE = { error: "factory.PlanFailed", cause: "The plan work
 export const ADOPT_FAILURE = { error: "factory.AdoptFailed", cause: "The intake --resume worker task failed; see its log." } as const;
 /** What Review reports with SendTaskFailure: fixed text, never an error's message. */
 export const REVIEW_FAILURE = { error: "factory.ReviewFailed", cause: "The review worker task failed; see its log." } as const;
+/** What CheckQA reports with SendTaskFailure: fixed text, never an error's message (add-qa-explorer). */
+export const CHECK_QA_FAILURE = { error: "factory.CheckQaFailed", cause: "The check-qa worker task failed; see its log." } as const;
 /** What AcquireTest reports with SendTaskFailure: fixed text, never an error's message. */
 export const ACQUIRE_TEST_FAILURE = { error: "factory.AcquireTestFailed", cause: "The acquire-test worker task failed; see its log." } as const;
 
@@ -105,6 +110,7 @@ const TOKEN_STATES: Partial<Record<WorkerState, { error: string; cause: string }
   plan: PLAN_FAILURE,
   review: REVIEW_FAILURE,
   "acquire-test": ACQUIRE_TEST_FAILURE,
+  "check-qa": CHECK_QA_FAILURE,
 };
 
 export type WorkerIdentity = GitIdentity;
@@ -118,6 +124,8 @@ export interface WorkerRoles {
   implementer: Role;
   classifier: Role;
   reviewer: Role;
+  /** Named, not run: CheckQA's escalation names its limits (add-qa-explorer). */
+  qaExplorer: Role;
 }
 
 export interface WorkerDeps {
@@ -131,8 +139,10 @@ export interface WorkerDeps {
   role: Role;
   /** The roles after Proposal, from the image. */
   roles: WorkerRoles;
-  /** The artifact store the worker and the build task share. */
-  store: ArtifactStore;
+  /** The artifact store the worker and the build task share; CheckQA moves screenshots through it as files. */
+  store: FileStore;
+  /** CheckQA: the distribution that serves the published screenshots, from FACTORY_QA_EVIDENCE_URL (add-qa-explorer). */
+  qaEvidenceUrl?: string;
   /** What the build container clones, with no token. */
   cloneUrl: string;
   /** The task's temp home: the clone and the worktrees live here. */
@@ -239,7 +249,7 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
     case "design": {
       const workItem = await requireWorkItem(deps, issueNumber);
       const repo = await freshClone(deps);
-      const transition = await design({ db, forge, target, runRole: deps.runRole, ...deps.roles, repo, home: deps.home, ...committer(deps) }, workItem);
+      const transition = await design({ db, forge, target, runRole: deps.runRole, ...deps.roles, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) }, workItem);
       const code = report(state, issueNumber, transition, deps);
       return transition.kind === "advance" && transition.route === "owner-review" ? WORKER_EXIT.ownerDesignReview : code;
     }
@@ -267,6 +277,8 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
       );
       return report(state, issueNumber, transition, deps);
     }
+    case "check-qa":
+      return runCheckQa(args, deps, token);
     case "check-test": {
       const workItem = await requireWorkItem(deps, issueNumber);
       const outcome = await checkTest(
@@ -275,6 +287,8 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
           forge,
           target,
           store: deps.store,
+          // QA's first input is read from the change's files at the reviewed head.
+          repo: await freshClone(deps),
           taskTokens: requireTaskTokens(deps),
           runRole: deps.runRole,
           classifier: deps.roles.classifier,
@@ -314,7 +328,9 @@ async function runAdopt(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
   // A fix round after a review escalation reopens tasks in a fresh clone; nothing is cloned otherwise.
   const reopenReview: NonNullable<Parameters<typeof adopt>[0]["reopenReview"]> = async (ctx, item, reviewAttempt) =>
     reviewReopener({ repo: await freshClone(deps), home: deps.home, ...committer(deps) })(ctx, item, reviewAttempt);
-  const adoption = await adopt({ db: deps.db, forge: deps.forge, target: deps.target, reopenReview }, { issueNumber: args.issueNumber, executionArn: args.executionArn });
+  const reopenQa: NonNullable<Parameters<typeof adopt>[0]["reopenQa"]> = async (ctx, item, qaAttempt) =>
+    qaReopener({ repo: await freshClone(deps), home: deps.home, ...committer(deps) })(ctx, item, qaAttempt);
+  const adoption = await adopt({ db: deps.db, forge: deps.forge, target: deps.target, reopenReview, reopenQa }, { issueNumber: args.issueNumber, executionArn: args.executionArn });
   const output =
     adoption.kind === "entered"
       ? { exitCode: WORKER_EXIT.ok, entry: adoption.entry, changeId: adoption.workItem.changeId, tasks: adoption.tasks }
@@ -400,7 +416,15 @@ function committer(deps: WorkerDeps): { committer?: WorkerIdentity } {
 
 function stepContext(deps: WorkerDeps): Omit<StepContext, "repo"> {
   const { testAuthor, implementer, classifier } = deps.roles;
-  return { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, testAuthor, implementer, classifier, store: deps.store, cloneUrl: deps.cloneUrl, home: deps.home, ...committer(deps) };
+  return { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, testAuthor, implementer, classifier, store: deps.store, cloneUrl: deps.cloneUrl, home: deps.home, ...committer(deps), ...tokensOf(deps) };
+}
+
+/**
+ * The Step Functions client, for the handlers that can escalate a work item holding `test`: a QA
+ * fix round's Design, Plan, Build and Review (add-qa-explorer, decision 6). Every escalation frees it.
+ */
+function tokensOf(deps: WorkerDeps): { taskTokens?: TaskTokens } {
+  return deps.taskTokens === undefined ? {} : { taskTokens: deps.taskTokens };
 }
 
 /**
@@ -414,7 +438,7 @@ async function runPlan(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | un
   const repo = await freshClone(deps);
   const { planner, testAuthor, implementer } = deps.roles;
   const transition = await plan(
-    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, planner, planPaths: { implementer: implementer.writable, testAuthor: testAuthor.writable }, repo, home: deps.home, ...committer(deps) },
+    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, planner, planPaths: { implementer: implementer.writable, testAuthor: testAuthor.writable }, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) },
     workItem,
   );
   const code = report("plan", args.issueNumber, transition, deps);
@@ -437,7 +461,7 @@ async function runReview(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | 
   const repo = await freshClone(deps);
   const { reviewer, classifier } = deps.roles;
   const outcome = await review(
-    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, reviewer, classifier, store: deps.store, repo, home: deps.home, ...committer(deps) },
+    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, reviewer, classifier, store: deps.store, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) },
     workItem,
   );
   const exitCode = reviewExit(outcome);
@@ -477,6 +501,57 @@ function reviewExit(outcome: ReviewOutcome): number {
       return WORKER_EXIT.fixRound;
     case "design-flaw":
       return WORKER_EXIT.designFlaw;
+    case "escalate":
+      return WORKER_EXIT.escalated;
+  }
+}
+
+/**
+ * CheckQA (add-qa-explorer), as a waitForTaskToken task like Review: the execution resumes with
+ * `{ exitCode, tasks }`, the tasks only on a fix round (14). Any error is reported with
+ * SendTaskFailure by runWorker.
+ */
+async function runCheckQa(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | undefined): Promise<number> {
+  if (token === undefined) throw new InvalidInput(`check-qa needs the task token in ${ENV.taskToken}`);
+  if (deps.qaEvidenceUrl === undefined || deps.qaEvidenceUrl === "") throw new Error(`check-qa needs the evidence distribution's URL in ${ENV.qaEvidenceUrl}`);
+  const workItem = await requireWorkItem(deps, args.issueNumber);
+  const { classifier, qaExplorer } = deps.roles;
+  const outcome = await checkQa(
+    {
+      db: deps.db,
+      forge: deps.forge,
+      target: deps.target,
+      store: deps.store,
+      taskTokens: requireTaskTokens(deps),
+      runRole: deps.runRole,
+      classifier,
+      qaExplorer,
+      home: deps.home,
+      repo: await freshClone(deps),
+      evidenceUrl: deps.qaEvidenceUrl,
+      ...committer(deps),
+    },
+    workItem,
+  );
+  const exitCode = checkQaExit(outcome);
+  await requireTaskTokens(deps).succeed(token.value, JSON.stringify({ exitCode, tasks: outcome.kind === "fix-round" ? outcome.tasks : [] }));
+  token.resumed = true;
+  const subject = `check-qa for issue #${String(args.issueNumber)}`;
+  if (outcome.kind === "escalate") deps.err(`factory-worker: ${subject}: work item ${outcome.workItem.changeId} escalated: ${outcome.reason}\n`);
+  else deps.out(`factory-worker: ${subject}: ${outcome.kind}${outcome.kind === "fix-round" ? ` (tasks ${outcome.tasks.join(", ")})` : ""}; work item ${outcome.workItem.changeId} is ${outcome.workItem.state}\n`);
+  return exitCode;
+}
+
+function checkQaExit(outcome: CheckQaOutcome): number {
+  switch (outcome.kind) {
+    case "clean":
+      return WORKER_EXIT.ok;
+    case "retry":
+      return WORKER_EXIT.qaRetry;
+    case "fix-round":
+      return WORKER_EXIT.fixRound;
+    case "deploy-again":
+      return WORKER_EXIT.deployAfterWait;
     case "escalate":
       return WORKER_EXIT.escalated;
   }

@@ -131,6 +131,13 @@ export class GitHubForge implements Forge {
     return { id: data.id, issueNumber, author: data.user?.login ?? "", body: data.body ?? "", createdAt: new Date(data.created_at) };
   }
 
+  async listComments(issueNumber: number): Promise<IssueComment[]> {
+    const data = await this.#call(`listing the comments of issue #${String(issueNumber)}`, () =>
+      this.#octokit.paginate(this.#octokit.rest.issues.listComments, { owner: this.#owner, repo: this.#repo, issue_number: issueNumber, per_page: 100 }),
+    );
+    return data.map((comment) => ({ id: comment.id, issueNumber, author: comment.user?.login ?? "", body: comment.body ?? "", createdAt: new Date(comment.created_at) }));
+  }
+
   async branchExists(branch: string): Promise<boolean> {
     return (await this.#branchSha(branch)) !== undefined;
   }

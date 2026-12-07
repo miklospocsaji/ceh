@@ -60,11 +60,31 @@ function deniedBy(rule: string): string | undefined {
   return DENIED_COMMANDS.find((command) => command.startsWith(prefix) || prefix.startsWith(command));
 }
 
+/** Built-in tools a role in the QA container may never have: it writes nothing, runs nothing and fetches nothing (add-qa-explorer). */
+const QA_FORBIDDEN_TOOLS: readonly string[] = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent"];
+
+/**
+ * Browser tools no role may have (add-qa-explorer design, decision 12), by Playwright MCP 0.0.86's
+ * names: a page script or code in the server (which could read the tokens from `localStorage`), a
+ * request's full headers (the bearer token), the resolved config (`secrets` included). The runner
+ * denies them on every server whatever a role's allowlist says.
+ */
+export const DENIED_BROWSER_TOOLS: readonly string[] = ["browser_evaluate", "browser_run_code_unsafe", "browser_run_code", "browser_network_request", "browser_network_requests", "browser_get_config"];
+/** Any browser tool whose name says it runs code or reads requests, config, cookies or storage state. */
+const DENIED_BROWSER_TOOL = /evaluate|run_code|network|config|storage|cookie|state/;
+
+/** A pre-approved MCP tool, named exactly: `mcp__<server>__<tool>`, with no wildcard. */
+const MCP_RULE = /^mcp__([a-z][a-z0-9-]*)__([a-z][a-z0-9_]*)$/;
+const SERVER_NAME = /^[a-z][a-z0-9-]*$/;
+
 export const RoleConfigSchema = z.strictObject({
   name: z.string().min(1),
   model: z.string().min(1),
-  /** Where the role may run: the worker, or the build container that alone runs Bash (ADR 0011). */
-  runsIn: z.enum(["worker", "build"]),
+  /**
+   * Where the role may run: the worker, the build container that alone runs Bash (ADR 0011), or
+   * the QA container that alone runs a browser (add-qa-explorer, ADR 0019).
+   */
+  runsIn: z.enum(["worker", "build", "qa"]),
   /** The role's whole tool set, passed to SDK `tools`. */
   tools: z.array(z.string().min(1)),
   /** Pre-approved calls, passed to SDK `allowedTools`. */
@@ -80,16 +100,59 @@ export const RoleConfigSchema = z.strictObject({
   maxBudgetUsd: z.number().positive(),
   resultSchema: z.string().refine((id) => Object.hasOwn(resultSchemas, id), "unknown result schema"),
   authMode: z.enum(["api-key", "subscription"]),
+  /**
+   * The MCP servers whose tools a `qa` role may use, by the names the QA task gives them
+   * (`desktop`, `mobile`). Each tool is pre-approved by name in `allow`; no other role has any.
+   */
+  mcpServers: z.array(z.string().regex(SERVER_NAME, "must be a server name")).optional(),
 }).superRefine((config, ctx) => {
   for (const rule of config.allow) {
     const denied = deniedBy(rule);
     if (denied !== undefined) ctx.addIssue({ code: "custom", path: ["allow"], message: `${rule} would allow ${denied}, which the runner always denies` });
+  }
+  if (config.runsIn === "qa") {
+    qaProblems(config, ctx);
+    return;
+  }
+  if ((config.mcpServers ?? []).length > 0) ctx.addIssue({ code: "custom", path: ["mcpServers"], message: "only a role that runs in the QA container has MCP servers" });
+  for (const rule of [...config.tools, ...config.allow].filter((entry) => entry.startsWith("mcp__"))) {
+    ctx.addIssue({ code: "custom", path: ["allow"], message: `${rule}: only a role that runs in the QA container has MCP tools` });
   }
   // Bash runs only in the build container: the worker holds every factory secret (ADR 0011).
   if (config.runsIn !== "worker") return;
   if (config.tools.some(isBash)) ctx.addIssue({ code: "custom", path: ["tools"], message: "a role that runs in the worker cannot have Bash" });
   if (config.allow.some(isBash)) ctx.addIssue({ code: "custom", path: ["allow"], message: "a role that runs in the worker cannot pre-approve Bash" });
 });
+
+/**
+ * A role in the QA container (add-qa-explorer design, "Roles"): no tool that writes, runs or
+ * fetches, no writable path, at least one MCP server, and every pre-approved call either one of
+ * its built-in tools or a browser tool of one of its servers named exactly. A server-wide rule,
+ * a wildcard, or a tool that runs a page script or reads headers, config or storage is refused.
+ */
+function qaProblems(config: { tools: string[]; allow: string[]; writable: string[]; mcpServers?: string[] | undefined }, ctx: z.RefinementCtx): void {
+  const servers = config.mcpServers ?? [];
+  if (servers.length === 0) ctx.addIssue({ code: "custom", path: ["mcpServers"], message: "a role that runs in the QA container names the MCP servers whose tools it uses" });
+  for (const tool of config.tools.filter((entry) => QA_FORBIDDEN_TOOLS.includes(entry) || isBash(entry) || entry.startsWith("mcp__"))) {
+    ctx.addIssue({ code: "custom", path: ["tools"], message: `a role that runs in the QA container cannot have ${tool}` });
+  }
+  if (config.writable.length > 0) ctx.addIssue({ code: "custom", path: ["writable"], message: "a role that runs in the QA container writes nothing" });
+  for (const rule of config.allow) {
+    if (!rule.startsWith("mcp__")) {
+      if (!config.tools.includes(rule)) ctx.addIssue({ code: "custom", path: ["allow"], message: `${rule} is none of the role's tools` });
+      continue;
+    }
+    const match = MCP_RULE.exec(rule);
+    const [, server, tool] = match ?? [];
+    if (server === undefined || tool === undefined) {
+      ctx.addIssue({ code: "custom", path: ["allow"], message: `${rule} must name one tool of one server, as mcp__<server>__<tool>, with no wildcard` });
+    } else if (!servers.includes(server)) {
+      ctx.addIssue({ code: "custom", path: ["allow"], message: `${rule} names the server ${server}, which is not among the role's mcpServers` });
+    } else if (DENIED_BROWSER_TOOLS.includes(tool) || DENIED_BROWSER_TOOL.test(tool)) {
+      ctx.addIssue({ code: "custom", path: ["allow"], message: `${rule} runs a page script or reads requests, config or storage, which no role may` });
+    }
+  }
+}
 
 export type RoleConfig = z.infer<typeof RoleConfigSchema>;
 

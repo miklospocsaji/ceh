@@ -119,8 +119,8 @@ beforeAll(async () => {
   // Never migrated here: the worker migrates at start-up.
   db = await createTestDatabase("worker");
   role = await loadRole("proposal-author", TARGET);
-  const [architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer] = await Promise.all(
-    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer"].map((name) => loadRole(name, TARGET)),
+  const [architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer, qaExplorer] = await Promise.all(
+    ["architect", "design-reviewer", "planner", "test-author", "implementer", "failure-classifier", "reviewer", "qa-explorer"].map((name) => loadRole(name, TARGET)),
   );
   if (
     architect === undefined ||
@@ -129,11 +129,12 @@ beforeAll(async () => {
     testAuthor === undefined ||
     implementer === undefined ||
     classifier === undefined ||
-    reviewer === undefined
+    reviewer === undefined ||
+    qaExplorer === undefined
   ) {
     throw new Error("a role config is missing");
   }
-  roles = { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer };
+  roles = { architect, designReviewer, planner, testAuthor, implementer, classifier, reviewer, qaExplorer };
   return () => db.close();
 });
 
