@@ -58,6 +58,7 @@ import {
   handleCommand,
   handleIssueClosed,
   handlePullRequestClosed,
+  archive,
   InvalidCommand,
   design,
   ensureWorktree,
@@ -286,6 +287,13 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
         { db, forge, target, store: deps.store, taskTokens: requireTaskTokens(deps), repo, home: deps.home, cloneUrl: deps.cloneUrl, ...committer(deps) },
         workItem,
       );
+      return report(state, issueNumber, transition, deps);
+    }
+    case "archive": {
+      // add-acceptance-release, decision 11: the accepted change archived on its branch.
+      const workItem = await requireWorkItem(deps, issueNumber);
+      const repo = await freshClone(deps);
+      const transition = await archive({ db, forge, target, store: deps.store, taskTokens: requireTaskTokens(deps), repo, home: deps.home, ...committer(deps) }, workItem);
       return report(state, issueNumber, transition, deps);
     }
     case "check-qa":

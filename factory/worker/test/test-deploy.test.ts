@@ -12,6 +12,7 @@ import { createFakeRoleRunner, type FakeStep } from "../../orchestrator/test/fak
 import { BOT, git } from "../../orchestrator/test/work-item-fixture.ts";
 import { classified } from "../../orchestrator/test/build-harness.ts";
 import { changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "../../orchestrator/test/deploy-fixture.ts";
+import { acceptedWorkItem } from "../../orchestrator/test/release-fixture.ts";
 import { ACQUIRE_TEST_FAILURE, AWAIT_ACCEPTANCE_FAILURE, CHECK_QA_FAILURE, TRIAGE_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
 
 const f = useDeployFixture("worker_test_deploy");
@@ -300,5 +301,28 @@ describe("factory-worker command --pull-request (add-acceptance-release task 5.1
     expect(out).toContain(`pull request #${String(pr.number)}`);
     expect(out).toContain("ignored");
     expect(f.forge.comments).toEqual([]);
+  });
+});
+
+describe("factory-worker archive (add-acceptance-release task 6.1)", { timeout: 60_000 }, () => {
+  it("archives the accepted change on its branch from a fresh clone, and exits 0", async () => {
+    const { workItem, head } = await acceptedWorkItem(f, 40);
+
+    const { code } = await run(["archive", "--issue", "40"]);
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    const archived = git(f.remote, "rev-parse", `refs/heads/${workItem.branch}`);
+    expect(git(f.remote, "rev-parse", `${archived}^`)).toBe(head);
+    expect(await stateOf(40)).toBe("releasing");
+  });
+
+  it("exits 3 when the branch moved after acceptance, and 2 for a work item that is not releasing", async () => {
+    await acceptedWorkItem(f, 40);
+    await reviewedWorkItem(f, 41);
+
+    expect((await run(["archive", "--issue", "41"])).code).toBe(WORKER_EXIT.invalid);
+    pushChange(f, 40, "app/domain/src/late.ts", "export const late = true;\n");
+    expect((await run(["archive", "--issue", "40"])).code).toBe(WORKER_EXIT.escalated);
+    expect(await stateOf(40)).toBe("escalated");
   });
 });

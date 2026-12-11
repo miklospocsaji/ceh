@@ -75,7 +75,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 6. Release
 
-- [ ] 6.1 Write failing tests, then the `archive` handler: the head check, `openspec archive` with the factory's pinned OpenSpec, the version check against the target's pin, the bot commit and its push, and the repeat check (`design.md`, decision 11, with task 1.2's results). Verify with the scenarios:
+- [x] 6.1 Write failing tests, then the `archive` handler: the head check, `openspec archive` with the factory's pinned OpenSpec, the version check against the target's pin, the bot commit and its push, and the repeat check (`design.md`, decision 11, with task 1.2's results). Verify with the scenarios:
   - Accepted change is archived on its branch
   - Branch moved after acceptance escalates
   - Repeated archive adds no commit

@@ -57,7 +57,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 /** Throws NotApplicable unless the work item holds `test`. */
-async function requireHolder(ctx: HandlerContext, item: WorkItemRow): Promise<void> {
+export async function requireHolder(ctx: HandlerContext, item: WorkItemRow): Promise<void> {
   const held = await heldEnvironment(ctx.db, item.id);
   if (held?.name !== TEST_ENVIRONMENT || held.repository !== ctx.target.repository) {
     throw new NotApplicable(`work item ${item.changeId} does not hold the test environment, so nothing is pushed to ${ctx.target.environments.test.branch}`);
@@ -123,7 +123,7 @@ export async function prepareTest(ctx: PrepareTestContext, item: WorkItemRow): P
 }
 
 /** The head the work item's latest review approved; undefined if it did not approve, or recorded none. */
-async function approvedHead(ctx: PrepareTestContext, item: WorkItemRow): Promise<string | undefined> {
+export async function approvedHead(ctx: Pick<PrepareTestContext, "db" | "store">, item: WorkItemRow): Promise<string | undefined> {
   const review = await latestReview(ctx.db, item.id);
   if (review === undefined) return undefined;
   const verdict = CodeReviewResult.safeParse(review.result);
