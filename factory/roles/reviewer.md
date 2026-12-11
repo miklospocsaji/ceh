@@ -57,7 +57,7 @@ Return your result as structured output:
   - `location`: the file and line or section, such as `src/import.ts:42` or `specs/import/spec.md, Scenario: Words are counted`
   - `summary`: one to three sentences on the problem and what would fix it
   - `task`: the id of the task in `tasks.json` the finding belongs to, the task whose files or tests hold the problem; `null` when it belongs to no task. Use only ids from `tasks.json`.
-  - `kind`: `test` when the problem is in a test, `code` otherwise
+  - `kind`: `test` when the finding asks for a test to be added or changed, even when code must change too, such as a missing regression test or a test that proves too little; `code` otherwise. A fix round for a task with a `test` finding starts with the test author, so the test is written before the code is fixed
 
 An empty `findings` list with `approve` means you found nothing.
 

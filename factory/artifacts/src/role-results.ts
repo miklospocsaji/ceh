@@ -51,7 +51,12 @@ export type ReviewResult = z.infer<typeof ReviewResult>;
  */
 export const CodeReviewFinding = Finding.extend({
   task: TaskId.nullable(),
-  kind: z.enum(["code", "test"]),
+  /** add-acceptance-release, decision 20: Step starts a fix round with the test author when a task's finding is `test`. */
+  kind: z
+    .enum(["code", "test"])
+    .describe(
+      "`test` when the finding asks for a test to be added or changed, even when code must change too, such as a missing regression test; `code` otherwise. A fix round for a task with a `test` finding starts with the test author.",
+    ),
 });
 export type CodeReviewFinding = z.infer<typeof CodeReviewFinding>;
 
