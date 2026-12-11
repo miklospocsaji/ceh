@@ -66,7 +66,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 - [x] 5.2 Write failing tests, then rejection: stopping what runs as `/abort` does, the approval closed `rejected`, `test` freed or the queue left, and the work item `rejected` (`design.md`, decision 16). Verify with the scenarios:
   - Pull request closed at acceptance rejects
   - Pull request closed during QA rejects
-- [ ] 5.3 Write failing tests, then a merge by hand: at acceptance, the approval closed `merged-by-hand` and the token answered `approve`; elsewhere, stopping what runs and starting an execution that Adopt sends to Release after waiting for `test`. Also `--closed` doing nothing when the pull request is merged (`design.md`, decisions 5, 6 and 17). Verify with the scenarios:
+- [x] 5.3 Write failing tests, then a merge by hand: at acceptance, the approval closed `merged-by-hand` and the token answered `approve`; elsewhere, stopping what runs and starting an execution that Adopt sends to Release after waiting for `test`. Also `--closed` doing nothing when the pull request is merged (`design.md`, decisions 5, 6 and 17). Verify with the scenarios:
   - Hand merge at acceptance releases
   - Hand merge while a role runs releases
   - Hand merge without test waits for it

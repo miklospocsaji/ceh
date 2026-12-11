@@ -9,6 +9,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { cloudApprover, cloudReviser } from "../src/approval.ts";
 import { handleCommand, handleIssueClosed, type CommandContext } from "../src/commands/handle.ts";
+import { handlePullRequestClosed } from "../src/commands/pull-request.ts";
 import { DEPLOY_ROLE } from "../src/prepare-test.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { reviewedWorkItem, TARGET, TEST_BRANCH, useDeployFixture } from "./deploy-fixture.ts";
@@ -154,9 +155,27 @@ describe("/abort and a closed issue free test (task 5.1)", { timeout: 60_000 }, 
   });
 
   it("Scenario: Merged pull request frees test", async () => {
-    await deployedAndOpen(40);
+    // add-acceptance-release: the merge releases the change; the closed issue frees nothing.
+    const workItem = await deployedAndOpen(40);
+    const pr = await f.forge.openPullRequest({ head: workItem.branch, base: "master", title: "Add thing 40", body: "" });
+    f.forge.addIssue({ number: pr.number, title: pr.title });
     const pushesBefore = f.forge.forcedPushes.length;
     const testBefore = f.forge.branchSha(TEST_BRANCH);
+    await f.forge.mergeByHand(pr.number);
+
+    expect(await handlePullRequestClosed(context(), pr.number)).toMatchObject({ outcome: "released" });
+    expect((await handleIssueClosed(context(), 40)).outcome).toBe("nothing");
+
+    // Released by a new execution, which frees `test` once the work item is `released` (task 6.4).
+    expect(await current(40)).toMatchObject({ state: "releasing" });
+    expect(executions.starts.map((start) => start.name)).toEqual([`issue-40-release-${String(pr.number)}`]);
+    expect((await status()).holder?.issueNumber).toBe(40);
+    expect(f.forge.forcedPushes).toHaveLength(pushesBefore);
+    expect(f.forge.branchSha(TEST_BRANCH)).toBe(testBefore);
+  });
+
+  it("frees test when the issue of a pr-open holder closes with its pull request unmerged", async () => {
+    await deployedAndOpen(40);
 
     const outcome = await handleIssueClosed(context(), 40);
 
@@ -164,8 +183,6 @@ describe("/abort and a closed issue free test (task 5.1)", { timeout: 60_000 }, 
     expect((await status()).holder).toBeUndefined();
     expect((await current(40)).state).toBe("pr-open");
     expect(executions.stops).toEqual([]);
-    expect(f.forge.forcedPushes).toHaveLength(pushesBefore);
-    expect(f.forge.branchSha(TEST_BRANCH)).toBe(testBefore);
     const replies = repliesOn(40);
     expect(replies).toHaveLength(1);
     expect(replies[0]).toMatch(/`test` is free/);

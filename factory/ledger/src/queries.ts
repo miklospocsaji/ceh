@@ -1087,6 +1087,12 @@ export async function holdEnvironment(db: Db, environmentId: string, workItemId:
  * Frees the environment if the work item holds it, and takes the work item off its queue. For a
  * work item that neither holds nor waits it changes nothing, so every stop can call it.
  */
+/** Takes the work item out of the environment's queue, keeping it the holder if it is; whether it waited. */
+export async function leaveEnvironmentQueue(db: Db, environmentId: string, workItemId: string): Promise<boolean> {
+  const left = await db.query("DELETE FROM environment_queue WHERE environment_id = $1 AND work_item_id = $2", [environmentId, workItemId]);
+  return (left.rowCount ?? 0) > 0;
+}
+
 export async function releaseEnvironment(db: Db, environmentId: string, workItemId: string): Promise<Release> {
   const freed = await db.query("UPDATE environments SET holder = NULL, held_since = NULL WHERE id = $1 AND holder = $2", [environmentId, workItemId]);
   const left = await db.query("DELETE FROM environment_queue WHERE environment_id = $1 AND work_item_id = $2", [environmentId, workItemId]);

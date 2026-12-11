@@ -12,6 +12,7 @@ import {
   firstInQueue,
   holdEnvironment,
   inTransaction,
+  leaveEnvironmentQueue,
   lockEnvironment,
   lockWorkItem,
   queueForEnvironment,
@@ -103,6 +104,12 @@ export async function freeTest(ctx: TestLockContext, workItem: WorkItemRow): Pro
 }
 
 /** `freeTest` inside the caller's transaction, `ctx.db`, which holds the work item's row lock already. */
+/** Takes the work item out of `test`'s queue, under the caller's lock; a holder keeps `test` (add-acceptance-release, decision 6). */
+export async function leaveTestQueueLocked(ctx: Pick<TestLockContext, "db" | "target">, workItem: WorkItemRow): Promise<boolean> {
+  const environment = await lockEnvironment(ctx.db, ctx.target.repository, TEST_ENVIRONMENT);
+  return leaveEnvironmentQueue(ctx.db, environment.id, workItem.id);
+}
+
 export async function freeTestLocked(ctx: TestLockContext, workItem: WorkItemRow): Promise<FreeOutcome> {
   const environment = await lockEnvironment(ctx.db, ctx.target.repository, TEST_ENVIRONMENT);
   const released = await releaseEnvironment(ctx.db, environment.id, workItem.id);

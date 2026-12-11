@@ -244,6 +244,18 @@ export class GitHubForge implements Forge {
     return found === undefined ? undefined : toPullRequest(found);
   }
 
+  async findMergedPullRequest(head: string): Promise<PullRequestStatus | undefined> {
+    const { data } = await this.#call(`finding the merged pull request from ${head}`, () =>
+      this.#octokit.rest.pulls.list({ owner: this.#owner, repo: this.#repo, head: `${this.#owner}:${head}`, state: "closed", per_page: 20 }),
+    );
+    // Newest first; a closed one may be unmerged, which only `pulls.get` says for certain.
+    for (const candidate of [...data].sort((a, b) => b.number - a.number)) {
+      const pr = await this.getPullRequest(candidate.number);
+      if (pr.merged) return pr;
+    }
+    return undefined;
+  }
+
   async createReview(review: NewReview): Promise<PullRequestReview> {
     const { data } = await this.#call(`posting a review on pull request #${String(review.number)}`, () =>
       this.#octokit.rest.pulls.createReview({ owner: this.#owner, repo: this.#repo, pull_number: review.number, body: review.body, event: review.event }),

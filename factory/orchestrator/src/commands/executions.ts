@@ -38,6 +38,11 @@ export interface EcsTasks {
 export const ABORT_ERROR = "factory.Aborted";
 
 /** The name of the execution a `/resume` starts: one per comment, so a redelivery starts nothing new. */
+/** The execution a merge by hand starts, named by the pull request so a redelivery starts no second one (add-acceptance-release). */
+export function releaseExecutionName(issueNumber: number, pullRequest: number): string {
+  return `issue-${String(issueNumber)}-release-${String(pullRequest)}`;
+}
+
 export function resumeExecutionName(issueNumber: number, commentId: number): string {
   return `issue-${String(issueNumber)}-resume-${String(commentId)}`;
 }

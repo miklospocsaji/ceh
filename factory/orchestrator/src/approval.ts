@@ -137,12 +137,13 @@ export const APPROVAL_OUTPUT = JSON.stringify({ decision: "approve" });
  * state restored, so the owner can send `/approve` again. The handler checks the state and posts
  * the reply; only a design's confirmation is posted here.
  */
-export async function approve(ctx: ApproveContext, workItem: WorkItemRow, by: string): Promise<ApproveOutcome> {
+export async function approve(ctx: ApproveContext, workItem: WorkItemRow, by: string, outcome: "approved" | "merged-by-hand" = "approved"): Promise<ApproveOutcome> {
   // A work item no longer awaiting (escalated, say) may still hold an approval whose token is dead.
   if (workItem.state !== AWAITING && workItem.state !== AWAITING_DESIGN && workItem.state !== AWAITING_ACCEPTANCE) {
     throw new NotApplicable(`work item ${workItem.changeId} is ${workItem.state}, not awaiting approval`);
   }
-  const approval = await closeApproval(ctx.db, workItem.id, by, "approved");
+  if (outcome === "merged-by-hand" && workItem.state !== AWAITING_ACCEPTANCE) throw new NotApplicable(`only an acceptance is closed by a merge by hand, not ${workItem.state}`);
+  const approval = await closeApproval(ctx.db, workItem.id, by, outcome);
   if (approval === undefined) return { kind: "nothing-awaits", workItem };
   const accepted = approval.kind === "acceptance";
   const moved = accepted ? await setWorkItemState(ctx.db, workItem.id, RELEASING, { from: AWAITING_ACCEPTANCE }) : workItem;

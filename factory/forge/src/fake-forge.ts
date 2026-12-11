@@ -264,6 +264,11 @@ export class FakeForge implements Forge {
     return Promise.resolve(found === undefined ? undefined : { ...found });
   }
 
+  async findMergedPullRequest(head: string): Promise<PullRequestStatus | undefined> {
+    const merged = this.pullRequests.filter((pr) => pr.head === head && (this.#closed.get(pr.number) ?? null) !== null).at(-1);
+    return merged === undefined ? undefined : this.getPullRequest(merged.number);
+  }
+
   async getPullRequest(number: number): Promise<PullRequestStatus> {
     const pr = this.pullRequests.find((candidate) => candidate.number === number);
     if (pr === undefined) throw pullNotFound(number);

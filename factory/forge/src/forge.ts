@@ -181,6 +181,8 @@ export interface Forge {
   openPullRequest(request: NewPullRequest): Promise<PullRequest>;
   /** The open pull request from `head`, if there is one. */
   findPullRequest(head: string): Promise<PullRequest | undefined>;
+  /** The newest merged pull request from `head`, if any (add-acceptance-release, decision 17). */
+  findMergedPullRequest(head: string): Promise<PullRequestStatus | undefined>;
   /** Posts a review on the pull request; rejects with a `not-found` ForgeError when there is no such pull request. */
   createReview(review: NewReview): Promise<PullRequestReview>;
   /** Every review on the pull request, oldest first; rejects with a `not-found` ForgeError when there is no such pull request. */

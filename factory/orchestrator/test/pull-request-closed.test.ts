@@ -6,11 +6,13 @@ import { environmentStatus, findOpenApproval, findWorkItemByIssue, listAttempts,
 import { beforeEach, describe, expect, it } from "vitest";
 import { handlePullRequestClosed, type PullRequestClosedContext } from "../src/commands/pull-request.ts";
 import { acquireTestState } from "../src/acquire-test.ts";
+import { APPROVAL_OUTPUT } from "../src/approval.ts";
+import { handleIssueClosed } from "../src/commands/handle.ts";
 import { qaAttemptPrefix } from "../src/qa-io.ts";
 import { QA_ROLE } from "../src/qa-run.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { changeIdOf, reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
-import { FakeEcsTasks, FakeExecutions, submitted, taskArn } from "./fake-executions.ts";
+import { executionAlreadyExists, FakeEcsTasks, FakeExecutions, submitted, taskArn } from "./fake-executions.ts";
 import { git } from "./work-item-fixture.ts";
 
 const f = useDeployFixture("pull_request_closed");
@@ -146,5 +148,118 @@ describe("rejection (task 5.2)", { timeout: 60_000 }, () => {
     expect((await status()).holder?.issueNumber).toBe(40);
     expect(await current(41)).toMatchObject({ id: workItem.id, state: "rejected" });
     expect(commentsOn(41)).toHaveLength(1);
+  });
+});
+
+const releaseInput = (issueNumber: number) => JSON.stringify({ issueNumber, resume: true });
+
+describe("merges by hand (task 5.3)", { timeout: 60_000 }, () => {
+  /** #40 holds `test` and awaits acceptance, its approval open. */
+  async function atAcceptance(): Promise<{ workItem: WorkItemRow; pr: number }> {
+    const asked = await asking(40);
+    await f.db.pool.query("UPDATE work_items SET state = 'awaiting-acceptance' WHERE id = $1", [asked.workItem.id]);
+    await openApproval(f.db.pool, { workItemId: asked.workItem.id, taskToken: "acceptance-40", kind: "acceptance" });
+    f.tokens.successes.length = 0;
+    return asked;
+  }
+
+  it("Scenario: Hand merge at acceptance releases", async () => {
+    const { workItem, pr } = await atAcceptance();
+    await f.forge.mergeByHand(pr);
+
+    const outcome = await handlePullRequestClosed(context(), pr);
+
+    expect(outcome).toMatchObject({ outcome: "released" });
+    expect(f.tokens.successes).toEqual([{ taskToken: "acceptance-40", output: APPROVAL_OUTPUT }]);
+    expect(await current(40)).toMatchObject({ id: workItem.id, state: "releasing" });
+    expect((await status()).holder?.issueNumber).toBe(40);
+    // The paused execution goes on to Release: nothing is stopped, and no other execution starts.
+    expect(executions.stops).toEqual([]);
+    expect(executions.starts).toEqual([]);
+    const comments = commentsOn(40);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toMatch(/merged by hand/);
+  });
+
+  it("Scenario: Acceptance closed by a merge records it", async () => {
+    const { workItem, pr } = await atAcceptance();
+    await f.forge.mergeByHand(pr);
+
+    await handlePullRequestClosed(context(), pr);
+
+    const { rows } = await f.db.pool.query<{ kind: string; state: string; outcome: string; resolved_by: string }>("SELECT kind, state, outcome, resolved_by FROM approvals WHERE work_item_id = $1", [workItem.id]);
+    expect(rows).toEqual([{ kind: "acceptance", state: "closed", outcome: "merged-by-hand", resolved_by: "pull-request-merged" }]);
+  });
+
+  it("Scenario: Hand merge while a role runs releases", async () => {
+    const { workItem, pr } = await asking(40);
+    await f.db.pool.query("UPDATE work_items SET state = 'qa' WHERE id = $1", [workItem.id]);
+    await openAttempt(f.db.pool, { workItemId: workItem.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(workItem.changeId, 1) });
+    executions.histories.set(executionOf(40), [submitted(QA_TASK)]);
+    await f.forge.mergeByHand(pr);
+
+    const outcome = await handlePullRequestClosed(context(), pr);
+
+    expect(outcome).toMatchObject({ outcome: "released" });
+    expect(executions.stops.map((stop) => stop.executionArn)).toEqual([executionOf(40)]);
+    expect(ecsTasks.stops.map((stop) => stop.taskArn)).toEqual([QA_TASK]);
+    expect((await listAttempts(f.db.pool, workItem.id)).filter((attempt) => attempt.role === QA_ROLE)).toMatchObject([{ outcome: "aborted" }]);
+    expect(executions.starts).toEqual([{ name: `issue-40-release-${String(pr)}`, input: releaseInput(40) }]);
+    expect(await current(40)).toMatchObject({ state: "releasing" });
+    // It keeps `test`, the release lock (decision 6).
+    expect((await status()).holder?.issueNumber).toBe(40);
+  });
+
+  it("Scenario: Hand merge without test waits for it", async () => {
+    await asking(40);
+    const { workItem, pr } = await asking(42);
+    expect((await status()).queue.map((entry) => entry.issueNumber)).toEqual([42]);
+    // #42 escalated: it left the queue, and nothing runs.
+    await f.db.pool.query("DELETE FROM environment_queue WHERE work_item_id = $1", [workItem.id]).catch(() => undefined);
+    await f.db.pool.query("UPDATE work_items SET state = 'escalated' WHERE id = $1", [workItem.id]);
+    executions.statuses.set(executionOf(42), "FAILED");
+    await f.forge.mergeByHand(pr);
+
+    const outcome = await handlePullRequestClosed(context(), pr);
+
+    expect(outcome).toMatchObject({ outcome: "released" });
+    expect(executions.stops).toEqual([]);
+    expect(executions.starts).toEqual([{ name: `issue-42-release-${String(pr)}`, input: releaseInput(42) }]);
+    expect(await current(42)).toMatchObject({ state: "releasing" });
+    // AcquireRelease, in the new execution, queues it behind #40 (task 6.4); until then #40 holds `test`.
+    expect((await status()).holder?.issueNumber).toBe(40);
+    expect((await status()).queue).toEqual([]);
+  });
+
+  it("a hand merge of a work item that waits for test takes it out of the queue, and a repeated delivery starts nothing more", async () => {
+    await asking(40);
+    const { pr } = await asking(41);
+    await f.db.pool.query("UPDATE work_items SET state = 'awaiting-test' WHERE issue_number = 41");
+    await f.forge.mergeByHand(pr);
+
+    expect(await handlePullRequestClosed(context(), pr)).toMatchObject({ outcome: "released" });
+    // The new execution has not run Adopt yet, so the start is repeated; its name is taken.
+    executions.failNextStart = executionAlreadyExists();
+    expect(await handlePullRequestClosed(context(), pr)).toMatchObject({ outcome: "released" });
+
+    expect((await status()).queue).toEqual([]);
+    expect(await current(41)).toMatchObject({ state: "releasing" });
+    expect(executions.starts).toHaveLength(1);
+    expect(commentsOn(41)).toHaveLength(1);
+  });
+
+  it("Scenario: Issue closed by the factory's merge changes nothing", async () => {
+    const { workItem, pr } = await asking(40);
+    await f.db.pool.query("UPDATE work_items SET state = 'releasing' WHERE id = $1", [workItem.id]);
+    const head = await f.forge.getPullRequest(pr);
+    await f.forge.mergePullRequest(pr, { sha: head.headSha, title: `Merge #${String(pr)}` });
+
+    const outcome = await handleIssueClosed(context(), 40);
+
+    expect(outcome.outcome).toBe("nothing");
+    expect(await current(40)).toMatchObject({ state: "releasing" });
+    expect((await status()).holder?.issueNumber).toBe(40);
+    expect(executions.stops).toEqual([]);
+    expect(commentsOn(40)).toEqual([]);
   });
 });

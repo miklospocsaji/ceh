@@ -332,6 +332,10 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
         expect(merged.sha).toMatch(/^[0-9a-f]{40}$/);
         expect(h.branchSha(h.defaultBranch)).toBe(merged.sha);
         expect(await h.forge.getPullRequest(pr.number)).toMatchObject({ state: "closed", merged: true, mergeCommitSha: merged.sha, headSha: h.otherSha });
+        // A merged pull request is found by its head, once it is no longer open (add-acceptance-release, decision 17).
+        expect(await h.forge.findPullRequest(opened.head)).toBeUndefined();
+        expect(await h.forge.findMergedPullRequest(opened.head)).toMatchObject({ number: pr.number, merged: true, mergeCommitSha: merged.sha });
+        expect(await h.forge.findMergedPullRequest("add-something-else")).toBeUndefined();
         expect(await h.forge.findPullRequest(opened.head)).toBeUndefined();
       });
 
@@ -348,6 +352,7 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
         expect(error).toMatchObject({ kind: "failed", status: 409 });
         expect(h.branchSha(h.defaultBranch)).toBe(h.defaultSha);
         expect(await h.forge.getPullRequest(pr.number)).toMatchObject({ state: "open", merged: false, mergeCommitSha: null });
+        expect(await h.forge.findMergedPullRequest(opened.head)).toBeUndefined();
       });
 
       it("reads a commit with no checks as having none", async () => {

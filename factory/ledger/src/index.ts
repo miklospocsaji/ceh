@@ -20,6 +20,7 @@ export {
   holdEnvironment,
   lockEnvironment,
   queueForEnvironment,
+  leaveEnvironmentQueue,
   releaseEnvironment,
   findOpenApproval,
   findWorkItemByChangeId,

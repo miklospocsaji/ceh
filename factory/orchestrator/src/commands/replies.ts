@@ -237,6 +237,15 @@ export function answerFailedReply(command: Command, stage: StageName): string {
   return `${quote(command)}\n\nThe question was not answered: the ${AUTHOR[stage]}'s question session ended without an answer. Nothing changed, and the approval is still open; ask it again with \`/question\`.`;
 }
 
+/** A pull request merged by hand (add-acceptance-release, decision 5): the change is released. */
+export function mergedByHandComment(workItem: WorkItemRow, pullRequest: number, from: string): string {
+  const how =
+    from === "awaiting-acceptance"
+      ? "The merge accepts it, as `/approve` would"
+      : `It was \`${from}\`; whatever ran was stopped, and a new run releases it, once it holds \`test\``;
+  return `Pull request #${String(pullRequest)} of \`${workItem.changeId}\` was merged by hand, so the factory releases the change. ${how}: it archives the change in a follow-up pull request, merges that, and deploys production. The work item is now \`releasing\`.`;
+}
+
 /** A pull request closed unmerged (add-acceptance-release, decision 16): the work item is rejected, for good. */
 export function rejectedComment(workItem: WorkItemRow, pullRequest: number, from: string, freedTest: boolean): string {
   return [

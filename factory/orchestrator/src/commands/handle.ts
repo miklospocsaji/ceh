@@ -40,6 +40,7 @@
  */
 import { ForgeError, type IssueComment } from "@ceh/factory-forge";
 import {
+  findWorkItemByIssue,
   abortOpenAttempts,
   closeApproval,
   environmentStatus,
@@ -185,9 +186,13 @@ export type ClosedContext = Pick<CommandContext, "db" | "forge" | "target" | "ex
 
 /**
  * The issue was closed (`command --issue <n> --closed`): a running work item is stopped as by
- * `/abort`, and the issue gets one fixed comment. Anything else does nothing.
+ * `/abort`, and the issue gets one fixed comment. Anything else does nothing, and so does an issue
+ * whose work item's pull request is merged: that merge releases the change.
  */
 export async function handleIssueClosed(ctx: ClosedContext, issueNumber: number): Promise<ClosedOutcome> {
+  // A merge closes the issue: the pull request's own close releases the change, so the issue's does nothing (add-acceptance-release, decision 17).
+  const found = await findWorkItemByIssue(ctx.db, ctx.target.repository, issueNumber);
+  if (found !== undefined && (await ctx.forge.findMergedPullRequest(found.branch)) !== undefined) return { outcome: "nothing", workItem: found };
   const decided = await inTransaction(ctx.db, async (tx) => {
     const workItem = await lockWorkItem(tx, ctx.target.repository, issueNumber);
     if (workItem === undefined || workItem.executionArn === null) return { workItem, stopped: undefined, freed: undefined };
@@ -227,7 +232,7 @@ async function holdsTest(ctx: Pick<HandlerContext, "db">, workItem: WorkItemRow)
  * is asked only if there is someone to hand `test` to, and then refuses: `test` stays free and the
  * queue as it is, so the next free or acquire hands it over.
  */
-function requireTaskTokens(ctx: Pick<CommandContext, "taskTokens">): TaskTokens {
+export function requireTaskTokens(ctx: Pick<CommandContext, "taskTokens">): TaskTokens {
   if (ctx.taskTokens !== undefined) return ctx.taskTokens;
   const missing = () => Promise.reject(new Error("no Step Functions client configured"));
   return { succeed: missing, fail: missing };
@@ -279,7 +284,7 @@ export async function stopWorkItem(
 }
 
 /** StopExecution if the execution runs, then StopTask on its open task; a failed StopTask is returned, not thrown. */
-async function stopExecution(ctx: ClosedContext, arn: string, cause: string): Promise<unknown> {
+export async function stopExecution(ctx: ClosedContext, arn: string, cause: string): Promise<unknown> {
   const { executions, ecsTasks } = requireAws(ctx);
   let stopTaskError: unknown;
   if ((await executions.describe(arn)).status === "RUNNING") {
