@@ -40,6 +40,7 @@ export {
   openQuestionAttempt,
   recordComment,
   reopenApproval,
+  replaceApprovalToken,
   reopenTask,
   stageComments,
   stageQuestions,

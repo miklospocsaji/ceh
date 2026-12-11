@@ -42,7 +42,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 4. Acceptance
 
-- [ ] 4.1 Write failing tests, then CheckQA's clean path to `awaiting-acceptance` and the `await-acceptance` handler: the token stored as an `acceptance` approval before the comments, and the comment on the issue and the pull request once per round (`design.md`, decisions 7 and 8). Verify with the scenarios:
+- [x] 4.1 Write failing tests, then CheckQA's clean path to `awaiting-acceptance` and the `await-acceptance` handler: the token stored as an `acceptance` approval before the comments, and the comment on the issue and the pull request once per round (`design.md`, decisions 7 and 8). Verify with the scenarios:
   - Clean QA run asks for acceptance
   - Repeated acceptance comment is posted once
   - Clean QA run keeps test for acceptance

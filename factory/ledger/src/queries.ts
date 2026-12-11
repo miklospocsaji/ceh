@@ -611,6 +611,15 @@ export async function openApproval(db: Db, approval: NewApproval): Promise<Appro
   }
 }
 
+/**
+ * Puts a new task token on an open approval: a retried waiting task got a new token, and the old
+ * one is dead (add-acceptance-release, decision 7). Undefined when the approval is no longer open.
+ */
+export async function replaceApprovalToken(db: Db, approvalId: string, taskToken: string): Promise<ApprovalRow | undefined> {
+  const { rows } = await db.query<ApprovalRecord>(`UPDATE approvals SET task_token = $2 WHERE id = $1 AND state = 'open' RETURNING ${APPROVAL_COLUMNS}`, [approvalId, taskToken]);
+  return rows[0] === undefined ? undefined : toApproval(rows[0]);
+}
+
 export async function findOpenApproval(db: Db, workItemId: string): Promise<ApprovalRow | undefined> {
   const { rows } = await db.query<ApprovalRecord>(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE work_item_id = $1 AND state = 'open'`, [
     workItemId,

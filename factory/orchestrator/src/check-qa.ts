@@ -14,7 +14,8 @@
  * 4. An accepted report closes the attempt with the report as its result. Its screenshots are copied
  *    to `qa-evidence/<128 random bits>/<viewport>-<k>.png` and the report is posted on the pull
  *    request, once, found again by a marker with the attempt id.
- * 5. `clean`: the issue gets one comment, the work item is `pr-open` and keeps `test`, answer 0.
+ * 5. `clean`: the work item is `awaiting-acceptance` and keeps `test`, answer 0; AwaitAcceptance,
+ *    next, asks the owner (add-acceptance-release).
  * 6. `issues`: the failure classifier labels the report once, and the label is stored on the QA
  *    attempt (`flaky` counts as `infra`; a failed classifier as `bug`). Then:
  *    - `bug`: a QA round. Above MAX_QA_ROUNDS it escalates; otherwise the tasks are reopened in one
@@ -73,6 +74,7 @@ import {
   readQaInput,
   type QaStore,
 } from "./qa-run.ts";
+import { AWAITING_ACCEPTANCE } from "./acceptance.ts";
 import { counts, retriesSince } from "./resume.ts";
 import { commitReopened, type ReopenerOptions, type ReopenReview } from "./review.ts";
 import { TEST_ENVIRONMENT } from "./test-environment.ts";
@@ -84,7 +86,6 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 export const QA_TRAILER = "Factory-QA";
 /** Failures that are never retried: a limit, which only a changed YAML line moves, and a wrong auth mode. */
 const NO_RETRY: readonly string[] = ["max-turns", "budget", "auth-mode-mismatch"];
-const PR_OPEN = "pr-open";
 const BUILD = "build";
 
 const STATUS_CELL: Readonly<Record<string, string>> = { pass: "✅ pass", fail: "❌ **fail**", blocked: "⛔ **blocked**", skipped: "⏭️ skipped" };
@@ -111,7 +112,7 @@ export interface CheckQaContext extends HandlerContext {
 }
 
 /**
- * - `clean`: the work item is `pr-open` and keeps `test` (exit 0).
+ * - `clean`: the work item is `awaiting-acceptance` and keeps `test` (exit 0).
  * - `retry`: the next QA attempt's input is written (exit 23).
  * - `fix-round`: the tasks are reopened, and the work item is `build` (exit 14).
  * - `deploy-again`: the work item is `deploying-test` (exit 22).
@@ -308,17 +309,8 @@ async function route(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow
   const images = await publish(ctx, item, n, report);
   await postReport(ctx, item, attempt, n, input, report, images);
 
-  if (report.verdict === "clean") {
-    const { web } = ctx.target.environments.test;
-    await ctx.forge.comment(
-      item.issueNumber,
-      [
-        `QA of \`${item.changeId}\` on \`test\` is clean: every scenario of the change passed on ${ctx.target.qa.viewports.join(" and ")}, at ${web}, which runs commit ${input.commit}, the default branch with this change merged in. The QA report is on the pull request.`,
-        `\`test\` stays with this work item until issue #${String(item.issueNumber)} closes, as merging its pull request does, or until it is stopped with \`/abort\`. Other work items wait for it until then.`,
-      ].join("\n\n"),
-    );
-    return { kind: "clean", workItem: await setWorkItemState(ctx.db, item.id, PR_OPEN, { from: QA }) };
-  }
+  // A clean run awaits the owner's acceptance, keeping `test`; AwaitAcceptance announces it (add-acceptance-release).
+  if (report.verdict === "clean") return { kind: "clean", workItem: await setWorkItemState(ctx.db, item.id, AWAITING_ACCEPTANCE, { from: QA }) };
 
   const label = classificationOf(attempt) ?? (await classify(ctx, item, attempt, n, report));
   const failures = failedScenarios(report);

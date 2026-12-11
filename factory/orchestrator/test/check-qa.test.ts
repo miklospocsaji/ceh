@@ -7,10 +7,11 @@
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DeployInput, QaInput, type DeployOutcome, type QaOutcome, type QaReport } from "@ceh/factory-artifacts";
-import { environmentStatus, findWorkItemByIssue, LedgerRecorder, listAttempts, listMessages, openAttempt, type WorkItemRow } from "@ceh/factory-ledger";
+import { environmentStatus, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, listMessages, openAttempt, type WorkItemRow } from "@ceh/factory-ledger";
 import { AttemptFailed, loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, describe, expect, it } from "vitest";
 import { init, success } from "../../roles/test/fake-session.ts";
+import { awaitAcceptance, type AwaitAcceptanceContext } from "../src/acceptance.ts";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { checkQa, MAX_SCREENSHOT_BYTES, qaMarker, type CheckQaContext, type CheckQaOutcome } from "../src/check-qa.ts";
 import { checkTest } from "../src/check-test.ts";
@@ -55,6 +56,18 @@ const PASSED: DeployOutcome = { passed: true, log: "ok\n" };
 function failCommentsOn(issueNumber: number): () => void {
   const original = f.forge.comment.bind(f.forge);
   f.forge.comment = (number, body) => (number === issueNumber ? Promise.reject(new Error("GitHub is down")) : original(number, body));
+  return () => {
+    f.forge.comment = original;
+  };
+}
+
+/** Posts the forge's comments on the issue or pull request, then fails, as a task that died just after would; returns the undo. */
+function failAfterCommentOn(number: number): () => void {
+  const original = f.forge.comment.bind(f.forge);
+  f.forge.comment = async (on, body) => {
+    await original(on, body);
+    if (on === number) throw new Error("the task died");
+  };
   return () => {
     f.forge.comment = original;
   };
@@ -156,6 +169,8 @@ async function check(steps: FakeStep[] = [], issueNumber = 40, store: CheckQaCon
   return outcome;
 }
 
+const acceptanceContext = (): AwaitAcceptanceContext => ({ db: f.db.pool, forge: f.forge, target: TARGET, store: f.store });
+
 const qaRows = async (issueNumber = 40) => qaAttempts(f.db.pool, (await current(issueNumber)).id);
 const storeFiles = (prefix: string): string[] => {
   try {
@@ -183,9 +198,9 @@ describe("CheckQA's recording, checks and retries (task 5.2)", { timeout: 60_000
   });
 
   it("a repeated CheckQA after the attempt was recorded records its messages once", async () => {
-    await inQa();
+    const { pr } = await inQa();
     await qaOutput(1, { outcome: { passed: true }, report: CLEAN });
-    const restore = failCommentsOn(40);
+    const restore = failCommentsOn(pr ?? 0);
     await expect(check()).rejects.toThrow("GitHub is down");
     restore();
     expect((await check()).kind).toBe("clean");
@@ -397,15 +412,15 @@ describe("CheckQA's publishing and clean path (task 5.3)", { timeout: 60_000 }, 
   it("Scenario: Repeated QA check posts the report once", async () => {
     const { pr } = await inQa();
     await qaOutput(1, { outcome: { passed: true }, report: { ...CLEAN, scenarios: [entry(SHOWN, "desktop", "pass", ["page-a.png"]), ...allPass().slice(1)] }, shots: [FAILING_SHOTS[0] ?? { viewport: "desktop", name: "page-a.png" }] });
-    // The first task dies after the report is posted, on the issue's comment.
-    const restore = failCommentsOn(40);
-    await expect(check()).rejects.toThrow("GitHub is down");
+    // The first task dies just after the report is posted.
+    const restore = failAfterCommentOn(pr ?? 0);
+    await expect(check()).rejects.toThrow("the task died");
     restore();
 
     expect((await check()).kind).toBe("clean");
 
     expect(commentsOn(pr ?? 0)).toHaveLength(1);
-    expect(commentsOn(40)).toHaveLength(1);
+    expect(commentsOn(40)).toHaveLength(0);
     // One folder, one file: the repeat reused what the first published.
     expect(storeFiles("qa-evidence")).toHaveLength(1);
   });
@@ -446,26 +461,91 @@ describe("CheckQA's publishing and clean path (task 5.3)", { timeout: 60_000 }, 
     expect(storeFiles("qa-evidence")).toHaveLength(FAILING_SHOTS.length);
   });
 
-  it("Scenario: Clean QA run is announced", async () => {
+  it("Scenario: Clean QA run keeps test for acceptance", async () => {
+    // add-acceptance-release task 4.1: CheckQA's clean path leaves the comment to AwaitAcceptance.
     const { pr, commit } = await inQa();
     await qaOutput(1, { outcome: { passed: true }, report: CLEAN });
 
     expect((await check()).kind).toBe("clean");
 
-    expect(await current()).toMatchObject({ state: "pr-open" });
+    expect(await current()).toMatchObject({ state: "awaiting-acceptance" });
     expect((await status()).holder?.issueNumber).toBe(40);
-    const comments = commentsOn(40);
-    expect(comments).toHaveLength(1);
-    for (const text of [WEB, commit, "clean", "/abort", "closes"]) expect(comments[0]?.body).toContain(text);
+    expect(commentsOn(40)).toHaveLength(0);
     expect(commentsOn(pr ?? 0)).toHaveLength(1);
     expect(commentsOn(pr ?? 0)[0]?.body).toContain("## QA of `add-thing-40`: clean");
+
+    await awaitAcceptance(acceptanceContext(), await current(), "acceptance-token");
+    const comments = commentsOn(40);
+    expect(comments).toHaveLength(1);
+    for (const text of [WEB, commit, "clean"]) expect(comments[0]?.body).toContain(text);
+    expect((await status()).holder?.issueNumber).toBe(40);
   });
 
-  it("posts no report when the work item has no pull request, and still announces the clean run", async () => {
+  it("posts no report when the work item has no pull request, and still awaits acceptance", async () => {
     await inQa(40, { pr: false });
     await qaOutput(1, { outcome: { passed: true }, report: CLEAN });
     expect((await check()).kind).toBe("clean");
+    expect(commentsOn(40)).toHaveLength(0);
+    expect(await current()).toMatchObject({ state: "awaiting-acceptance" });
+  });
+});
+
+describe("AwaitAcceptance (add-acceptance-release task 4.1)", { timeout: 60_000 }, () => {
+  /** A clean QA run of #40, checked, with the pull request open. */
+  async function cleanRun(): Promise<{ commit: string; pr: number }> {
+    const { commit, pr } = await inQa();
+    await qaOutput(1, { outcome: { passed: true }, report: CLEAN });
+    expect((await check()).kind).toBe("clean");
+    if (pr === undefined) throw new Error("no pull request");
+    return { commit, pr };
+  }
+
+  it("Scenario: Clean QA run asks for acceptance", async () => {
+    const { commit, pr } = await cleanRun();
+    const report = f.forge.issueComments(pr)[0];
+
+    // The token is stored before the comments: with GitHub down, the approval is open all the same.
+    const undo = failCommentsOn(40);
+    await expect(awaitAcceptance(acceptanceContext(), await current(), "first-token")).rejects.toThrow(/GitHub is down/);
+    undo();
+    const workItem = await current();
+    expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ kind: "acceptance", state: "open", taskToken: "first-token" });
+    expect(commentsOn(40)).toHaveLength(0);
+
+    // The state machine's retry of the task brings a new token, which replaces the dead one.
+    await awaitAcceptance(acceptanceContext(), workItem, "second-token");
+
+    expect(await current()).toMatchObject({ state: "awaiting-acceptance", reviewRounds: 0, qaRounds: 0 });
+    expect((await status()).holder?.issueNumber).toBe(40);
+    expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ kind: "acceptance", taskToken: "second-token" });
+    const onIssue = commentsOn(40);
+    const onPr = commentsOn(pr).slice(1);
+    expect(onIssue).toHaveLength(1);
+    expect(onPr).toHaveLength(1);
+    for (const body of [onIssue[0]?.body ?? "", onPr[0]?.body ?? ""]) {
+      for (const text of [WEB, commit, "Review rounds: 0", "QA rounds: 0", "`clean`", `https://forge.invalid/pull/${String(pr)}#issuecomment-${String(report?.id)}`, "Cost so far", "auth mode"]) {
+        expect(body, text).toContain(text);
+      }
+      expect(body).toContain(`Try it on ${WEB}. Reply \`/approve\` to release it, \`/revise\` with what to change, \`/question\` to ask about it, or close the pull request to reject it.`);
+    }
+  });
+
+  it("Scenario: Repeated acceptance comment is posted once", async () => {
+    const { pr } = await cleanRun();
+    const workItem = await current();
+
+    await awaitAcceptance(acceptanceContext(), workItem, "token-1");
+    await awaitAcceptance(acceptanceContext(), workItem, "token-2");
+
     expect(commentsOn(40)).toHaveLength(1);
+    expect(commentsOn(pr)).toHaveLength(2);
+    const { rows } = await f.db.pool.query("SELECT kind, state, task_token FROM approvals WHERE work_item_id = $1", [workItem.id]);
+    expect(rows).toEqual([{ kind: "acceptance", state: "open", task_token: "token-2" }]);
+  });
+
+  it("refuses a work item that does not await acceptance", async () => {
+    await inQa();
+    await expect(awaitAcceptance(acceptanceContext(), await current(), "token")).rejects.toThrow(/not awaiting-acceptance/);
   });
 });
 

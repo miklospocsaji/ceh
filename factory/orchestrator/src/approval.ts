@@ -249,9 +249,9 @@ export async function proposalCost(ctx: HandlerContext, workItem: WorkItemRow): 
   return stateCost(ctx, workItem, [PROPOSAL]);
 }
 
-/** Tokens, estimated cost and auth modes over the work item's attempts in the given states. */
-export async function stateCost(ctx: HandlerContext, workItem: WorkItemRow, states: readonly string[]): Promise<ProposalCost> {
-  const attempts = (await listAttempts(ctx.db, workItem.id)).filter((attempt) => states.includes(attempt.state));
+/** Tokens, estimated cost and auth modes over the work item's attempts in the given states; in every state when none are given. */
+export async function stateCost(ctx: Pick<HandlerContext, "db">, workItem: WorkItemRow, states?: readonly string[]): Promise<ProposalCost> {
+  const attempts = (await listAttempts(ctx.db, workItem.id)).filter((attempt) => states === undefined || states.includes(attempt.state));
   const ids = new Set(attempts.map((attempt) => attempt.id));
   const usage = (await listAttemptUsage(ctx.db, workItem.id)).filter((row) => ids.has(row.attemptId));
   const sum = (key: "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheCreationTokens") => usage.reduce((total, row) => total + row[key], 0);

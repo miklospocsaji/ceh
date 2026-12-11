@@ -4,7 +4,7 @@
  * the deploy fixture's bare remote, ledger, store and fake Step Functions client.
  */
 import { DeployInput } from "@ceh/factory-artifacts";
-import { environmentStatus, findWorkItemByIssue, LedgerRecorder } from "@ceh/factory-ledger";
+import { environmentStatus, findOpenApproval, findWorkItemByIssue, LedgerRecorder } from "@ceh/factory-ledger";
 import { ACQUIRED_OUTPUT, deployInputKey, deployOutcomeKey, qaMessagesKey, qaOutcomeKey, qaReportKey, synthOutcomeKey, TEST_ENVIRONMENT } from "@ceh/factory-orchestrator";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ import { createFakeRoleRunner, type FakeStep } from "../../orchestrator/test/fak
 import { BOT } from "../../orchestrator/test/work-item-fixture.ts";
 import { classified } from "../../orchestrator/test/build-harness.ts";
 import { changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "../../orchestrator/test/deploy-fixture.ts";
-import { ACQUIRE_TEST_FAILURE, CHECK_QA_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
+import { ACQUIRE_TEST_FAILURE, AWAIT_ACCEPTANCE_FAILURE, CHECK_QA_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
 
 const f = useDeployFixture("worker_test_deploy");
 
@@ -223,7 +223,32 @@ describe("factory-worker check-qa", { timeout: 60_000 }, () => {
     expect(code).toBe(WORKER_EXIT.ok);
     expect(out).toContain("clean");
     expect(f.tokens.successes.at(-1)).toEqual({ taskToken: "token-qa", output: JSON.stringify({ exitCode: 0, tasks: [] }) });
-    expect(await stateOf(40)).toBe("pr-open");
+    expect(await stateOf(40)).toBe("awaiting-acceptance");
+  });
+
+  it("await-acceptance stores its token as an acceptance approval, comments, and leaves the task paused (add-acceptance-release task 4.1)", async () => {
+    await inQa();
+    await f.store.put(qaMessagesKey(changeIdOf(40), 1), "");
+    await f.store.put(qaReportKey(changeIdOf(40), 1), JSON.stringify(CLEAN));
+    await f.store.put(qaOutcomeKey(changeIdOf(40), 1), JSON.stringify({ passed: true }));
+    await run(["check-qa", "--issue", "40"], { taskToken: "token-qa", ...EVIDENCE });
+    const before = f.tokens.successes.length;
+
+    const { code, out } = await run(["await-acceptance", "--issue", "40"], { taskToken: "token-acceptance" });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain("awaits the owner's acceptance");
+    const workItem = await findWorkItemByIssue(f.db.pool, TARGET.repository, 40);
+    expect(await findOpenApproval(f.db.pool, workItem?.id ?? "")).toMatchObject({ kind: "acceptance", taskToken: "token-acceptance" });
+    expect(f.tokens.successes).toHaveLength(before);
+    expect(f.tokens.failures).toEqual([]);
+    expect(f.forge.comments.filter((comment) => comment.issueNumber === 40).at(-1)?.body).toContain("Ready for acceptance");
+
+    // Without a token it refuses; when it fails, the task fails with a fixed cause.
+    expect((await run(["await-acceptance", "--issue", "40"])).code).toBe(WORKER_EXIT.invalid);
+    const failed = await run(["await-acceptance", "--issue", "41"], { taskToken: "token-x" });
+    expect(failed.code).not.toBe(WORKER_EXIT.ok);
+    expect(f.tokens.failures).toEqual([{ taskToken: "token-x", ...AWAIT_ACCEPTANCE_FAILURE }]);
   });
 
   it("answers 23 for a retry, with no tasks", async () => {

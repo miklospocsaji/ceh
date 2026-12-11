@@ -39,6 +39,9 @@ export {
 } from "./state-machine.ts";
 export type { BuildTaskConfig, Json, StateMachineDefinition, WorkerTaskConfig } from "./state-machine.ts";
 export { approve, approved, awaitApproval, cloudApprover, cloudReviser, escalateWorkItem, NotApplicable, proposalCost, stateCost } from "./approval.ts";
+export { acceptanceInstruction, acceptanceMarker, AWAITING_ACCEPTANCE, awaitAcceptance } from "./acceptance.ts";
+export type { AwaitAcceptanceContext } from "./acceptance.ts";
+export { acceptanceQuestionSession, lastQaReport } from "./acceptance-question.ts";
 export { readComplexity } from "./change-files.ts";
 export type { ComplexityReading } from "./change-files.ts";
 export type { ApproveContext, ApprovedContext, ApproveOutcome, Approver, AwaitApprovalContext, ReviseOutcome, Reviser, TaskTokens } from "./approval.ts";

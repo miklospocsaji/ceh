@@ -13,7 +13,7 @@ import { loadTarget, repositoryParts, TargetConfigError, type Target } from "@ce
  * The states this worker runs: one per state machine state (add-cloud-proposal-run, add-build-loop,
  * add-test-deploy, add-qa-explorer), and `command`, which the webhook starts for an owner command (add-owner-commands).
  */
-export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "review", "open-pr", "acquire-test", "prepare-test", "check-test", "check-qa", "escalate"] as const;
+export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "review", "open-pr", "acquire-test", "prepare-test", "check-test", "check-qa", "await-acceptance", "escalate"] as const;
 export type WorkerState = (typeof WORKER_STATES)[number];
 
 export const USAGE = [
@@ -34,6 +34,7 @@ export const USAGE = [
   "  prepare-test --issue <n>",
   "  check-test --issue <n>",
   "  check-qa --issue <n>                (the task token in FACTORY_TASK_TOKEN)",
+  "  await-acceptance --issue <n>        (the task token in FACTORY_TASK_TOKEN)",
   `  escalate --issue <n> --reason <${ESCALATION_REASONS.join("|")}>`,
   "",
 ].join("\n");
@@ -55,6 +56,7 @@ const OPTIONS: Record<WorkerState, Partial<Record<OptionName, "optional" | "requ
   "prepare-test": {},
   "check-test": {},
   "check-qa": {},
+  "await-acceptance": {},
   escalate: { reason: "required" },
 };
 type OptionName = "execution" | "comment" | "reason" | "task" | "kind" | "closed" | "resume";

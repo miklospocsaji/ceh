@@ -110,7 +110,7 @@ function changed(whatChanged: string | undefined): string[] {
 const count = (n: number): string => n.toLocaleString("en-US");
 
 /** `3,000 tokens (input 2,000, output 1,000, cache read 0, cache write 0), about $0.75 estimated, auth mode `api-key``. */
-function costLine(cost: ProposalCost): string {
+export function costLine(cost: ProposalCost): string {
   const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = cost.tokens;
   const total = inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens;
   const usd = cost.usd > 0 && cost.usd < 0.01 ? cost.usd.toFixed(4) : cost.usd.toFixed(2);

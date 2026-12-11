@@ -48,6 +48,7 @@ import {
   freeTest,
   approve,
   approved,
+  awaitAcceptance,
   awaitApproval,
   changeFileReader,
   cloudReviser,
@@ -101,6 +102,8 @@ export const ADOPT_FAILURE = { error: "factory.AdoptFailed", cause: "The intake 
 export const REVIEW_FAILURE = { error: "factory.ReviewFailed", cause: "The review worker task failed; see its log." } as const;
 /** What CheckQA reports with SendTaskFailure: fixed text, never an error's message (add-qa-explorer). */
 export const CHECK_QA_FAILURE = { error: "factory.CheckQaFailed", cause: "The check-qa worker task failed; see its log." } as const;
+/** What AwaitAcceptance reports with SendTaskFailure: fixed text, never an error's message (add-acceptance-release). */
+export const AWAIT_ACCEPTANCE_FAILURE = { error: "factory.AwaitAcceptanceFailed", cause: "The await-acceptance worker task failed; see its log." } as const;
 /** What AcquireTest reports with SendTaskFailure: fixed text, never an error's message. */
 export const ACQUIRE_TEST_FAILURE = { error: "factory.AcquireTestFailed", cause: "The acquire-test worker task failed; see its log." } as const;
 
@@ -111,6 +114,7 @@ const TOKEN_STATES: Partial<Record<WorkerState, { error: string; cause: string }
   review: REVIEW_FAILURE,
   "acquire-test": ACQUIRE_TEST_FAILURE,
   "check-qa": CHECK_QA_FAILURE,
+  "await-acceptance": AWAIT_ACCEPTANCE_FAILURE,
 };
 
 export type WorkerIdentity = GitIdentity;
@@ -279,6 +283,13 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
     }
     case "check-qa":
       return runCheckQa(args, deps, token);
+    case "await-acceptance": {
+      if (token === undefined) throw new InvalidInput(`await-acceptance needs the task token in ${ENV.taskToken}`);
+      const workItem = await requireWorkItem(deps, issueNumber);
+      await awaitAcceptance({ db, forge, target, store: deps.store }, workItem, token.value);
+      deps.out(`factory-worker: await-acceptance for ${issue}: work item ${workItem.changeId} awaits the owner's acceptance\n`);
+      return WORKER_EXIT.ok;
+    }
     case "check-test": {
       const workItem = await requireWorkItem(deps, issueNumber);
       const outcome = await checkTest(
