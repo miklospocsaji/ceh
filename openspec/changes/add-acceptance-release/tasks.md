@@ -101,7 +101,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 7. Commands and resuming
 
-- [ ] 7.1 Write failing tests, then `releasing` in the busy states, `/status` at acceptance and in Release, `/abort` at acceptance, and the replies for `released` and `rejected`. Verify with the scenarios:
+- [x] 7.1 Write failing tests, then `releasing` in the busy states, `/status` at acceptance and in Release, `/abort` at acceptance, and the replies for `released` and `rejected`. Verify with the scenarios:
   - Command while releasing gets the busy reply
   - Status at acceptance
   - Status while releasing

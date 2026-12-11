@@ -25,6 +25,7 @@ import { escalateWith } from "./escalation.ts";
 import type { HandlerContext } from "./handler.ts";
 import { approvedHead, requireHolder } from "./prepare-test.ts";
 import { releasePullRequest } from "./release-pull-request.ts";
+import { recordReleaseStep } from "./release-step.ts";
 
 /** How long Merge waits for the target's checks, from the archive commit's time. */
 export const MERGE_WAIT_LIMIT_MS = 60 * 60_000;
@@ -52,7 +53,7 @@ export async function merge(ctx: MergeContext, item: WorkItemRow): Promise<Merge
   const release = await releasePullRequest(ctx, ctx.repo, item);
   const pr = release.kind === "hand-merged" ? (release.followUp ?? (release.active ? undefined : release.pr)) : release.pr;
   if (pr === undefined) throw new NotApplicable(`pull request #${String(release.pr.number)} of ${item.changeId} was merged by hand, and Archive has not opened its follow-up`);
-  if (pr.merged) return { kind: "merged", workItem: item, commit: pr.mergeCommitSha ?? "" };
+  if (pr.merged) return merged(ctx, item, pr.mergeCommitSha ?? "");
 
   await git(ctx.repo, "fetch", "--quiet", "origin", `+refs/heads/${pr.headRef}:refs/remotes/origin/${pr.headRef}`);
   const head = pr.headSha;
@@ -79,13 +80,17 @@ export async function merge(ctx: MergeContext, item: WorkItemRow): Promise<Merge
   const waiting = verdicts.filter((verdict) => verdict.state !== "success");
   if (waiting.length > 0) {
     const archivedAt = Number(await git(ctx.repo, "log", "-1", "--format=%ct", head)) * 1000;
-    if (ctx.now() - archivedAt <= MERGE_WAIT_LIMIT_MS) return { kind: "wait", workItem: item, waitingFor: waiting.map((verdict) => verdict.name) };
+    if (ctx.now() - archivedAt <= MERGE_WAIT_LIMIT_MS) {
+      const checks = waiting.map((verdict) => verdict.name);
+      await recordReleaseStep(ctx.db, item, { step: "waiting-for-checks", checks });
+      return { kind: "wait", workItem: item, waitingFor: checks };
+    }
     return escalate(ctx, item, checkBody(item, pr, head, waiting, "timed out"), `the checks ${waiting.map((verdict) => verdict.name).join(", ")} did not succeed within 60 minutes`);
   }
 
   try {
-    const merged = await ctx.forge.mergePullRequest(pr.number, { sha: head, title: `Merge #${String(pr.number)}: ${item.changeId}` });
-    return { kind: "merged", workItem: item, commit: merged.sha };
+    const done = await ctx.forge.mergePullRequest(pr.number, { sha: head, title: `Merge #${String(pr.number)}: ${item.changeId}` });
+    return await merged(ctx, item, done.sha);
   } catch (error) {
     if (!(error instanceof ForgeError && error.status !== undefined && REFUSED.includes(error.status))) throw error;
     return escalate(
@@ -99,6 +104,11 @@ export async function merge(ctx: MergeContext, item: WorkItemRow): Promise<Merge
       `the forge refused the merge: ${error.message}`,
     );
   }
+}
+
+async function merged(ctx: MergeContext, item: WorkItemRow, commit: string): Promise<MergeOutcome> {
+  await recordReleaseStep(ctx.db, item, { step: "merged", commit });
+  return { kind: "merged", workItem: item, commit };
 }
 
 function checkBody(item: WorkItemRow, pr: PullRequestStatus, head: string, verdicts: CheckVerdict[], how: "failed" | "timed out"): string {

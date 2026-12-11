@@ -1087,6 +1087,23 @@ export async function holdEnvironment(db: Db, environmentId: string, workItemId:
  * Frees the environment if the work item holds it, and takes the work item off its queue. For a
  * work item that neither holds nor waits it changes nothing, so every stop can call it.
  */
+/** One event of a work item: what a step did, for `/status` (add-acceptance-release: the release step). */
+export interface EventRow {
+  kind: string;
+  data: unknown;
+  at: Date;
+}
+
+export async function recordEvent(db: Db, workItemId: string, kind: string, data: unknown): Promise<void> {
+  await db.query("INSERT INTO events (work_item_id, at, kind, data) VALUES ($1, clock_timestamp(), $2, $3::jsonb)", [workItemId, kind, JSON.stringify(data)]);
+}
+
+/** The work item's latest event of `kind`; undefined if it has none. */
+export async function latestEvent(db: Db, workItemId: string, kind: string): Promise<EventRow | undefined> {
+  const { rows } = await db.query<{ kind: string; data: unknown; at: Date }>("SELECT kind, data, at FROM events WHERE work_item_id = $1 AND kind = $2 ORDER BY at DESC, id DESC LIMIT 1", [workItemId, kind]);
+  return rows[0];
+}
+
 /** Takes the work item out of the environment's queue, keeping it the holder if it is; whether it waited. */
 export async function leaveEnvironmentQueue(db: Db, environmentId: string, workItemId: string): Promise<boolean> {
   const left = await db.query("DELETE FROM environment_queue WHERE environment_id = $1 AND work_item_id = $2", [environmentId, workItemId]);

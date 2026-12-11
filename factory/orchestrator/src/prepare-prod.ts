@@ -18,6 +18,7 @@ import { deployInputKey, deployNextKey, deployNumberOf } from "./deploy-io.ts";
 import type { HandlerContext, Transition } from "./handler.ts";
 import { openDeployAttempt, requireHolder } from "./prepare-test.ts";
 import { releasePullRequest, type ReleasePullRequest } from "./release-pull-request.ts";
+import { recordReleaseStep } from "./release-step.ts";
 
 export interface PrepareProdContext extends HandlerContext {
   store: ArtifactStore;
@@ -63,5 +64,6 @@ export async function prepareProd(ctx: PrepareProdContext, item: WorkItemRow): P
   const input: DeployInput = { target: ctx.target.name, changeId: item.changeId, deploy, environment: "prod", branch: defaultBranch, commit: head, cloneUrl: ctx.cloneUrl };
   await ctx.store.put(deployInputKey(item.changeId, deploy), `${JSON.stringify(input, null, 2)}\n`);
   await ctx.store.put(deployNextKey(item.changeId), `${JSON.stringify({ deploy })}\n`);
+  await recordReleaseStep(ctx.db, item, { step: "deploying-production", deploy, commit: head });
   return { kind: "advance", workItem: item };
 }

@@ -43,6 +43,16 @@ export function busyReply(state: string, command: Command): string {
   return `${quote(command)}\n\n\`${state}\` is running, so your \`/${command.written}\` was not applied and is not kept. Send it again when the factory asks for your approval.`;
 }
 
+/**
+ * A command on a `released` or `rejected` work item (add-acceptance-release): it is done, and a new
+ * issue starts new work.
+ */
+export function doneReply(command: Command, workItem: WorkItemRow): string {
+  const done = workItem.state === "released" ? "is released: its change is merged and deployed to production" : "is rejected: its pull request was closed without a merge";
+  const why = command.verb === "revise" || command.verb === "resume" ? " It does not change or resume: open a new issue that says what you want, and label it `factory`." : " Nothing awaits approval.";
+  return `${quote(command)}\n\nThe work item \`${workItem.changeId}\` ${done}, so your \`/${command.written}\` was not applied.${why} A new issue starts new work.`;
+}
+
 /** The states a work item stops in; `/resume` continues it from there. */
 const STOPPED: readonly string[] = ["aborted", "escalated"];
 
@@ -287,11 +297,15 @@ export interface StatusFigures {
   costUsd: number;
   /** The target's `test` environment: the work item holds it, with the web URL, or waits behind its holder (add-test-deploy). */
   test?: { holds: true; web: string; issueNumber: number } | { holds: false; holder: number | undefined; position: number };
+  /** The acceptance revisions so far and their limit, once the work item has reached acceptance (add-acceptance-release). */
+  revisions?: { done: number; limit: number };
+  /** Once released: the production web URL and the deployed commit. */
+  production?: { web: string; commit: string };
 }
 
 export function statusReply(figures: StatusFigures | undefined): string {
   if (figures === undefined) return "This issue has no factory work item. Labelling it `factory` starts one.";
-  const { changeId, state, step, tasks, reviewRounds, qa, limit, attempts, costUsd, test } = figures;
+  const { changeId, state, step, tasks, reviewRounds, qa, limit, attempts, costUsd, test, revisions, production } = figures;
   return [
     `Status of \`${changeId}\`:`,
     "",
@@ -300,8 +314,10 @@ export function statusReply(figures: StatusFigures | undefined): string {
     `- Tasks: ${tasks === undefined ? "no plan yet" : `${String(tasks.done)} of ${String(tasks.total)} tasks done`}`,
     `- Review: ${String(reviewRounds.done)} of ${String(reviewRounds.limit)} review rounds`,
     `- QA: ${String(qa.rounds)} of ${String(qa.limit)} QA rounds, ${qa.verdict === undefined ? "no QA report yet" : `last QA verdict: \`${qa.verdict}\``}`,
+    ...(revisions === undefined ? [] : [`- Acceptance: ${String(revisions.done)} of ${String(revisions.limit)} revisions`]),
     ...(limit === undefined ? [] : [`- Last failure: ${limit}`]),
     ...(test === undefined ? [] : [`- Test: ${testLine(test)}`]),
+    ...(production === undefined ? [] : [`- Production: ${production.web}, at commit ${production.commit}`]),
     `- Attempts: ${String(attempts)} ${attempts === 1 ? "attempt" : "attempts"}`,
     `- Estimated cost so far: $${costUsd.toFixed(2)}`,
     "",
@@ -311,7 +327,7 @@ export function statusReply(figures: StatusFigures | undefined): string {
 
 function testLine(test: NonNullable<StatusFigures["test"]>): string {
   if (test.holds) {
-    return `this work item holds \`test\`, at ${test.web}. It is freed when issue #${String(test.issueNumber)} closes, as merging its pull request does, or with \`/abort\`.`;
+    return `this work item holds \`test\`, at ${test.web}. It is freed once the work item is released or rejected, when issue #${String(test.issueNumber)} closes with its pull request unmerged, or with \`/abort\`.`;
   }
   const behind = test.position > 1 ? `, number ${String(test.position)} in the queue` : "";
   return test.holder === undefined ? `waits for \`test\`${behind}; it is being handed over.` : `waits for \`test\`${behind}: #${String(test.holder)} holds \`test\`.`;
@@ -327,6 +343,12 @@ function waitsFor(state: string): string {
       return "The factory waits for your review of the pull request.";
     case "awaiting-test":
       return "Nothing waits for you: the work item waits for `test`, and is deployed once it gets it.";
+    case "awaiting-acceptance":
+      return "The factory waits for your acceptance: try the change on `test`, then reply `/approve` to release it, `/revise` or `/question`, or close the pull request to reject it.";
+    case "released":
+      return "Nothing waits for you: the change is released. A new issue starts new work.";
+    case "rejected":
+      return "Nothing waits for you: the work item is rejected. A new issue starts new work.";
     case "escalated":
       return "The factory waits for you: the work item is escalated. Reply `/resume` to continue it.";
     case "aborted":

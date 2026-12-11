@@ -11,6 +11,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { APPROVAL_OUTPUT, cloudApprover, cloudReviser } from "../src/approval.ts";
 import { handleCommand, type CommandContext } from "../src/commands/handle.ts";
+import { recordReleaseStep, type ReleaseStep } from "../src/release-step.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
 import { FakeEcsTasks, FakeExecutions } from "./fake-executions.ts";
@@ -140,6 +141,149 @@ describe("/question at acceptance (task 4.4)", { timeout: 60_000 }, () => {
     expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ kind: "acceptance", state: "open", taskToken: TOKEN });
     expect((await current()).state).toBe("awaiting-acceptance");
     expect((await listAttempts(f.db.pool, workItem.id)).at(-1)).toMatchObject({ state: "acceptance-question", role: "reviewer", outcome: "succeeded" });
+    expect(f.tokens.successes).toEqual([]);
+  });
+});
+
+describe("commands at acceptance, in Release and after it (task 7.1)", { timeout: 60_000 }, () => {
+  /** An applied acceptance `/revise`, as the ledger records one. */
+  async function revisedOnce(workItem: WorkItemRow): Promise<void> {
+    await f.db.pool.query(
+      "INSERT INTO comments (work_item_id, repository, issue_number, github_comment_id, author, verb, body, outcome, state_met) VALUES ($1, $2, $3, 9001, $4, 'revise', '/revise bigger', 'applied', 'awaiting-acceptance')",
+      [workItem.id, TARGET.repository, workItem.issueNumber, OWNER],
+    );
+  }
+
+  it("Scenario: Command while releasing gets the busy reply", async () => {
+    const workItem = await awaitingAcceptance();
+    await f.db.pool.query("UPDATE work_items SET state = 'releasing' WHERE id = $1", [workItem.id]);
+
+    const outcome = await command("/revise rename the button");
+
+    expect(outcome.outcome).toBe("busy");
+    expect(repliesOn()).toEqual([expect.stringContaining("`releasing` is running, so your `/revise` was not applied and is not kept")]);
+    expect(await current()).toMatchObject({ state: "releasing" });
+    expect(executions.stops).toEqual([]);
+  });
+
+  it("Scenario: Status at acceptance", async () => {
+    const workItem = await awaitingAcceptance();
+    await revisedOnce(workItem);
+    await f.db.pool.query("INSERT INTO attempts (work_item_id, state, role, n, outcome, result, ended_at) VALUES ($1, 'qa', 'qa-explorer', 1, 'succeeded', $2, now())", [workItem.id, JSON.stringify({ verdict: "clean" })]);
+
+    await command("/status");
+
+    const [reply] = repliesOn();
+    expect(reply).toContain("`awaiting-acceptance`");
+    expect(reply).toContain("1 of 5 revisions");
+    expect(reply).toContain("last QA verdict: `clean`");
+    expect(reply).toContain(TARGET.environments.test.web);
+    expect(reply).toMatch(/waits for your acceptance/);
+  });
+
+  it("Scenario: Status while releasing", async () => {
+    const workItem = await awaitingAcceptance();
+    await f.db.pool.query("UPDATE work_items SET state = 'releasing' WHERE id = $1", [workItem.id]);
+    await recordReleaseStep(f.db.pool, workItem, { step: "waiting-for-checks", checks: ["check"] });
+
+    await command("/status");
+
+    const [reply] = repliesOn();
+    expect(reply).toContain("`releasing`");
+    expect(reply).toMatch(/Current step: waiting for `check`/);
+    expect(reply).toMatch(/Nothing waits for you/);
+  });
+
+  it("names each release step, and the production commit once released", async () => {
+    const workItem = await awaitingAcceptance();
+    await f.db.pool.query("UPDATE work_items SET state = 'releasing' WHERE id = $1", [workItem.id]);
+    const steps: [ReleaseStep, RegExp][] = [
+      [{ step: "archive" }, /Current step: archiving the change/],
+      [{ step: "merged", commit: "a".repeat(40) }, /Current step: merged at aaaaaaa/],
+      [{ step: "deploying-production", deploy: 3, commit: "b".repeat(40) }, /Current step: deploying production .*bbbbbbb/],
+    ];
+    for (const [step, expected] of steps) {
+      f.forge.comments.length = 0;
+      await recordReleaseStep(f.db.pool, workItem, step);
+      await command("/status");
+      expect(repliesOn()[0]).toMatch(expected);
+    }
+
+    await f.db.pool.query("INSERT INTO attempts (work_item_id, state, role, n, outcome, result, ended_at) VALUES ($1, 'releasing', 'deploy', 1, 'succeeded', $2, now())", [workItem.id, JSON.stringify({ commit: "c".repeat(40) })]);
+    await f.db.pool.query("UPDATE work_items SET state = 'released' WHERE id = $1", [workItem.id]);
+    f.forge.comments.length = 0;
+    await command("/status");
+    const [reply] = repliesOn();
+    expect(reply).toContain(`Production: ${TARGET.environments.prod.web}, at commit ${"c".repeat(40)}`);
+    expect(reply).toMatch(/the change is released/);
+  });
+
+  it("Scenario: Abort at acceptance frees test", async () => {
+    await awaitingAcceptance(40);
+    await reviewedWorkItem(f, 41);
+    await f.db.pool.query("UPDATE work_items SET execution_arn = $2 WHERE issue_number = $1", [41, executionOf(41)]);
+    await acquireTestState({ db: f.db.pool, forge: f.forge, target: TARGET, taskTokens: f.tokens }, await current(41), "token-41");
+    f.forge.comments.length = 0;
+
+    const outcome = await command("/abort");
+
+    expect(outcome.outcome).toBe("applied");
+    expect(executions.stops.map((stop) => stop.executionArn)).toEqual([executionOf(40)]);
+    const { rows } = await f.db.pool.query<{ kind: string; outcome: string }>("SELECT kind, outcome FROM approvals WHERE work_item_id = $1", [(await current(40)).id]);
+    expect(rows).toEqual([{ kind: "acceptance", outcome: "aborted" }]);
+    expect(await current(40)).toMatchObject({ state: "aborted", stoppedIn: "awaiting-acceptance" });
+    expect((await status()).holder?.issueNumber).toBe(41);
+  });
+
+  it("Scenario: Abort with nothing running is answered", async () => {
+    for (const [issueNumber, state] of [
+      [40, "aborted"],
+      [41, "escalated"],
+      [42, "released"],
+    ] as const) {
+      const item = await reviewedWorkItem(f, issueNumber);
+      await f.db.pool.query("UPDATE work_items SET state = $2, execution_arn = $3 WHERE id = $1", [item.id, state, executionOf(issueNumber)]);
+    }
+    f.forge.addIssue({ number: 43, title: "Rejected" });
+    const rejected = await reviewedWorkItem(f, 43);
+    await f.db.pool.query("UPDATE work_items SET state = 'rejected', execution_arn = $2 WHERE id = $1", [rejected.id, executionOf(43)]);
+    f.forge.addIssue({ number: 44, title: "pr-open, not holding test" });
+    const open = await reviewedWorkItem(f, 44);
+    await f.db.pool.query("UPDATE work_items SET execution_arn = $2 WHERE id = $1", [open.id, executionOf(44)]);
+    f.forge.addIssue({ number: 45, title: "No work item" });
+
+    for (const issueNumber of [40, 41, 42, 43, 44, 45]) {
+      const before = (await findWorkItemByIssue(f.db.pool, TARGET.repository, issueNumber))?.state;
+      const outcome = await command("/abort", issueNumber);
+      expect(outcome.outcome).toBe("refused");
+      expect(repliesOn(issueNumber)).toEqual([expect.stringMatching(/Nothing runs/)]);
+      expect((await findWorkItemByIssue(f.db.pool, TARGET.repository, issueNumber))?.state).toBe(before);
+    }
+    expect(executions.stops).toEqual([]);
+  });
+
+  it("Scenario: Revise after release is answered", async () => {
+    const workItem = await awaitingAcceptance();
+    await f.db.pool.query("UPDATE work_items SET state = 'released' WHERE id = $1", [workItem.id]);
+
+    const outcome = await command("/revise make it blue");
+
+    expect(outcome.outcome).toBe("refused");
+    const [reply] = repliesOn();
+    expect(reply).toMatch(/is released/);
+    expect(reply).toMatch(/new issue/);
+    expect(await current()).toMatchObject({ state: "released" });
+  });
+
+  it("answers /approve and /question after a rejection as done", async () => {
+    const workItem = await awaitingAcceptance();
+    await f.db.pool.query("UPDATE work_items SET state = 'rejected' WHERE id = $1", [workItem.id]);
+
+    for (const verb of ["/approve", "/question why?"]) {
+      f.forge.comments.length = 0;
+      expect((await command(verb)).outcome).toBe("refused");
+      expect(repliesOn()).toEqual([expect.stringMatching(/is rejected/)]);
+    }
     expect(f.tokens.successes).toEqual([]);
   });
 });

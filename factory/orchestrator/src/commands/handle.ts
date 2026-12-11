@@ -76,6 +76,7 @@ import { answerQuestion, type PendingQuestion } from "./question.ts";
 import {
   abortedReply,
   busyReply,
+  doneReply,
   helpReply,
   issueClosedComment,
   localRunReply,
@@ -241,7 +242,7 @@ export function requireTaskTokens(ctx: Pick<CommandContext, "taskTokens">): Task
 /** Who closed an approval when the issue was closed: no login is known, so a fixed name. */
 const CLOSED_BY = "issue-closed";
 /** The states with nothing to stop: the work item has stopped, or its pull request is open. */
-const NOT_RUNNING: readonly string[] = ["aborted", "escalated", "pr-open"];
+const NOT_RUNNING: readonly string[] = ["aborted", "escalated", "pr-open", "released", "rejected"];
 
 function isRunning(workItem: WorkItemRow): boolean {
   return !NOT_RUNNING.includes(workItem.state);
@@ -308,7 +309,9 @@ function requireAws(ctx: ClosedContext): { executions: Executions; ecsTasks: Ecs
 }
 
 /** The states in which a role runs, so a command that needs the owner's turn is busy. */
-const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing", "deploying-test", "qa"];
+const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing", "deploying-test", "qa", "releasing"];
+/** The final states (add-acceptance-release): nothing awaits, runs or resumes, and a new issue starts new work. */
+const DONE: readonly string[] = ["released", "rejected"];
 /** Waiting for the target's `test` environment: nothing awaits the owner, and the reply names the holder. */
 const AWAITING_TEST = "awaiting-test";
 /** The commands the busy reply covers; the others have their own answer in a running state. */
@@ -391,6 +394,7 @@ async function decide(ctx: CommandContext, command: Command, workItem: WorkItemR
 
   const state = workItem?.state;
   if (state !== undefined && RUNNING.includes(state) && BUSY_VERBS.includes(verb)) return { outcome: "busy", reply: busyReply(state, command) };
+  if (state !== undefined && DONE.includes(state) && BUSY_VERBS.includes(verb) && workItem !== undefined) return { outcome: "refused", reply: doneReply(command, workItem) };
   if (state === AWAITING_TEST && BUSY_VERBS.includes(verb) && workItem !== undefined) {
     const { holder } = await environmentStatus(ctx.db, ctx.target.repository, TEST_ENVIRONMENT);
     return { outcome: "refused", reply: waitingForTestReply(command, workItem, holder?.issueNumber) };

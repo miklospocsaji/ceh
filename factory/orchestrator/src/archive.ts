@@ -33,6 +33,7 @@ import { FACTORY_GIT_IDENTITY, type GitIdentity } from "./git.ts";
 import type { HandlerContext, Transition } from "./handler.ts";
 import { approvedHead, requireHolder } from "./prepare-test.ts";
 import { followUpBranch, releasePullRequest } from "./release-pull-request.ts";
+import { recordReleaseStep } from "./release-step.ts";
 
 export const RELEASING = "releasing";
 
@@ -69,6 +70,7 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
 export async function archive(ctx: ArchiveContext, item: WorkItemRow): Promise<Transition> {
   if (item.state !== RELEASING) throw new NotApplicable(`work item ${item.changeId} is ${item.state}, not releasing`);
   await requireHolder(ctx, item);
+  await recordReleaseStep(ctx.db, item, { step: "archive" });
   const release = await releasePullRequest(ctx, ctx.repo, item);
   if (release.kind === "factory-merged") return { kind: "advance", workItem: item };
   if (release.kind === "hand-merged") {
