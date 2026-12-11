@@ -80,6 +80,7 @@ describe("PrepareTest", { timeout: 60_000 }, () => {
       target: TARGET.name,
       changeId: changeIdOf(40),
       deploy: 1,
+      environment: "test",
       branch: TEST_BRANCH,
       commit: pushed,
       cloneUrl: CLONE_URL,

@@ -15,10 +15,12 @@ describe("DeployNext", () => {
 });
 
 describe("DeployInput", () => {
-  const input = { target: "vocab", changeId: "add-word-lists", deploy: 1, branch: "test", commit: COMMIT, cloneUrl: "https://github.com/owner/vocab.git" };
+  const input = { target: "vocab", changeId: "add-word-lists", deploy: 1, environment: "test", branch: "test", commit: COMMIT, cloneUrl: "https://github.com/owner/vocab.git" };
 
-  it("holds the target, the change, the deploy, the pushed commit and the clone URL", () => {
+  it("holds the target, the change, the deploy, its environment, the pushed commit and the clone URL", () => {
     expect(DeployInput.parse(input)).toEqual(input);
+    const prod = { ...input, environment: "prod", branch: "master" };
+    expect(DeployInput.parse(prod)).toEqual(prod);
   });
 
   it.each([
@@ -26,6 +28,8 @@ describe("DeployInput", () => {
     ["a target that is not a name", { ...input, target: "../vocab" }],
     ["an unknown key, such as an account", { ...input, account: "100159507559" }],
     ["no clone URL", { ...input, cloneUrl: "" }],
+    ["no environment", { ...input, environment: undefined }],
+    ["an environment that is neither test nor prod", { ...input, environment: "staging" }],
   ])("refuses %s", (_name, value) => {
     expect(DeployInput.safeParse(value).success).toBe(false);
   });

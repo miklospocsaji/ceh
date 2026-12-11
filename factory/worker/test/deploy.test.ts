@@ -1,7 +1,7 @@
 // `factory-deploy --change <id>` (add-test-deploy task 3.4; design.md, "The deployer task"), with
 // a fake `cdk`, fake STS and CloudFormation clients, the trimmed vocab assembly and an FsStore.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AssumeRoleCommand } from "@aws-sdk/client-sts";
@@ -68,8 +68,9 @@ function fake(options: { statuses?: (string | undefined)[]; cdk?: CdkRun; env?: 
   return { deps, events, cdkCalls, out, err };
 }
 
-async function prepare(withAssembly = true): Promise<void> {
-  const input: DeployInput = { target: "vocab", changeId: CHANGE_ID, deploy: 1, branch: "test", commit: COMMIT, cloneUrl: "https://github.com/miklospocsaji/vocab.git" };
+async function prepare(withAssembly = true, environment: DeployInput["environment"] = "test"): Promise<void> {
+  const branch = environment === "prod" ? "master" : "test";
+  const input: DeployInput = { target: "vocab", changeId: CHANGE_ID, deploy: 1, environment, branch, commit: COMMIT, cloneUrl: "https://github.com/miklospocsaji/vocab.git" };
   await store.put(deployInputKey(CHANGE_ID, 1), JSON.stringify(input));
   await store.put(deployNextKey(CHANGE_ID), JSON.stringify({ deploy: 1 }));
   if (withAssembly) await putAssembly(FIXTURE);
@@ -119,6 +120,42 @@ describe("factory-deploy", () => {
     const passed = await outcome();
     expect(passed.passed).toBe(true);
     expect(passed.log).toContain("VocabApp-test");
+  });
+
+  it("Scenario: Test stack in a production deploy is refused", async () => {
+    // The fixture is vocab's test assembly: it holds VocabApp-test only.
+    await prepare(true, "prod");
+    const f = fake();
+
+    expect(await deploy(f)).toBe(DEPLOY_EXIT.ok);
+
+    expect(f.cdkCalls).toEqual([]);
+    expect(f.events.filter((event) => event.startsWith("status"))).toEqual([]);
+    const refused = await outcome();
+    expect(refused.passed).toBe(false);
+    expect(refused.reason).toBe("assembly-refused");
+    expect(refused.detail).toContain("VocabApp-test");
+    expect(refused.detail).toContain("VocabApp-prod");
+  });
+
+  it("deploys a production assembly against the prod stacks only", async () => {
+    // The fixture renamed to VocabApp-prod, as `pnpm infra:synth --env prod` names it (task 1.3).
+    const dir = join(tmp, "prod-assembly");
+    cpSync(FIXTURE, dir, { recursive: true });
+    for (const file of readdirSync(dir).filter((name) => name.startsWith("VocabApp-test."))) {
+      const renamed = join(dir, file.replace("VocabApp-test", "VocabApp-prod"));
+      writeFileSync(renamed, readFileSync(join(dir, file), "utf8").replaceAll("VocabApp-test", "VocabApp-prod"));
+      rmSync(join(dir, file));
+    }
+    for (const file of ["manifest.json", "tree.json"]) writeFileSync(join(dir, file), readFileSync(join(dir, file), "utf8").replaceAll("VocabApp-test", "VocabApp-prod"));
+    await prepare(false, "prod");
+    await putAssembly(dir);
+    const f = fake({ cdk: () => Promise.resolve({ ok: true, log: "✅  VocabApp-prod\n" }) });
+
+    expect(await deploy(f)).toBe(DEPLOY_EXIT.ok);
+
+    expect(f.events).toEqual(["status VocabApp-prod none", expect.stringMatching(/^cdk deploy --app \S+ VocabApp-prod --require-approval never --no-notices$/)]);
+    expect((await outcome()).passed).toBe(true);
   });
 
   it("Scenario: Deploy after an abort waits for the stack", async () => {

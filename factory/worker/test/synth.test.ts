@@ -21,6 +21,7 @@ const out = process.argv[2];
 mkdirSync(out, { recursive: true });
 writeFileSync(out + "/manifest.json", JSON.stringify({ version: readFileSync("VERSION", "utf8").trim() }));
 writeFileSync(out + "/env.json", JSON.stringify(Object.keys(process.env)));
+writeFileSync(out + "/environment.txt", process.argv[3] ?? "none");
 if (readFileSync("VERSION", "utf8").includes("broken")) { console.error("synth: the stack does not compile"); process.exit(1); }
 console.log("synthesised");
 `;
@@ -45,7 +46,11 @@ function commit(version: string): string {
 function target(): Target {
   return testTarget({
     commands: { ...testTarget().commands, install: "node install.mjs" },
-    environments: { ...testTarget().environments, test: { ...testTarget().environments.test, synth: "node synth.mjs {out}" } },
+    environments: {
+      ...testTarget().environments,
+      test: { ...testTarget().environments.test, synth: "node synth.mjs {out} test" },
+      prod: { ...testTarget().environments.prod, synth: "node synth.mjs {out} prod" },
+    },
   });
 }
 
@@ -70,8 +75,9 @@ async function synth(env: Record<string, string | undefined> = {}, argv = ["--ch
   return { code, out: out.join(""), err: err.join("") };
 }
 
-async function prepare(deploy: number, commitSha: string): Promise<void> {
-  const input: DeployInput = { target: "vocab", changeId: CHANGE_ID, deploy, branch: "test", commit: commitSha, cloneUrl: remote };
+async function prepare(deploy: number, commitSha: string, environment: DeployInput["environment"] = "test"): Promise<void> {
+  const branch = environment === "prod" ? "master" : "test";
+  const input: DeployInput = { target: "vocab", changeId: CHANGE_ID, deploy, environment, branch, commit: commitSha, cloneUrl: remote };
   await store.put(deployInputKey(CHANGE_ID, deploy), JSON.stringify(input));
   await store.put(deployNextKey(CHANGE_ID), JSON.stringify({ deploy }));
 }
@@ -126,6 +132,29 @@ describe("factory-synth", () => {
     // Before it clones anything, and with no outcome.
     expect(existsSync(join(home, "work"))).toBe(false);
     expect(await store.exists(synthOutcomeKey(CHANGE_ID, 1))).toBe(false);
+  });
+
+  it("synthesises a production deploy with the prod synth command, from the default branch", async () => {
+    const a = commit("A");
+    git(work, "push", "--quiet", "origin", "HEAD:master");
+    await prepare(1, a, "prod");
+
+    const run = await synth();
+
+    expect(run.code).toBe(SYNTH_EXIT.ok);
+    expect((await outcome(1)).passed).toBe(true);
+    const dir = await unpacked(1);
+    expect(readFileSync(join(dir, "environment.txt"), "utf8")).toBe("prod");
+    expect(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"))).toEqual({ version: "A" });
+  });
+
+  it("synthesises a test deploy with the test synth command", async () => {
+    const a = commit("A");
+    git(work, "push", "--quiet", "origin", "HEAD:test");
+    await prepare(1, a);
+
+    expect((await synth()).code).toBe(SYNTH_EXIT.ok);
+    expect(readFileSync(join(await unpacked(1), "environment.txt"), "utf8")).toBe("test");
   });
 
   it("Scenario: Assembly comes from the pushed commit", async () => {

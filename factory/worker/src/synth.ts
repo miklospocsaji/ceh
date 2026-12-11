@@ -1,5 +1,5 @@
 /**
- * `factory-synth --change <id>`: synthesises a test deploy's cloud assembly in the target's build
+ * `factory-synth --change <id>`: synthesises a deploy's cloud assembly in the target's build
  * image, with no secrets (add-test-deploy design, "The synth task"; ADR 0018). Every dependency is
  * passed in; `synth-main.ts` wires in the real ones.
  *
@@ -7,8 +7,9 @@
  *    refuses, or a model credential. The error names the variable, never its value.
  * 2. Read the change's `next.json` for the current deploy, then its `input.json`; check it, and
  *    load its target, which must be the image's (`FACTORY_TARGET`).
- * 3. Clone the `test` branch with no token into `<home>/work` and check out the input's commit,
- *    which `test` may no longer hold. Run the target's install, then its synth command with
+ * 3. Clone the input's branch (`test`, or the default branch for `prod`) with no token into
+ *    `<home>/work` and check out the input's commit, which the branch may no longer hold. Run the
+ *    target's install, then the synth command of the input's environment with
  *    `{out}` as `<home>/assembly`, outside the clone. Both see only `toolEnv`: no `AWS_*`, so the
  *    task role's credentials are not handed to agent-written code (it can still reach the ECS
  *    credential endpoint; that role can only write synth outputs).
@@ -172,10 +173,12 @@ async function synth(deps: SynthDeps, target: Target, input: DeployInput): Promi
   if (!installed.ok) return write({ passed: false, reason: "synth-failed", detail: `the install command \`${target.commands.install}\` failed`, log: logTail(log) });
 
   await mkdir(assembly, { recursive: true });
-  const [synthFile, ...synthArgs] = commandArgs(target.environments.test.synth.replace(OUT, assembly));
+  // The input's environment chooses the command (add-acceptance-release, decision 14).
+  const command = target.environments[input.environment].synth;
+  const [synthFile, ...synthArgs] = commandArgs(command.replace(OUT, assembly));
   const synthesised = await runLogged(synthFile, synthArgs, { cwd: worktree, env: tools });
   log += synthesised.log;
-  if (!synthesised.ok) return write({ passed: false, reason: "synth-failed", detail: `the synth command \`${target.environments.test.synth}\` failed`, log: logTail(log) });
+  if (!synthesised.ok) return write({ passed: false, reason: "synth-failed", detail: `the synth command \`${command}\` failed`, log: logTail(log) });
 
   // Links are packed as links, so the deployer's listing refuses them.
   const archive = join(deps.home, "assembly.tar.gz");
@@ -185,7 +188,7 @@ async function synth(deps: SynthDeps, target: Target, input: DeployInput): Promi
 }
 
 /**
- * The test branch, cloned with no token, at the input's commit. A forced push may have left the
+ * The input's branch, cloned with no token, at the input's commit. A forced push may have left the
  * commit off every branch; it is then fetched by its id.
  */
 async function clone(input: DeployInput, worktree: string, env: Record<string, string>): Promise<void> {

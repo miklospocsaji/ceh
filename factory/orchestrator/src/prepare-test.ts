@@ -113,7 +113,7 @@ export async function prepareTest(ctx: PrepareTestContext, item: WorkItemRow): P
   const commit = await git(worktree, "rev-parse", "HEAD");
 
   const attempt = await openDeployAttempt(ctx, workItem);
-  const input: DeployInput = { target: ctx.target.name, changeId: workItem.changeId, deploy: attempt.n, branch: testBranch, commit, cloneUrl: ctx.cloneUrl };
+  const input: DeployInput = { target: ctx.target.name, changeId: workItem.changeId, deploy: attempt.n, environment: "test", branch: testBranch, commit, cloneUrl: ctx.cloneUrl };
   await ctx.store.put(deployInputKey(workItem.changeId, attempt.n), `${JSON.stringify(input, null, 2)}\n`);
   await ctx.store.put(deployNextKey(workItem.changeId), `${JSON.stringify({ deploy: attempt.n })}\n`);
   // A stopped worker may still write for a while (ADR 0016); the next holder may be starting.

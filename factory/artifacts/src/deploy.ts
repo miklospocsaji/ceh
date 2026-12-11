@@ -1,5 +1,6 @@
 /**
- * The files of a test deploy (add-test-deploy design, "Files of a deploy"), under
+ * The files of a deploy, to `test` (add-test-deploy design, "Files of a deploy") or to `prod`
+ * (add-acceptance-release, decision 14), under
  * `deploys/<change-id>/` in the artifact store, apart from `work-items/*`, so a build task cannot
  * forge them:
  * - `next.json`, written by the worker: the number of the current deploy.
@@ -21,16 +22,26 @@ const name = z.string().regex(/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/, "a name");
 export const DeployNext = z.strictObject({ deploy: z.int().min(1) });
 export type DeployNext = z.infer<typeof DeployNext>;
 
-/** `<n>/input.json`. The account, region and stacks are not here: the deployer reads them from the target in its image. */
+/** The environments a deploy goes to; each is one of the target's `environments`. */
+export const DEPLOY_ENVIRONMENTS = ["test", "prod"] as const;
+export type DeployEnvironment = (typeof DEPLOY_ENVIRONMENTS)[number];
+
+/**
+ * `<n>/input.json`. The account, region and stacks are not here: the deployer reads them from the
+ * target in its image, for the environment named here. Only the worker writes it, so no build
+ * task can ask for a production deploy.
+ */
 export const DeployInput = z.strictObject({
   /** A folder under `targets/` in the image. */
   target: name,
   changeId: z.string().regex(/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/, "a change id"),
   /** The deploy's number, as in its prefix. */
   deploy: z.int().min(1),
-  /** The target's `test` branch, which the worker pushed. */
+  /** Whose synth command runs and whose stacks the assembly is checked against. */
+  environment: z.enum(DEPLOY_ENVIRONMENTS),
+  /** What is cloned: the target's `test` branch, which the worker pushed, or for `prod` the default branch. */
   branch: z.string().min(1),
-  /** The merge commit pushed to `test`: what is synthesised, whatever `test` holds later. */
+  /** The commit to synthesise, whatever the branch holds later: the merge commit pushed to `test`, or the default branch's head for `prod`. */
   commit: z.string().regex(/^[0-9a-f]{40}$/, "a full commit SHA"),
   /** Cloned with no token. */
   cloneUrl: z.string().min(1),

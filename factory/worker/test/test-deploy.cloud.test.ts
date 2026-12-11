@@ -143,7 +143,7 @@ beforeAll(async () => {
   const { stdout } = await run("git", ["ls-remote", cloneUrl(target), "refs/heads/master"]);
   commit = stdout.split(/\s/)[0] ?? "";
   expect(commit).toMatch(/^[0-9a-f]{40}$/);
-  const input: DeployInput = { target: TARGET, changeId: CHANGE_ID, deploy: DEPLOY, branch: target.environments.test.branch, commit, cloneUrl: cloneUrl(target) };
+  const input: DeployInput = { target: TARGET, changeId: CHANGE_ID, deploy: DEPLOY, environment: "test", branch: target.environments.test.branch, commit, cloneUrl: cloneUrl(target) };
   await put(deployInputKey(CHANGE_ID, DEPLOY), input);
   await put(deployNextKey(CHANGE_ID), { deploy: DEPLOY });
   process.stdout.write(`test deploy probe ${CHANGE_ID}: master at ${commit}\n`);
