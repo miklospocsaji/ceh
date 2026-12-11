@@ -229,6 +229,47 @@ The login page also loads a theme stylesheet and a background image from two oth
 - **[Signed-out scenarios]** → Checked last on each viewport (decision 13); one QA can't reach is `blocked` with a note.
 - **[Executions on the old definition]** An execution started before the deploy ends at Done after CheckTest, without QA. → Deploy with no execution between Review and CheckTest, or accept that those skip QA.
 
+## Proof run (task 9.3, 11 December 2026)
+
+`vocab` issue #46, trajectories CRUD: signed-in pages that create, list, rename and delete trajectories, with an API and a migration. It is a real feature, meant to be merged, not a throwaway issue. It ran `large` in `subscription` mode. Its change was `add-create-list-rename-and-delete` (the id is truncated), and its pull request #47. Times are UTC.
+
+| Execution | Ran | How it ended |
+| --- | --- | --- |
+| `issue-46-b0aadf7a-…` | 09:53 to 10:37 | Proposal revised once, then approved; design approved; plan of 7 tasks. Escalated in Build at task 1.1 |
+| `issue-46-resume-7619723600` | 12:00 to 12:54 | After `add-contract-tasks` (first part): 1.1 to 1.3 built. Escalated at task 1.4 |
+| `issue-46-resume-7621962589` | 13:28 to 15:27 | After `add-contract-tasks` (second part): 1.4 to 1.7 built, Review approved, pull request #47 at 14:32, queued at `awaiting-test` behind #43. The owner's `/abort` |
+| `issue-46-resume-7625426031` | 15:30 to 15:41 | The seed reviewed and approved, `test` deployed, QA attempt 1 ran. CheckQA failed: escalated `worker-failed` |
+| `issue-46-resume-7626469336` | 16:02 to 17:02 | Review round 1, QA round 1 (the seed found), its fix round, Review round 2, then QA clean. Succeeded |
+
+**The seed.** At `awaiting-test`, the owner aborted and pushed `085ce24`, "style(web): keep a trajectory's name and its buttons on one line". It gave each trajectory row `style={{ whiteSpace: "nowrap" }}`. On a 390 px screen the name, the language pair, Rename and Delete then stay on one line, and the buttons are pushed off the right edge. On a desktop the row fits. vocab's unit test of "Trajectory screen fits a phone" still passed: it checks for fixed pixel widths and tappable controls, and happy-dom computes no layout.
+
+**What QA did, by attempt:**
+
+| QA attempt | Ran | Session | Verdict |
+| --- | --- | --- | --- |
+| 1 | 15:38 to 15:40 | 20 turns, 57 s, $0.24 | `issues`: every trajectories call answered "internal error" on both viewports, so every other scenario was blocked or skipped, the phone scenario included |
+| 2 (QA round 1) | 16:21 to 16:23 | 67 turns, 103 s, $0.39 | `issues`: "Trajectory screen fits a phone" failed on `mobile` ("The rows overflow the screen. The Rename and Delete buttons are clipped off the right edge, and the page scrolls sideways"), with 2 screenshots and a major finding. Every other scenario passed or was skipped as not observable in a browser |
+| 3 (QA round 2) | 17:00 to 17:02 | 76 turns, 100 s, $0.41 | `clean` |
+
+Each attempt signed in by the target's declared steps. The `num_turns` of attempts 2 and 3 is over the role's `maxTurns` of 60, yet neither session stopped on its turn limit. So the SDK counts `num_turns` differently from the turns `maxTurns` caps. 60 has room for this change's 37 scenarios on two viewports.
+
+**Verified:**
+- **QA failed the seeded scenario on `mobile` only, and passed the rest.** In QA round 1 the phone scenario failed on `mobile` and was skipped on `desktop` as phone-only. The report and its screenshots are on #47 (but see "Found" for the screenshots).
+- **The reviewer did not catch the seed.** Three review sessions read the diff with it in: the approval at 15:31, and round 1 (16:03) and round 2 (16:33), which asked for changes about other things. So no second, subtler seed was needed.
+- **The fix round.** CheckQA reopened task 1.7, "Web rename, delete and phone fit", for QA round 1 (`090f6e8`). Its implementer rewrote the row layout (`d8b0e8f`), and the seed is gone. The work item kept `test` throughout: the second deploy went from OpenPullRequest to PrepareTest with no AcquireTest. QA round 2 was clean.
+
+**Found, and fixed on the way:**
+- **Two dead ends in Build** (`add-contract-tasks`). Task 1.1 tested only a scenario that the architect's contracts already satisfied, so it had no source files. Task 1.4's scenarios had been built by task 1.3's implementer, because both tasks write the same files. In both cases the red gate refused tests that could only pass. Now a task with no source files is built by its test author alone on the green gates. A task whose tests all pass at once, with nothing else failing, is finished by its tests. And the implementer is told to leave later tasks' scenarios alone.
+- **A real bug that QA caught first.** QA attempt 1 found that every trajectories call failed. The Lambda's log said `operator does not exist: uuid = text`: the SQL compared `uuid` columns with the Data API's text parameters. vocab's unit tests run on PGlite, which accepts the untyped parameters, and Review missed it. The owner's `/resume` passed the log line as guidance. Review round 1 then asked for `::uuid` casts, and a fix round added them. No test was added that would catch untyped parameters: a `code` finding goes to the implementer, who doesn't write tests.
+- **CheckQA could not publish** (fixed in `b5eeb34`). Before copying each screenshot, it asked whether the copy was already under `qa-evidence/`, where the worker may only write. S3 refused the HEAD with a 403, which the SDK reports as `UnknownError`. It now copies every time, and a test uses a write-only store.
+- **The screenshots did not show on #47** (fixed in `47eac30`). The worker stored them with no content type, so CloudFront served `application/octet-stream`, and GitHub's image proxy drops anything that isn't `image/*`. `S3Store` now sends a content type by extension. The 15 published screenshots were copied onto themselves as `image/png`, and the distribution was invalidated.
+- **Left for a follow-up:**
+  - The pull request's body is written once, when OpenPullRequest first opens it. So #47 still lists the first commits and the cost at 14:32 ($4.53).
+  - Every resume that passes OpenPullRequest posts "The factory opened a pull request" on the issue again. This was already found in `add-test-deploy`'s proof run.
+  - QA round 2 noted, as a minor finding, that a name of only spaces creates a trajectory with the default name. The spec asks for a refusal with 400.
+
+**Cost.** $6.96 for the whole work item, from the owner's `/status` after the run: every attempt of all five executions, from the proposal to the clean QA run. It is the SDK's estimate, not a charge. Every session ran in `subscription` mode, so nothing was charged per token; the runs used up the plan's usage limits instead. The three QA sessions' estimate was $1.04 together.
+
 ## Migration Plan
 
 1. The owner creates the QA user on `vocab`'s test environment and writes `/ceh/targets/vocab/qa-login`.
