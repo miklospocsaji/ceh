@@ -293,12 +293,12 @@ export type Reviser = (workItem: WorkItemRow, by: string, db: Db) => Promise<Rev
 export const REVISE_OUTPUT = JSON.stringify({ decision: "revise" });
 
 /** Where a `/revise` sends the work item back to, by the state it awaits approval in. */
-const REVISED_STATE: Record<string, WorkItemState> = { [AWAITING]: PROPOSAL, [AWAITING_DESIGN]: "design" };
+const REVISED_STATE: Record<string, WorkItemState> = { [AWAITING]: PROPOSAL, [AWAITING_DESIGN]: "design", [AWAITING_ACCEPTANCE]: "reviewing" };
 
 /**
  * The effect of the owner's `/revise` in the cloud: closes the open approval as `revise`, puts the
- * work item back in `proposal` (or `design`), and resumes the execution with the decision
- * `revise`, which runs Proposal (or Design) again. If resuming fails, the approval is reopened and
+ * work item back in `proposal` (or `design`, or, at acceptance, `reviewing` for Triage), and
+ * resumes the execution with the decision `revise`, which runs Proposal (Design, Triage) again. If resuming fails, the approval is reopened and
  * the state restored, so the owner can send `/revise` again.
  */
 export async function revise(ctx: ApproveContext, workItem: WorkItemRow, by: string): Promise<ReviseOutcome> {

@@ -12,7 +12,7 @@ import { createFakeRoleRunner, type FakeStep } from "../../orchestrator/test/fak
 import { BOT } from "../../orchestrator/test/work-item-fixture.ts";
 import { classified } from "../../orchestrator/test/build-harness.ts";
 import { changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "../../orchestrator/test/deploy-fixture.ts";
-import { ACQUIRE_TEST_FAILURE, AWAIT_ACCEPTANCE_FAILURE, CHECK_QA_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
+import { ACQUIRE_TEST_FAILURE, AWAIT_ACCEPTANCE_FAILURE, CHECK_QA_FAILURE, TRIAGE_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
 
 const f = useDeployFixture("worker_test_deploy");
 
@@ -272,5 +272,18 @@ describe("factory-worker check-qa", { timeout: 60_000 }, () => {
     expect(unset.err).toContain("FACTORY_QA_EVIDENCE_URL");
     expect(f.tokens.failures).toEqual([{ taskToken: "token-qa", ...CHECK_QA_FAILURE }]);
     expect(await stateOf(40)).toBe("qa");
+  });
+});
+
+describe("factory-worker triage (add-acceptance-release task 4.3)", { timeout: 60_000 }, () => {
+  it("needs its task token, and fails the task with a fixed cause on a work item that was not revised", async () => {
+    await reviewedWorkItem(f, 40);
+    expect((await run(["triage", "--issue", "40"])).code).toBe(WORKER_EXIT.invalid);
+
+    const { code, err } = await run(["triage", "--issue", "40"], { taskToken: "token-triage" });
+
+    expect(code).toBe(WORKER_EXIT.invalid);
+    expect(err).toContain("not revised at acceptance");
+    expect(f.tokens.failures).toEqual([{ taskToken: "token-triage", ...TRIAGE_FAILURE }]);
   });
 });

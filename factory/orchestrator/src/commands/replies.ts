@@ -195,6 +195,9 @@ export function overBudgetReply(command: Command, costUsd: number, sessionUsd: n
 }
 
 export function revisedReply(workItem: WorkItemRow, stage: StageName): string {
+  if (stage === "acceptance") {
+    return `The reviewer maps your comment onto the plan's tasks of \`${workItem.changeId}\`. They are reopened and built again, the change is reviewed, deployed to \`test\` and checked by QA, and the factory asks for your acceptance again. The work item is now \`reviewing\` and keeps \`test\`.`;
+  }
   return `The ${AUTHOR[stage]} revises ${subject(stage, workItem)} with your comment, from the branch's head. The work item is now \`${stage}\`, and the factory will ask for your approval again.`;
 }
 

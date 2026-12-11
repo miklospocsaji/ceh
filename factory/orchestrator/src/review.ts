@@ -63,7 +63,7 @@ import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, factoryHome, resetToRemoteHead, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
-import { counts, resumeGuidance, retriesSince } from "./resume.ts";
+import { counts, resumeGuidance, retriesSince, roundsSince } from "./resume.ts";
 import { MAX_DESIGN_FLAWS } from "./step.ts";
 
 const run = promisify(execFile);
@@ -267,7 +267,8 @@ async function route(ctx: ReviewContext, item: WorkItemRow, attempt: AttemptRow,
   const result = CodeReviewResult.parse(attempt.result);
   if (result.verdict === "approve") return { kind: "approve", workItem: item };
 
-  const resetAt = await retriesSince(db, item.id);
+  // An acceptance `/revise` starts the round counts again, as an escalated `/resume` does (add-acceptance-release).
+  const resetAt = await roundsSince(db, item.id);
   const counted = countedReviews(await listAttempts(db, item.id), await listTasks(db, item.id));
   const rounds = counted.filter((row) => (row.result as { verdict?: unknown } | null)?.verdict === "changes-requested" && counts(row, resetAt)).length;
   let workItem = await setReviewRounds(db, item.id, rounds);
@@ -327,11 +328,7 @@ async function classifyReview(ctx: ReviewContext, item: WorkItemRow, reviewAttem
  */
 export async function reopenTasks(ctx: Pick<ReviewContext, "db" | "forge" | "committer">, item: WorkItemRow, reviewAttempt: AttemptRow, round: number, worktree: string): Promise<string[]> {
   const findings = CodeReviewResult.parse(reviewAttempt.result).findings;
-  const tasks = await listTasks(ctx.db, item.id);
-  const named = new Set(findings.flatMap((finding) => (finding.task === null ? [] : [finding.task])));
-  const last = tasks.at(-1);
-  if (findings.some((finding) => finding.task === null) && last !== undefined) named.add(last.taskId);
-  const ids = tasks.filter((task) => named.has(task.taskId)).map((task) => task.taskId);
+  const ids = tasksToReopen(findings, await listTasks(ctx.db, item.id));
 
   await commitReopened(ctx, item, worktree, ids, {
     trailer: REVIEW_TRAILER,
@@ -339,6 +336,14 @@ export async function reopenTasks(ctx: Pick<ReviewContext, "db" | "forge" | "com
     message: `chore(${item.changeId}): reopen tasks ${ids.join(", ")} for review round ${String(round)}\n\nReview round ${String(round)} of issue #${String(item.issueNumber)} requested changes.`,
   });
   return ids;
+}
+
+/** The tasks a review's findings reopen: those they name, and the plan's last live task for a finding with no task, in plan order. */
+export function tasksToReopen(findings: readonly CodeReviewFinding[], tasks: readonly TaskRow[]): string[] {
+  const named = new Set(findings.flatMap((finding) => (finding.task === null ? [] : [finding.task])));
+  const last = tasks.at(-1);
+  if (findings.some((finding) => finding.task === null) && last !== undefined) named.add(last.taskId);
+  return tasks.filter((task) => named.has(task.taskId)).map((task) => task.taskId);
 }
 
 /**

@@ -63,7 +63,7 @@ import { fence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
 import { QA_ROLE, qaFindingsFor } from "./qa-run.ts";
-import { resumeGuidance, retriesSince } from "./resume.ts";
+import { resumeGuidance, retriesSince, revisionGuidance } from "./resume.ts";
 
 const run = promisify(execFile);
 const MAX_BUFFER = 256 * 1024 * 1024;
@@ -447,7 +447,8 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
   const prefix = `${taskPrefix(item.changeId, task.taskId)}/${request.role}/${String(n)}`;
   // The green gates cover every scenario done so far. Every build may run them: the test author's
   // too, for a contract task or a task an earlier one built (add-contract-tasks).
-  const guidance = await resumeGuidance(db, item.id);
+  // A `/resume`'s text, or, for the first build of a task an acceptance revision reopened, the owner's `/revise` text.
+  const guidance = (await resumeGuidance(db, item.id)) ?? (await revisionGuidance(db, item.id, task));
   const covered = (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios);
 
   const input = {

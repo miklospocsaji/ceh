@@ -75,7 +75,7 @@ import {
   type QaStore,
 } from "./qa-run.ts";
 import { AWAITING_ACCEPTANCE } from "./acceptance.ts";
-import { counts, retriesSince } from "./resume.ts";
+import { counts, retriesSince, roundsSince } from "./resume.ts";
 import { commitReopened, type ReopenerOptions, type ReopenReview } from "./review.ts";
 import { TEST_ENVIRONMENT } from "./test-environment.ts";
 
@@ -330,8 +330,8 @@ async function route(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow
     return escalateReport(ctx, item, n, report, "the failure classifier labelled them `infra` again after the change was deployed again, so it is not deployed a third time:", label.evidence, "infra");
   }
 
-  // `bug`, and anything else.
-  const resetAt = await retriesSince(ctx.db, item.id);
+  // `bug`, and anything else. An acceptance `/revise` starts the round count again (add-acceptance-release).
+  const resetAt = await roundsSince(ctx.db, item.id);
   const rounds = (await qaAttempts(ctx.db, item.id)).filter((row) => row.outcome === "succeeded" && classificationOf(row)?.kind === "bug" && counts(row, resetAt)).length;
   const workItem = await setQaRounds(ctx.db, item.id, rounds);
   if (rounds > MAX_QA_ROUNDS) {

@@ -95,7 +95,7 @@ export function pushDefault(f: Fixture, file: string, content: string): string {
 export async function approveHead(f: DeployFixture, item: WorkItemRow, head: string): Promise<void> {
   const reviews = await f.db.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM attempts WHERE work_item_id = $1 AND role = 'reviewer'", [item.id]);
   const prefix = reviewPrefix(item.changeId, (reviews.rows[0]?.n ?? 0) + 1);
-  const attempt = await openAttempt(f.db.pool, { workItemId: item.id, state: "reviewing", role: "reviewer", storePrefix: prefix });
+  const attempt = await openAttempt(f.db.pool, { workItemId: item.id, state: "review", role: "reviewer", storePrefix: prefix });
   await f.store.put(reviewCommitKey(prefix), `${head}\n`);
   await closeAttempt(f.db.pool, attempt.id, { outcome: "succeeded", result: { verdict: "approve", findings: [] } });
 }

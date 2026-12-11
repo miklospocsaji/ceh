@@ -776,10 +776,14 @@ export async function setQaRounds(db: Db, workItemId: string, rounds: number): P
   return toWorkItem(rows[0]);
 }
 
-/** The work item's finished reviews: its succeeded reviewer attempts, oldest first. */
+/**
+ * The work item's finished reviews: its succeeded reviewer attempts in Review (state `review`),
+ * oldest first. The reviewer's question sessions and its Triage mappings (add-acceptance-release)
+ * are not reviews.
+ */
 export async function listReviews(db: Db, workItemId: string): Promise<AttemptRow[]> {
   const { rows } = await db.query<AttemptRecord>(
-    `SELECT ${ATTEMPT_COLUMNS} FROM attempts WHERE work_item_id = $1 AND role = 'reviewer' AND outcome = 'succeeded' ORDER BY id`,
+    `SELECT ${ATTEMPT_COLUMNS} FROM attempts WHERE work_item_id = $1 AND role = 'reviewer' AND state = 'review' AND outcome = 'succeeded' ORDER BY id`,
     [workItemId],
   );
   return rows.map(toAttempt);

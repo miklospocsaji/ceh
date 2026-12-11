@@ -50,6 +50,7 @@ import {
   approved,
   awaitAcceptance,
   awaitApproval,
+  triage,
   changeFileReader,
   cloudReviser,
   CommandFailed,
@@ -104,6 +105,8 @@ export const REVIEW_FAILURE = { error: "factory.ReviewFailed", cause: "The revie
 export const CHECK_QA_FAILURE = { error: "factory.CheckQaFailed", cause: "The check-qa worker task failed; see its log." } as const;
 /** What AwaitAcceptance reports with SendTaskFailure: fixed text, never an error's message (add-acceptance-release). */
 export const AWAIT_ACCEPTANCE_FAILURE = { error: "factory.AwaitAcceptanceFailed", cause: "The await-acceptance worker task failed; see its log." } as const;
+/** What Triage reports with SendTaskFailure: fixed text, never an error's message (add-acceptance-release). */
+export const TRIAGE_FAILURE = { error: "factory.TriageFailed", cause: "The triage worker task failed; see its log." } as const;
 /** What AcquireTest reports with SendTaskFailure: fixed text, never an error's message. */
 export const ACQUIRE_TEST_FAILURE = { error: "factory.AcquireTestFailed", cause: "The acquire-test worker task failed; see its log." } as const;
 
@@ -115,6 +118,7 @@ const TOKEN_STATES: Partial<Record<WorkerState, { error: string; cause: string }
   "acquire-test": ACQUIRE_TEST_FAILURE,
   "check-qa": CHECK_QA_FAILURE,
   "await-acceptance": AWAIT_ACCEPTANCE_FAILURE,
+  triage: TRIAGE_FAILURE,
 };
 
 export type WorkerIdentity = GitIdentity;
@@ -261,6 +265,8 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
       return runPlan(args, deps, token);
     case "review":
       return runReview(args, deps, token);
+    case "triage":
+      return runTriage(args, deps, token);
     case "step": {
       if (args.taskId === undefined) throw new InvalidInput("step needs --task");
       const workItem = await requireWorkItem(deps, issueNumber);
@@ -481,6 +487,24 @@ async function runReview(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | 
   const subject = `review for issue #${String(args.issueNumber)}`;
   if (outcome.kind === "escalate") deps.err(`factory-worker: ${subject}: work item ${outcome.workItem.changeId} escalated: ${outcome.reason}\n`);
   else deps.out(`factory-worker: ${subject}: ${outcome.kind}${outcome.kind === "fix-round" ? ` (tasks ${outcome.tasks.join(", ")})` : ""}; work item ${outcome.workItem.changeId} is ${outcome.workItem.state}\n`);
+  return exitCode;
+}
+
+/** Triage, as a waitForTaskToken task like Review: answers `{ exitCode, tasks }` (add-acceptance-release, decision 10). */
+async function runTriage(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | undefined): Promise<number> {
+  if (token === undefined) throw new InvalidInput(`triage needs the task token in ${ENV.taskToken}`);
+  const workItem = await requireWorkItem(deps, args.issueNumber);
+  const repo = await freshClone(deps);
+  const outcome = await triage(
+    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, reviewer: deps.roles.reviewer, store: deps.store, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) },
+    workItem,
+  );
+  const exitCode = outcome.kind === "fix-round" ? WORKER_EXIT.fixRound : WORKER_EXIT.escalated;
+  await requireTaskTokens(deps).succeed(token.value, JSON.stringify({ exitCode, tasks: outcome.kind === "fix-round" ? outcome.tasks : [] }));
+  token.resumed = true;
+  const subject = `triage for issue #${String(args.issueNumber)}`;
+  if (outcome.kind === "escalate") deps.err(`factory-worker: ${subject}: work item ${outcome.workItem.changeId} escalated: ${outcome.reason}\n`);
+  else deps.out(`factory-worker: ${subject}: fix-round (tasks ${outcome.tasks.join(", ")}); work item ${outcome.workItem.changeId} is ${outcome.workItem.state}\n`);
   return exitCode;
 }
 
