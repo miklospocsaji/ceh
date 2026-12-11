@@ -24,6 +24,7 @@ export const USAGE = [
   "  await-approval --issue <n> [--kind proposal|design]   (the task token in FACTORY_TASK_TOKEN)",
   "  command --issue <n> --comment <id>",
   "  command --issue <n> --closed",
+  "  command --pull-request <n>",
   "  approved --issue <n>",
   "  design --issue <n>",
   "  plan --issue <n>                    (the task token in FACTORY_TASK_TOKEN)",
@@ -46,7 +47,8 @@ const OPTIONS: Record<WorkerState, Partial<Record<OptionName, "optional" | "requ
   proposal: {},
   "await-approval": { kind: "optional" },
   // Exactly one of the two: an owner's comment, or the issue was closed.
-  command: { comment: "optional", closed: "optional" },
+  // Exactly one of the three: an owner's comment, the issue was closed, or a pull request was closed.
+  command: { comment: "optional", closed: "optional", "pull-request": "optional" },
   approved: {},
   design: {},
   plan: {},
@@ -61,8 +63,8 @@ const OPTIONS: Record<WorkerState, Partial<Record<OptionName, "optional" | "requ
   triage: {},
   escalate: { reason: "required" },
 };
-type OptionName = "execution" | "comment" | "reason" | "task" | "kind" | "closed" | "resume";
-const OPTION_NAMES: readonly OptionName[] = ["execution", "comment", "reason", "task", "kind", "closed", "resume"];
+type OptionName = "execution" | "comment" | "reason" | "task" | "kind" | "closed" | "resume" | "pull-request";
+const OPTION_NAMES: readonly OptionName[] = ["execution", "comment", "reason", "task", "kind", "closed", "resume", "pull-request"];
 
 /** The approvals `await-approval` opens. */
 export const APPROVAL_KINDS = ["proposal", "design"] as const;
@@ -75,6 +77,7 @@ const TASK_ID = /^\d{1,4}(\.\d{1,4}){1,4}$/;
 
 export interface WorkerArgs {
   state: WorkerState;
+  /** The issue; 0 for `command --pull-request`, which names none: the task finds it by the pull request. */
   issueNumber: number;
   /** intake: the execution running it. */
   executionArn?: string;
@@ -90,11 +93,13 @@ export interface WorkerArgs {
   closed?: boolean;
   /** intake: Adopt, for an execution a `/resume` started (add-work-item-resume). */
   resume?: boolean;
+  /** command: a pull request was closed, merged or not (add-acceptance-release); there is no issue or comment. */
+  pullRequest?: number;
 }
 
 export type ParsedArgs = ({ ok: true } & WorkerArgs) | { ok: false; message: string };
 
-/** Reads `<state> --issue <n>` and the state's options; never throws. */
+/** Reads `<state> --issue <n>` and the state's options, or `command --pull-request <n>`; never throws. */
 export function parseWorkerArgs(argv: string[]): ParsedArgs {
   let positionals: string[];
   let values: Partial<Record<"issue" | Exclude<OptionName, "closed" | "resume">, string | undefined>> & { closed?: boolean; resume?: boolean };
@@ -112,6 +117,7 @@ export function parseWorkerArgs(argv: string[]): ParsedArgs {
         kind: { type: "string" },
         closed: { type: "boolean" },
         resume: { type: "boolean" },
+        "pull-request": { type: "string" },
       },
     });
     positionals = parsed.positionals;
@@ -124,6 +130,13 @@ export function parseWorkerArgs(argv: string[]): ParsedArgs {
   if (rest.length > 0) return { ok: false, message: `unexpected argument ${rest[0] ?? ""}` };
   if (!isWorkerState(state)) return { ok: false, message: `unknown state ${state} (known: ${WORKER_STATES.join(", ")})` };
   const { issue } = values;
+  const pullRequest = values["pull-request"];
+  if (pullRequest !== undefined) {
+    if (state !== "command") return { ok: false, message: `${state} takes no --pull-request` };
+    if (issue !== undefined || values.comment !== undefined || values.closed === true) return { ok: false, message: "command --pull-request takes no --issue, --comment or --closed" };
+    if (!/^[1-9][0-9]*$/.test(pullRequest) || !Number.isSafeInteger(Number(pullRequest))) return { ok: false, message: "--pull-request must be a pull request number" };
+    return { ok: true, state, issueNumber: 0, pullRequest: Number(pullRequest) };
+  }
   const issueNumber = Number(issue);
   if (issue === undefined || !/^[1-9][0-9]*$/.test(issue) || !Number.isSafeInteger(issueNumber)) {
     return { ok: false, message: "--issue must be an issue number" };

@@ -351,6 +351,10 @@ describe("factory-worker input", () => {
     ["a comment id that is not a number", ["command", "--issue", "12", "--comment", "12abc"]],
     ["--comment for a state other than command", ["intake", "--issue", "12", "--comment", "5"]],
     ["the approve state, which command replaced", ["approve", "--issue", "12", "--by", "miklospocsaji"]],
+    ["--pull-request for a state other than command", ["review", "--pull-request", "47"]],
+    ["--pull-request with --issue", ["command", "--issue", "12", "--pull-request", "47"]],
+    ["--pull-request with --comment", ["command", "--pull-request", "47", "--comment", "5"]],
+    ["a pull request number that is not a number", ["command", "--pull-request", "47abc"]],
   ])("refuses %s with exit 2 and a usage message", async (_label, argv) => {
     const w = worker();
 

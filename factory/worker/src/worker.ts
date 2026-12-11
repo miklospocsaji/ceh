@@ -57,6 +57,7 @@ import {
   commandFailedReply,
   handleCommand,
   handleIssueClosed,
+  handlePullRequestClosed,
   InvalidCommand,
   design,
   ensureWorktree,
@@ -376,6 +377,19 @@ async function runClosed(args: WorkerArgs, deps: WorkerDeps): Promise<number> {
   return WORKER_EXIT.ok;
 }
 
+/** A closed pull request (`command --pull-request <n>`; add-acceptance-release, decision 15). */
+async function runPullRequestClosed(number: number, deps: WorkerDeps): Promise<number> {
+  const { db, forge, target, executions, ecsTasks } = deps;
+  const subject = `command for pull request #${String(number)}, closed`;
+  const tokens = deps.taskTokens === undefined ? {} : { taskTokens: deps.taskTokens };
+  const outcome = await handlePullRequestClosed({ db, forge, target, ...tokens, ...aws({ executions, ecsTasks }) }, number);
+  if (outcome.outcome !== "ignored" && outcome.stopTaskError !== undefined) deps.err(`factory-worker: ${subject}: StopTask failed, and it went on: ${messageOf(outcome.stopTaskError)}\n`);
+  if (outcome.outcome === "rejected" && outcome.handoverError !== undefined) deps.err(`factory-worker: ${subject}: handing test over failed, and the next free or acquire hands it over: ${messageOf(outcome.handoverError)}\n`);
+  const done = outcome.outcome === "ignored" ? `ignored: ${outcome.reason}` : `work item ${outcome.workItem.changeId} ${outcome.outcome}`;
+  deps.out(`factory-worker: ${subject}: ${done}\n`);
+  return WORKER_EXIT.ok;
+}
+
 /** The AWS clients the handler takes, without the ones that are not configured. */
 function aws(clients: { executions: Executions | undefined; ecsTasks: EcsTasks | undefined }): { executions?: Executions; ecsTasks?: EcsTasks } {
   return { ...(clients.executions === undefined ? {} : { executions: clients.executions }), ...(clients.ecsTasks === undefined ? {} : { ecsTasks: clients.ecsTasks }) };
@@ -384,6 +398,7 @@ function aws(clients: { executions: Executions | undefined; ecsTasks: EcsTasks |
 /** One owner command; see the module comment for its exit codes. */
 async function runCommand(args: WorkerArgs, deps: WorkerDeps): Promise<number> {
   const { issueNumber, commentId } = args;
+  if (args.pullRequest !== undefined) return runPullRequestClosed(args.pullRequest, deps);
   if (args.closed === true) return runClosed(args, deps);
   if (commentId === undefined) throw new InvalidInput("command needs --comment");
   const { db, forge, target } = deps;

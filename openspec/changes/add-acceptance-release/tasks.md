@@ -60,7 +60,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 5. Rejection and merges by hand
 
-- [ ] 5.1 Write failing tests, then the webhook's `pull_request.closed` route to `command --pull-request <n>`, and the `command` task finding the work item by the pull request's head branch (`design.md`, decision 15). Verify with the scenarios:
+- [x] 5.1 Write failing tests, then the webhook's `pull_request.closed` route to `command --pull-request <n>`, and the `command` task finding the work item by the pull request's head branch (`design.md`, decision 15). Verify with the scenarios:
   - Closed pull request starts one command task
   - Pull request of no work item is ignored
 - [ ] 5.2 Write failing tests, then rejection: stopping what runs as `/abort` does, the approval closed `rejected`, `test` freed or the queue left, and the work item `rejected` (`design.md`, decision 16). Verify with the scenarios:

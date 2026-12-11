@@ -9,7 +9,7 @@ import { ACQUIRED_OUTPUT, deployInputKey, deployOutcomeKey, qaMessagesKey, qaOut
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createFakeRoleRunner, type FakeStep } from "../../orchestrator/test/fake-role-runner.ts";
-import { BOT } from "../../orchestrator/test/work-item-fixture.ts";
+import { BOT, git } from "../../orchestrator/test/work-item-fixture.ts";
 import { classified } from "../../orchestrator/test/build-harness.ts";
 import { changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "../../orchestrator/test/deploy-fixture.ts";
 import { ACQUIRE_TEST_FAILURE, AWAIT_ACCEPTANCE_FAILURE, CHECK_QA_FAILURE, TRIAGE_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
@@ -285,5 +285,20 @@ describe("factory-worker triage (add-acceptance-release task 4.3)", { timeout: 6
     expect(code).toBe(WORKER_EXIT.invalid);
     expect(err).toContain("not revised at acceptance");
     expect(f.tokens.failures).toEqual([{ taskToken: "token-triage", ...TRIAGE_FAILURE }]);
+  });
+});
+
+describe("factory-worker command --pull-request (add-acceptance-release task 5.1)", { timeout: 60_000 }, () => {
+  it("reads the closed pull request from the forge, and ignores one of no work item with exit 0", async () => {
+    git(f.remote, "branch", "someone-elses-branch", "master");
+    const pr = await f.forge.openPullRequest({ head: "someone-elses-branch", base: "master", title: "x", body: "" });
+    f.forge.closePullRequest(pr.number);
+
+    const { code, out } = await run(["command", "--pull-request", String(pr.number)]);
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain(`pull request #${String(pr.number)}`);
+    expect(out).toContain("ignored");
+    expect(f.forge.comments).toEqual([]);
   });
 });
