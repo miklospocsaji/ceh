@@ -38,7 +38,7 @@ describe("migration 0010", () => {
       for (const file of (await readdir(all)).filter((name) => name < "0010")) await cp(join(all, file), join(before, file));
       await migrate(old.pool, before);
       await old.pool.query("INSERT INTO work_items (repository, issue_number, change_id, branch, state) VALUES ($1, 40, 'add-a', 'add-a', 'pr-open')", [REPOSITORY]);
-      expect(await migrate(old.pool)).toEqual(["0010_qa"]);
+      expect(await migrate(old.pool)).toEqual(["0010_qa", "0011_release"]);
       expect((await findWorkItemByIssue(old.pool, REPOSITORY, 40))?.qaRounds).toBe(0);
     } finally {
       await rm(before, { recursive: true, force: true });

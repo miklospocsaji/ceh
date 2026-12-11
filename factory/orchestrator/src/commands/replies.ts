@@ -145,18 +145,25 @@ export function pullRequestOpenReply(workItem: WorkItemRow, url: string | undefi
   return `Nothing awaits approval: the pull request is open for review${link}. The work item \`${workItem.changeId}\` is \`${workItem.state}\`; review and merge it there.`;
 }
 
-export function resumeFailedReply(workItem: WorkItemRow, approval: "proposal" | "design"): string {
-  const subject = approval === "design" ? `the design of \`${workItem.changeId}\`` : `the proposal \`${workItem.changeId}\``;
-  return `Your approval of ${subject} did not go through: the factory could not resume the work item, so it still awaits your approval. Reply \`/approve\` again to retry.`;
+export function resumeFailedReply(workItem: WorkItemRow, approval: StageName): string {
+  return `Your approval of ${subject(approval, workItem)} did not go through: the factory could not resume the work item, so it still awaits your approval. Reply \`/approve\` again to retry.`;
 }
 
-/** What awaits approval, as a reply names it. */
-export type StageName = "proposal" | "design";
+/** What awaits approval, as a reply names it: the proposal, the design, or the change as built (add-acceptance-release). */
+export type StageName = "proposal" | "design" | "acceptance";
 
-const AUTHOR: Record<StageName, string> = { proposal: "proposal author", design: "architect" };
+/** Whose session revises or answers at each stage; at acceptance the reviewer (add-acceptance-release, decision 3). */
+const AUTHOR: Record<StageName, string> = { proposal: "proposal author", design: "architect", acceptance: "reviewer" };
 
 function subject(stage: StageName, workItem: WorkItemRow): string {
-  return stage === "design" ? `the design of \`${workItem.changeId}\`` : `the proposal \`${workItem.changeId}\``;
+  switch (stage) {
+    case "design":
+      return `the design of \`${workItem.changeId}\``;
+    case "acceptance":
+      return `the change \`${workItem.changeId}\` as built`;
+    case "proposal":
+      return `the proposal \`${workItem.changeId}\``;
+  }
 }
 
 function usd(n: number): string {

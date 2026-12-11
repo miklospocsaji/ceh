@@ -100,14 +100,19 @@ export type AttemptEnd =
   | { outcome: "aborted" };
 
 export type ApprovalState = "open" | "closed";
-export type ApprovalKind = "proposal" | "design";
-/** How a closed approval was closed: by `/approve` or by `/revise` (migration 0006). */
-export type ApprovalOutcome = "approved" | "revise" | "aborted";
-/** What awaits the owner's approval: the proposal, or a `large` change's design. */
-export type Stage = "proposal" | "design";
+/** What awaits the owner: the proposal, a `large` change's design, or the change as built (migration 0011). */
+export type ApprovalKind = "proposal" | "design" | "acceptance";
+/**
+ * How a closed approval was closed: by `/approve` or `/revise` (migration 0006), by `/abort` or a
+ * closed issue (0007), and, for an acceptance only, by its pull request closed unmerged or merged by
+ * hand (0011).
+ */
+export type ApprovalOutcome = "approved" | "revise" | "aborted" | "rejected" | "merged-by-hand";
+/** What awaits the owner's approval: the proposal, a `large` change's design, or the change's acceptance. */
+export type Stage = "proposal" | "design" | "acceptance";
 
 /** The work item state in which the owner's commands are about the stage. */
-const AWAITING_STATE: Record<Stage, string> = { proposal: "awaiting-proposal-approval", design: "awaiting-design-approval" };
+const AWAITING_STATE: Record<Stage, string> = { proposal: "awaiting-proposal-approval", design: "awaiting-design-approval", acceptance: "awaiting-acceptance" };
 
 export interface ApprovalRow {
   id: string;
@@ -934,10 +939,10 @@ export async function stageQuestions(db: Db, workItemId: string, stage: Stage): 
   return questions.map((comment) => ({ comment, attempt: attempts.filter((attempt) => attempt.commentIds.includes(comment.id)).at(-1) }));
 }
 
-/** The work item's open question attempt, of either stage; a work item answers one question at a time. */
+/** The work item's open question attempt, of any stage; a work item answers one question at a time. */
 export async function openQuestionAttempt(db: Db, workItemId: string): Promise<AttemptRow | undefined> {
   const { rows } = await db.query<AttemptRecord>(
-    `SELECT ${ATTEMPT_COLUMNS} FROM attempts WHERE work_item_id = $1 AND state IN ('proposal-question', 'design-question') AND ended_at IS NULL ORDER BY id DESC LIMIT 1`,
+    `SELECT ${ATTEMPT_COLUMNS} FROM attempts WHERE work_item_id = $1 AND state IN ('proposal-question', 'design-question', 'acceptance-question') AND ended_at IS NULL ORDER BY id DESC LIMIT 1`,
     [workItemId],
   );
   return rows[0] === undefined ? undefined : toAttempt(rows[0]);
