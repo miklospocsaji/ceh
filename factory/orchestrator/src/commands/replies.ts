@@ -237,6 +237,14 @@ export function answerFailedReply(command: Command, stage: StageName): string {
   return `${quote(command)}\n\nThe question was not answered: the ${AUTHOR[stage]}'s question session ended without an answer. Nothing changed, and the approval is still open; ask it again with \`/question\`.`;
 }
 
+/** A pull request closed unmerged (add-acceptance-release, decision 16): the work item is rejected, for good. */
+export function rejectedComment(workItem: WorkItemRow, pullRequest: number, from: string, freedTest: boolean): string {
+  return [
+    `Pull request #${String(pullRequest)} of \`${workItem.changeId}\` was closed without a merge, so the factory rejected the change. It stopped in \`${from}\`, and the work item is now \`rejected\`.${freedTest ? " `test` is free for the next work item." : ""}`,
+    `The branch \`${workItem.branch}\` is left as it is, and this issue stays open for you to close. A rejected work item does not resume: open a new issue to start new work.`,
+  ].join("\n\n");
+}
+
 /** `/approve` at acceptance (add-acceptance-release): the change goes on to Release. */
 export function releasingReply(workItem: WorkItemRow): string {
   return `\`${workItem.changeId}\` is accepted and being released: the factory archives the change on its branch, merges the pull request once the target's checks pass, and deploys the default branch to production. The work item is now \`releasing\` and keeps \`test\` until it is released.`;

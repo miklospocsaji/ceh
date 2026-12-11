@@ -242,7 +242,7 @@ function isRunning(workItem: WorkItemRow): boolean {
   return !NOT_RUNNING.includes(workItem.state);
 }
 
-interface Stopped {
+export interface Stopped {
   workItem: WorkItemRow;
   /** The state it stopped in. */
   from: string;
@@ -255,32 +255,46 @@ interface Stopped {
  * Stops a running work item (design, "Command handler: /abort and --closed"), under the caller's
  * lock: StopExecution if its execution runs, with a fixed error and cause; then StopTask on the
  * execution's latest submitted task that no later event closed, since Step Functions leaves a
- * waitForTaskToken task (Plan, Adopt) running; then its open attempts and approval are closed
- * `aborted` and the work item becomes `aborted`, recording where it stopped. A failed StopTask is
- * reported and the abort goes on: the task's late writes are refused by compare-and-set.
+ * waitForTaskToken task (Plan, Adopt) running; then its open attempts are closed `aborted`, its
+ * approval `aborted`, and the work item becomes `aborted`, recording where it stopped; `test` is
+ * freed, or the queue left. A rejection (add-acceptance-release, decision 16) ends the same way
+ * with the approval closed `rejected` and the work item `rejected`. A failed StopTask is reported
+ * and the stop goes on: the task's late writes are refused by compare-and-set.
  */
-async function stopWorkItem(ctx: ClosedContext, workItem: WorkItemRow, why: { by: string; cause: string }): Promise<Stopped> {
+export async function stopWorkItem(
+  ctx: ClosedContext,
+  workItem: WorkItemRow,
+  why: { by: string; cause: string },
+  end: { state: "aborted" | "rejected"; outcome: "aborted" | "rejected" } = { state: "aborted", outcome: "aborted" },
+): Promise<Stopped> {
+  let stopTaskError: unknown;
+  // A local run's work item has no execution to stop (a rejection can meet one).
+  if (workItem.executionArn !== null) stopTaskError = await stopExecution(ctx, workItem.executionArn, why.cause);
+  await abortOpenAttempts(ctx.db, workItem.id);
+  await closeApproval(ctx.db, workItem.id, why.by, end.outcome);
+  const stopped = await setWorkItemState(ctx.db, workItem.id, end.state, { from: workItem.state });
+  // Under the caller's lock of the work item's row, as freeTest takes it.
+  const freed = await freeTestLocked({ db: ctx.db, target: ctx.target, taskTokens: requireTaskTokens(ctx) }, workItem);
+  return { workItem: stopped, from: workItem.state, freed, ...(stopTaskError === undefined ? {} : { stopTaskError }) };
+}
+
+/** StopExecution if the execution runs, then StopTask on its open task; a failed StopTask is returned, not thrown. */
+async function stopExecution(ctx: ClosedContext, arn: string, cause: string): Promise<unknown> {
   const { executions, ecsTasks } = requireAws(ctx);
-  const arn = workItem.executionArn ?? "";
   let stopTaskError: unknown;
   if ((await executions.describe(arn)).status === "RUNNING") {
-    await executions.stop(arn, ABORT_ERROR, why.cause);
+    await executions.stop(arn, ABORT_ERROR, cause);
     const task = latestOpenTask(await executions.history(arn));
     const cluster = task === undefined ? undefined : clusterOf(task);
     if (task !== undefined && cluster !== undefined) {
       try {
-        await ecsTasks.stop(cluster, task, why.cause);
+        await ecsTasks.stop(cluster, task, cause);
       } catch (error) {
         stopTaskError = error;
       }
     }
   }
-  await abortOpenAttempts(ctx.db, workItem.id);
-  await closeApproval(ctx.db, workItem.id, why.by, "aborted");
-  const aborted = await setWorkItemState(ctx.db, workItem.id, "aborted", { from: workItem.state });
-  // Under the caller's lock of the work item's row, as freeTest takes it.
-  const freed = await freeTestLocked({ db: ctx.db, target: ctx.target, taskTokens: requireTaskTokens(ctx) }, workItem);
-  return { workItem: aborted, from: workItem.state, freed, ...(stopTaskError === undefined ? {} : { stopTaskError }) };
+  return stopTaskError;
 }
 
 function requireAws(ctx: ClosedContext): { executions: Executions; ecsTasks: EcsTasks } {

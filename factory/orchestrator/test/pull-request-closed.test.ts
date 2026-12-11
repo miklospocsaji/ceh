@@ -2,11 +2,15 @@
  * add-acceptance-release tasks 5.1 to 5.3: a closed pull request, through the `command` task
  * (`command --pull-request <n>`, design.md, decisions 5, 15, 16 and 17), on the deploy fixture.
  */
-import { findWorkItemByIssue, type WorkItemRow } from "@ceh/factory-ledger";
+import { environmentStatus, findOpenApproval, findWorkItemByIssue, listAttempts, openApproval, openAttempt, type WorkItemRow } from "@ceh/factory-ledger";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handlePullRequestClosed, type PullRequestClosedContext } from "../src/commands/pull-request.ts";
+import { acquireTestState } from "../src/acquire-test.ts";
+import { qaAttemptPrefix } from "../src/qa-io.ts";
+import { QA_ROLE } from "../src/qa-run.ts";
+import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { changeIdOf, reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
-import { FakeEcsTasks, FakeExecutions } from "./fake-executions.ts";
+import { FakeEcsTasks, FakeExecutions, submitted, taskArn } from "./fake-executions.ts";
 import { git } from "./work-item-fixture.ts";
 
 const f = useDeployFixture("pull_request_closed");
@@ -61,5 +65,86 @@ describe("a closed pull request reaches the command task (task 5.1)", { timeout:
       expect(await handlePullRequestClosed(context(), open.number)).toMatchObject({ outcome: "ignored", workItem: { state } });
     }
     expect(f.forge.comments).toEqual([]);
+  });
+});
+
+const executionOf = (issueNumber: number) => `arn:aws:states:eu-central-1:123456789012:execution:factory-work-item:issue-${String(issueNumber)}-a1b2c3`;
+const QA_TASK = taskArn("qa0123456789abcd");
+const status = () => environmentStatus(f.db.pool, TARGET.repository, TEST_ENVIRONMENT);
+const commentsOn = (issueNumber: number) => f.forge.comments.filter((comment) => comment.issueNumber === issueNumber).map((comment) => comment.body);
+
+/** A reviewed work item of a cloud execution that asked for `test`, with its pull request open: it holds `test`, or waits. */
+async function asking(issueNumber: number): Promise<{ workItem: WorkItemRow; pr: number }> {
+  const item = await reviewedWorkItem(f, issueNumber);
+  await f.db.pool.query("UPDATE work_items SET execution_arn = $2 WHERE id = $1", [item.id, executionOf(issueNumber)]);
+  const pr = await f.forge.openPullRequest({ head: changeIdOf(issueNumber), base: "master", title: `Add thing ${String(issueNumber)}`, body: "" });
+  f.forge.addIssue({ number: pr.number, title: pr.title });
+  const found = await current(issueNumber);
+  if (found === undefined) throw new Error("no work item");
+  await acquireTestState({ db: f.db.pool, forge: f.forge, target: TARGET, taskTokens: f.tokens }, found, `token-${String(issueNumber)}`);
+  f.forge.comments.length = 0;
+  return { workItem: (await current(issueNumber)) ?? found, pr: pr.number };
+}
+
+describe("rejection (task 5.2)", { timeout: 60_000 }, () => {
+  it("Scenario: Pull request closed at acceptance rejects", async () => {
+    const { workItem, pr } = await asking(40);
+    await f.db.pool.query("UPDATE work_items SET state = 'awaiting-acceptance' WHERE id = $1", [workItem.id]);
+    await openApproval(f.db.pool, { workItemId: workItem.id, taskToken: "acceptance-40", kind: "acceptance" });
+    await asking(41);
+    expect((await status()).queue.map((entry) => entry.issueNumber)).toEqual([41]);
+    f.forge.closePullRequest(pr);
+
+    const outcome = await handlePullRequestClosed(context(), pr);
+
+    expect(outcome).toMatchObject({ outcome: "rejected" });
+    expect(executions.stops.map((stop) => stop.executionArn)).toEqual([executionOf(40)]);
+    const { rows } = await f.db.pool.query<{ kind: string; state: string; outcome: string }>("SELECT kind, state, outcome FROM approvals WHERE work_item_id = $1", [workItem.id]);
+    expect(rows).toEqual([{ kind: "acceptance", state: "closed", outcome: "rejected" }]);
+    expect(await current(40)).toMatchObject({ state: "rejected", stoppedIn: "awaiting-acceptance" });
+    expect((await status()).holder?.issueNumber).toBe(41);
+    expect(f.tokens.successes.map((success) => success.taskToken)).toContain("token-41");
+    // The issue stays open with one comment; nothing is pushed, merged or deployed.
+    expect((await f.forge.getIssue(40)).state).toBe("open");
+    const comments = commentsOn(40);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toMatch(/rejected/);
+    expect(comments[0]).toContain(`#${String(pr)}`);
+    expect(f.forge.merges).toEqual([]);
+    expect(executions.starts).toEqual([]);
+  });
+
+  it("Scenario: Pull request closed during QA rejects", async () => {
+    const { workItem, pr } = await asking(40);
+    await f.db.pool.query("UPDATE work_items SET state = 'qa' WHERE id = $1", [workItem.id]);
+    await openAttempt(f.db.pool, { workItemId: workItem.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(workItem.changeId, 1) });
+    executions.histories.set(executionOf(40), [submitted(QA_TASK)]);
+    f.forge.closePullRequest(pr);
+
+    const outcome = await handlePullRequestClosed(context(), pr);
+
+    expect(outcome).toMatchObject({ outcome: "rejected" });
+    expect(executions.stops.map((stop) => stop.executionArn)).toEqual([executionOf(40)]);
+    expect(ecsTasks.stops.map((stop) => stop.taskArn)).toEqual([QA_TASK]);
+    expect((await listAttempts(f.db.pool, workItem.id)).filter((attempt) => attempt.role === QA_ROLE)).toMatchObject([{ outcome: "aborted" }]);
+    expect(await current(40)).toMatchObject({ state: "rejected", stoppedIn: "qa" });
+    expect((await status()).holder).toBeUndefined();
+    expect(await findOpenApproval(f.db.pool, workItem.id)).toBeUndefined();
+  });
+
+  it("takes a waiting work item out of the queue, stops nothing that has ended, and comments once when repeated", async () => {
+    await asking(40);
+    const { workItem, pr } = await asking(41);
+    executions.statuses.set(executionOf(41), "SUCCEEDED");
+    f.forge.closePullRequest(pr);
+
+    expect(await handlePullRequestClosed(context(), pr)).toMatchObject({ outcome: "rejected" });
+    expect(await handlePullRequestClosed(context(), pr)).toMatchObject({ outcome: "ignored" });
+
+    expect(executions.stops).toEqual([]);
+    expect((await status()).queue).toEqual([]);
+    expect((await status()).holder?.issueNumber).toBe(40);
+    expect(await current(41)).toMatchObject({ id: workItem.id, state: "rejected" });
+    expect(commentsOn(41)).toHaveLength(1);
   });
 });

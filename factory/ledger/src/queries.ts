@@ -444,14 +444,14 @@ export class StateChanged extends Error {
   }
 }
 
-/** The states a work item stops in; `stopped_in` records where it was. */
-const STOPPED = ["aborted", "escalated"];
+/** The states a work item stops in; `stopped_in` records where it was. A rejected work item stopped for good (add-acceptance-release). */
+const STOPPED = ["aborted", "escalated", "rejected"];
 
 /**
  * Moves the work item from `from` to `state` and returns it (compare-and-set, add-work-item-resume):
  * one statement that changes the row only while it is in `from`, so a stopped worker that writes
  * late cannot move an aborted work item. A work item in another state rejects with StateChanged; a
- * missing one is an error. Stopping (`aborted`, `escalated`) records the state it stopped in as
+ * missing one is an error. Stopping (`aborted`, `escalated`, `rejected`) records the state it stopped in as
  * `stopped_in`, kept from one stopped state to the other; any other state clears it.
  */
 export async function setWorkItemState(db: Db, workItemId: string, state: string, expected: { from: string }): Promise<WorkItemRow> {
