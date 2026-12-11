@@ -479,6 +479,8 @@ export interface ReviewInputExtras {
   revision?: string;
   /** The last accepted QA report, as JSON. */
   qaReport?: unknown;
+  /** Where the folder goes instead of the reviewer attempt's, and nothing is uploaded: a question session's folder. */
+  dir?: string;
 }
 
 /** Writes, locks and uploads one reviewer attempt's input folder; an earlier folder of the same number is replaced. */
@@ -489,7 +491,7 @@ export async function writeReviewInput(
   n: number,
   extras: ReviewInputExtras = {},
 ): Promise<ReviewInput> {
-  const dir = reviewInputDir(ctx.home ?? factoryHome(), item.changeId, n);
+  const dir = extras.dir ?? reviewInputDir(ctx.home ?? factoryHome(), item.changeId, n);
   await removeReviewInput(dir);
 
   const base = ctx.target.defaultBranch;
@@ -517,7 +519,7 @@ export async function writeReviewInput(
   await lock(dir);
 
   const storePrefix = reviewPrefix(item.changeId, n);
-  for (const [path, content] of files) await ctx.store.put(`${storePrefix}/input/${path}`, content);
+  if (extras.dir === undefined) for (const [path, content] of files) await ctx.store.put(`${storePrefix}/input/${path}`, content);
   return { dir, commit, storePrefix };
 }
 
