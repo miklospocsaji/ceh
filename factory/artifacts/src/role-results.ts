@@ -73,6 +73,17 @@ export const CodeReviewResult = z
   });
 export type CodeReviewResult = z.infer<typeof CodeReviewResult>;
 
+/**
+ * The reviewer's mapping of an owner's `/revise` at acceptance (add-acceptance-release, decisions 3
+ * and 10): a code review whose verdict must be `changes-requested`, since the owner's comment is
+ * what must change. An `approve` fails the attempt as an invalid result.
+ */
+export const CodeReviewRevisionResult = CodeReviewResult.refine((review) => review.verdict === "changes-requested", {
+  message: "an owner revision is what must change: the verdict must be changes-requested, with findings that name the tasks to reopen",
+  path: ["verdict"],
+});
+export type CodeReviewRevisionResult = z.infer<typeof CodeReviewRevisionResult>;
+
 
 const PlanTask = z.strictObject({
   id: TaskId,

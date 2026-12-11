@@ -37,7 +37,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 ## 3. The reviewer
 
 - [x] 3.1 Write failing tests, then the reviewer's prompt and the `kind` description of `code-review-result`: a finding that asks for a test is `kind: test` (`design.md`, decision 20). Verify with the scenario Finding that asks for a regression test is a test finding.
-- [ ] 3.2 Write failing tests, then `overlays/revise.md` and the reviewer's revision mode: the owner's comment as `revision.md` in Review's input folder, fenced as the owner's feedback, and a result that must be `changes-requested` (`design.md`, decisions 3 and 10). Verify with the scenario Owner revision reaches the reviewer as feedback.
+- [x] 3.2 Write failing tests, then `overlays/revise.md` and the reviewer's revision mode: the owner's comment as `revision.md` in Review's input folder, fenced as the owner's feedback, and a result that must be `changes-requested` (`design.md`, decisions 3 and 10). Verify with the scenario Owner revision reaches the reviewer as feedback.
 - [ ] 3.3 Write failing tests, then the reviewer's question session at acceptance: the question overlay, the worktree at the branch head, Review's input folder with the last QA report (`design.md`, "Commands and resuming"). Verify with the scenario Acceptance question session reads the change as built.
 
 ## 4. Acceptance

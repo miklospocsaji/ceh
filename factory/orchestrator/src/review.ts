@@ -54,7 +54,7 @@ import {
   type TaskRow,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, renderReviewPrompt, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, renderReviewPrompt, renderRevisionFile, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import { changeFolder } from "./change-files.ts";
@@ -469,8 +469,26 @@ export interface ReviewInput {
   storePrefix: string;
 }
 
+/**
+ * What an input folder holds beside Review's own files (add-acceptance-release): the owner's
+ * comment as `revision.md` for Triage, and the last QA report as `qa-report.json` for a question
+ * at acceptance.
+ */
+export interface ReviewInputExtras {
+  /** An owner's `/revise` text at acceptance, fenced as the owner's feedback. */
+  revision?: string;
+  /** The last accepted QA report, as JSON. */
+  qaReport?: unknown;
+}
+
 /** Writes, locks and uploads one reviewer attempt's input folder; an earlier folder of the same number is replaced. */
-export async function writeReviewInput(ctx: ReviewContext, item: WorkItemRow, worktree: string, n: number): Promise<ReviewInput> {
+export async function writeReviewInput(
+  ctx: Pick<ReviewContext, "db" | "forge" | "target" | "store" | "home">,
+  item: WorkItemRow,
+  worktree: string,
+  n: number,
+  extras: ReviewInputExtras = {},
+): Promise<ReviewInput> {
   const dir = reviewInputDir(ctx.home ?? factoryHome(), item.changeId, n);
   await removeReviewInput(dir);
 
@@ -488,6 +506,8 @@ export async function writeReviewInput(ctx: ReviewContext, item: WorkItemRow, wo
     ["issue.md", issueText(issue.title, issue.body)],
   ]);
   for (const [taskId, gates] of await lastGreenGates(ctx, item, tasks)) files.set(`gates/${taskId}.json`, `${JSON.stringify(gates, null, 2)}\n`);
+  if (extras.revision !== undefined) files.set("revision.md", renderRevisionFile(extras.revision));
+  if (extras.qaReport !== undefined) files.set("qa-report.json", `${JSON.stringify(extras.qaReport, null, 2)}\n`);
   files.set("README.md", readme(item, ctx.target.contracts, [...files.keys()]));
 
   for (const [path, content] of files) {
@@ -514,7 +534,7 @@ function planTask(task: TaskRow) {
 }
 
 /** Each live task's last passed green gates: from the artifact store where its attempt wrote them, otherwise from the ledger. */
-async function lastGreenGates(ctx: ReviewContext, item: WorkItemRow, tasks: readonly TaskRow[]): Promise<Map<string, GatesResult>> {
+async function lastGreenGates(ctx: Pick<ReviewContext, "db" | "store">, item: WorkItemRow, tasks: readonly TaskRow[]): Promise<Map<string, GatesResult>> {
   const attempts = await listAttempts(ctx.db, item.id);
   const found = new Map<string, GatesResult>();
   for (const task of tasks) {
@@ -561,6 +581,8 @@ function readme(item: WorkItemRow, contracts: string, files: readonly string[]):
     "- `tasks.json`: the plan's tasks, with their files, scenarios and tests",
     `- \`gates/\`: each task's last passed green gate result${gates.length === 0 ? " (none yet)" : `: ${gates.map((file) => `\`${file}\``).join(", ")}`}`,
     "- `issue.md`: the issue the change answers",
+    ...(files.includes("revision.md") ? ["- `revision.md`: the owner's `/revise` comment at acceptance, fenced as the owner's feedback"] : []),
+    ...(files.includes("qa-report.json") ? ["- `qa-report.json`: the last QA report of the change as deployed to `test`"] : []),
     "",
     `The change's documents are in the checkout under \`${changeFolder(item.changeId)}/\`: \`proposal.md\`, the delta specs under \`specs/\`, \`design.md\` and \`tasks.md\`. The contracts are under \`${contracts.replace(/\/$/, "")}/\`.`,
     "",
