@@ -470,7 +470,8 @@ function findingsBlock(findings: readonly QaFinding[]): string[] {
 
 /**
  * Copies the screenshots the report names, and no other, to `qa-evidence/<folder>/<viewport>-<k>.png`
- * under a random folder; a repeated CheckQA reuses the folder `published.json` records. Returns
+ * under a random folder; a repeated CheckQA reuses the folder `published.json` records and copies
+ * the files again, since the worker can only write there. Returns
  * each one's URL, by viewport and browser name.
  */
 async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, report: QaReport): Promise<Map<string, string>> {
@@ -500,12 +501,11 @@ async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, report
   const urls = new Map<string, string>();
   try {
     for (const file of published.files) {
-      const target = qaEvidenceKey(published.folder, file.file);
-      if (!(await ctx.store.exists(target))) {
-        const path = join(dir, file.file);
-        await ctx.store.getFile(qaScreenshotKey(item.changeId, n, file.viewport, file.name), path);
-        await ctx.store.putFile(target, path);
-      }
+      // Copied every time: the worker may only write under qa-evidence/, so it cannot ask whether a
+      // file is there (S3 refuses the HEAD), and a repeat writes the same bytes to the same key.
+      const path = join(dir, file.file);
+      await ctx.store.getFile(qaScreenshotKey(item.changeId, n, file.viewport, file.name), path);
+      await ctx.store.putFile(qaEvidenceKey(published.folder, file.file), path);
       urls.set(`${file.viewport}/${file.name}`, `${ctx.evidenceUrl.replace(/\/+$/, "")}/${published.folder}/${file.file}`);
     }
   } finally {

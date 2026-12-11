@@ -134,13 +134,13 @@ async function qaOutput(n: number, output: QaOutput, issueNumber = 40): Promise<
 let calls: FakeCall[] = [];
 let folders = 0;
 
-async function check(steps: FakeStep[] = [], issueNumber = 40): Promise<CheckQaOutcome> {
+async function check(steps: FakeStep[] = [], issueNumber = 40, store: CheckQaContext["store"] = f.store): Promise<CheckQaOutcome> {
   const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), steps);
   const ctx: CheckQaContext = {
     db: f.db.pool,
     forge: f.forge,
     target: TARGET,
-    store: f.store,
+    store,
     taskTokens: f.tokens,
     runRole: fake.runRole,
     classifier,
@@ -424,6 +424,26 @@ describe("CheckQA's publishing and clean path (task 5.3)", { timeout: 60_000 }, 
     expect(files.map((file) => file.split("/")[1]).sort()).toEqual(["desktop-1.png", "desktop-2.png", "mobile-1.png"]);
     for (const banned of [changeIdOf(40), "40", commit.slice(0, 7)]) expect(folder).not.toContain(banned);
     for (const file of files) expect(readFileSync(join(f.store.root, "qa-evidence", file)).equals(PNG)).toBe(true);
+  });
+
+  it("publishes with only write access to qa-evidence/, as the worker's role grants", async () => {
+    // vocab #46: the worker may only put under qa-evidence/, so S3 refuses a HEAD there with a 403,
+    // which the SDK reports as UnknownError. A repeated check copies the same files again instead
+    // (see Repeated QA check posts the report once).
+    const refused = (key: string) => key.startsWith("qa-evidence/");
+    const writeOnly: CheckQaContext["store"] = {
+      exists: (key) => (refused(key) ? Promise.reject(new Error("UnknownError")) : f.store.exists(key)),
+      get: (key) => (refused(key) ? Promise.reject(new Error("UnknownError")) : f.store.get(key)),
+      getFile: (key, path) => (refused(key) ? Promise.reject(new Error("UnknownError")) : f.store.getFile(key, path)),
+      put: (key, body) => f.store.put(key, body),
+      putFile: (key, path) => f.store.putFile(key, path),
+    };
+    await inQa();
+    await qaOutput(1, { outcome: { passed: true }, report: failingReport(), shots: FAILING_SHOTS });
+
+    expect((await check([classified("spec-ambiguity", "Which list?")], 40, writeOnly)).kind).toBe("escalate");
+
+    expect(storeFiles("qa-evidence")).toHaveLength(FAILING_SHOTS.length);
   });
 
   it("Scenario: Clean QA run is announced", async () => {

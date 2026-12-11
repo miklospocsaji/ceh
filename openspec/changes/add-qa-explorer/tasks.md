@@ -193,6 +193,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - if the reviewer catches the break before QA, that is recorded, and a subtler mobile-only break is seeded in a second round
   - the fix round reopens the scenario's task, keeps `test`, and the second QA run is clean
   - the issue's last comment names the web URL and that the work item holds `test`
+  - 2026-12-11, in progress: `vocab` #46, change `add-create-list-rename-and-delete`, pull request #47. It escalated twice in Build (task 1.1, whose scenarios the contracts satisfied, and task 1.4, which task 1.3 had built), fixed by `add-contract-tasks`. Review approved, `test` was deployed and QA attempt 1 reported `issues`: every trajectories call answered "internal error" (`operator does not exist: uuid = text` in the Lambda's log; the unit tests' fake database cannot see it, and Review missed it). The owner's seed (a `whiteSpace: "nowrap"` row, commit `085ce24`) was hidden behind it. CheckQA then failed with `UnknownError`: `publish` asked S3 whether each screenshot was under `qa-evidence/`, where the worker may only write, so the HEAD got a 403. Fixed by copying every time, with a test of a write-only store.
 - [ ] 9.4 Update `CLAUDE.md`: the M4 status, QA under "Cloud runs" (the QA task, its log stream, its files under `qa/` and the published screenshots), and the QA login's parameter. Verify every command and path it names exists.
 
 ## Workflow follow-up
