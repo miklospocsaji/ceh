@@ -89,6 +89,7 @@ import {
   questionNeedsTextReply,
   resumeClosedIssueReply,
   resumeFailedReply,
+  releasingReply,
   resumeNeedsGuidanceReply,
   resumeNoWorkItemReply,
   resumePullRequestOpenReply,
@@ -111,6 +112,8 @@ export interface QuestionContext {
   runRole: RunRole;
   proposalAuthor: Role;
   architect: Role;
+  /** The reviewer, who revises and answers at acceptance; the worker always gives it. */
+  reviewer?: Role;
   /** Where the fresh clone for an answer goes; defaults to the system's temp directory. */
   home?: string;
 }
@@ -288,7 +291,7 @@ const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "
 const AWAITING_TEST = "awaiting-test";
 /** The commands the busy reply covers; the others have their own answer in a running state. */
 const BUSY_VERBS: readonly KnownVerb[] = ["approve", "revise", "question"];
-const AWAITING: readonly string[] = ["awaiting-proposal-approval", "awaiting-design-approval"];
+const AWAITING: readonly string[] = ["awaiting-proposal-approval", "awaiting-design-approval", "awaiting-acceptance"];
 /** How long an open question attempt keeps a work item busy; older ones were left by a crash. */
 export const QUESTION_STALE_MS = 30 * 60 * 1000;
 
@@ -439,6 +442,8 @@ async function decideApprove(ctx: CommandContext, workItem: WorkItemRow | undefi
   const result = await ctx.approve(workItem, ctx.target.owner, ctx.db);
   switch (result.kind) {
     case "resumed":
+      // An acceptance is confirmed here: Release runs next (add-acceptance-release).
+      if (result.approval === "acceptance") return { outcome: "applied", reply: releasingReply(workItem) };
       // A proposal's approval is confirmed by Approved, which the execution runs next; a design's
       // by the approver. Either way, that confirmation is the one reply.
       return { outcome: "applied", reply: undefined, ...(result.commentError === undefined ? {} : { commentError: result.commentError }) };
@@ -533,9 +538,15 @@ async function budgetRefusal(ctx: CommandContext, command: Command, workItem: Wo
 }
 
 function stageOf(workItem: WorkItemRow): Stage {
+  if (workItem.state === "awaiting-acceptance") return "acceptance";
   return workItem.state === "awaiting-design-approval" ? "design" : "proposal";
 }
 
+/** Whose session revises or answers at a stage: at acceptance the reviewer (add-acceptance-release, decision 3). */
 function authorOf(ctx: CommandContext, stage: Stage): Role {
+  if (stage === "acceptance") {
+    if (ctx.question.reviewer === undefined) throw new Error("no reviewer configured for the acceptance stage");
+    return ctx.question.reviewer;
+  }
   return stage === "design" ? ctx.question.architect : ctx.question.proposalAuthor;
 }

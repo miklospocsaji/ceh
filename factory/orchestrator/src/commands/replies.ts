@@ -234,6 +234,11 @@ export function answerFailedReply(command: Command, stage: StageName): string {
   return `${quote(command)}\n\nThe question was not answered: the ${AUTHOR[stage]}'s question session ended without an answer. Nothing changed, and the approval is still open; ask it again with \`/question\`.`;
 }
 
+/** `/approve` at acceptance (add-acceptance-release): the change goes on to Release. */
+export function releasingReply(workItem: WorkItemRow): string {
+  return `\`${workItem.changeId}\` is accepted and being released: the factory archives the change on its branch, merges the pull request once the target's checks pass, and deploys the default branch to production. The work item is now \`releasing\` and keeps \`test\` until it is released.`;
+}
+
 export function designApprovedReply(workItem: WorkItemRow): string {
   return `The design of \`${workItem.changeId}\` is approved. The work item goes on to Plan.`;
 }

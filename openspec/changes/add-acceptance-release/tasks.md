@@ -46,7 +46,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Clean QA run asks for acceptance
   - Repeated acceptance comment is posted once
   - Clean QA run keeps test for acceptance
-- [ ] 4.2 Write failing tests, then `/approve` at acceptance through the `command` task, with the decision `approve`. Verify with the scenario Owner accepts the change.
+- [x] 4.2 Write failing tests, then `/approve` at acceptance through the `command` task, with the decision `approve`. Verify with the scenario Owner accepts the change.
 - [ ] 4.3 Write failing tests, then `/revise` at acceptance and the `triage` handler: the reviewer's mapping, its retries, reopening the tasks with the owner's text as guidance, the round counts reset, no classifier, and the acceptance stage's revision limit and budget check (`design.md`, decisions 3, 9 and 10). Amend ADR 0017. Verify with the scenarios:
   - Owner revision reopens the tasks the reviewer names
   - Owner revision is never classified

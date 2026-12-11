@@ -390,7 +390,7 @@ async function runCommand(args: WorkerArgs, deps: WorkerDeps): Promise<number> {
         ...ctx,
         approve: (workItem, by, tx) => approve({ db: tx, forge, target, taskTokens: requireTaskTokens(deps) }, workItem, by),
         revise: (workItem, by, tx) => cloudReviser({ ...ctx, taskTokens: requireTaskTokens(deps) })(workItem, by, tx),
-        question: { runRole: deps.runRole, proposalAuthor: deps.role, architect: deps.roles.architect, home: deps.home },
+        question: { runRole: deps.runRole, proposalAuthor: deps.role, architect: deps.roles.architect, reviewer: deps.roles.reviewer, home: deps.home },
         ...(deps.taskTokens === undefined ? {} : { taskTokens: deps.taskTokens }),
       },
       issueNumber,
