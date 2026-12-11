@@ -97,7 +97,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Release is reported
   - Factory merge keeps test until released
   - Merged pull request frees test
-- [ ] 6.5 Update `docs/m4-review-preview-qa-release.md` (sections 2, 4, 6, 7, 8, 10 and 11: acceptance as an approval, the reviewer's mapping of a revision, every merged pull request released, `test` held through Release, the named merge checks, production from the default branch's head) and the brief (sections 3 and 7). Verify the doc's sections 6 and 7 match `design.md`, decisions 1 to 20.
+- [x] 6.5 Update `docs/m4-review-preview-qa-release.md` (sections 2, 4, 6, 7, 8, 10 and 11: acceptance as an approval, the reviewer's mapping of a revision, every merged pull request released, `test` held through Release, the named merge checks, production from the default branch's head) and the brief (sections 3 and 7). Verify the doc's sections 6 and 7 match `design.md`, decisions 1 to 20.
 
 ## 7. Commands and resuming
 

@@ -34,16 +34,21 @@ The brief's M4 was written when the factory and the app shared one repository. T
                           QA ─▶ CheckQA ──bug──▶ Fix ─▶ Review ─▶ DeployTest ─▶ QA
                           │ clean   (max 2 rounds; infra deploys once more; design-flaw and spec-ambiguity escalate)
                           ▼
-                 AwaitAcceptance ── /revise ──▶ Fix ─▶ Review ─▶ DeployTest ─▶ QA
-                    │ /approve        │ pull request closed unmerged
-                    ▼                 ▼
-                 Release           Rejected
-                    ▼                 ▼
-                  Done              Done      (test is freed: a lock release, nothing deployed)
+                 AwaitAcceptance ── /revise ──▶ Triage ─▶ Fix ─▶ Review ─▶ DeployTest ─▶ QA
+                    │                (the reviewer maps the comment onto the plan's tasks)
+                    │ /approve, or a merge by hand        pull request closed unmerged ─▶ Rejected
+                    ▼
+                 Archive ─▶ Merge ─24─▶ WaitMerge ─▶ Merge      (on the branch, or a follow-up after a hand merge)
+                    ▼
+                 PrepareProd ─▶ SynthProd ─▶ DeployProd ─▶ CheckProd      (the default branch's head)
+                    ▼
+                 Released      (test is freed: a lock release, nothing deployed)
 ```
 
+A pull request merged by hand in any other state stops what runs and starts a new execution, whose Adopt enters Release (AcquireRelease, then Archive). A pull request closed unmerged rejects the work item in any state but `released`.
+
 - The **pull request is opened after Review approves**, not before. The owner never sees a pull request the reviewer would have sent back.
-- **The test environment is held from AcquireTest until the work item's issue closes** (a merge closes it), or it is rejected, aborted or escalated. It is held through a QA fix round's Build and Review too, so the change being fixed is not replaced; every escalation, in any state, frees it. Every earlier state runs for any number of work items in parallel, as today. Freeing `test` deploys nothing: it keeps the last deployed change until the next deploy. Until change 4, a work item whose QA is clean is `pr-open` and holds `test` while the owner reads its pull request.
+- **The test environment is held from AcquireTest until the work item is `released` or `rejected`,** or aborted or escalated. It is held through a QA fix round's Build and Review, through acceptance, and through Release, where it is the release lock: one release at a time, and no older production deploy finishes after a newer one. The work item's own merge closes its issue, and that frees nothing. Every escalation, in any state, frees it. Every earlier state runs for any number of work items in parallel, as today. Freeing `test` deploys nothing: it keeps the last deployed change until the next deploy.
 - **QA follows a good deploy at once.** CheckTest does not comment; the owner hears once, when QA has run (section 5).
 - **Every fix goes through the same path:** the build loop, then Review, then a fresh test deploy and QA. A fix never skips a check that came before it. A failed test deploy is not a fix round: it escalates, and `/resume` after the owner's fix goes through Review again.
 
@@ -82,10 +87,11 @@ The brief's M4 was written when the factory and the app shared one repository. T
   - Otherwise the work item queues, and the issue gets one comment naming the holder and how `test` is freed.
   - Freeing `test` hands it to the first in the queue whose execution still lives, through the same code.
 - **What frees it:**
-  - the issue closing (merging the pull request closes it); a `pr-open` work item stays `pr-open`
-  - Rejected (the pull request was closed unmerged; change 4)
+  - Released: CheckProd frees it once the production smoke check passes (section 7)
+  - Rejected: the pull request was closed unmerged
   - `/abort`, which also applies to a `pr-open` work item that holds `test`
-  - an escalation of the holder: in PrepareTest, CheckTest, or the `escalate` task after a crash
+  - an escalation of the holder: in PrepareTest, CheckTest, Release, or the `escalate` task after a crash
+  - the issue closing while its pull request is not merged. A merged pull request is released instead, and its own merge closing the issue frees nothing (add-acceptance-release, decision 17)
 
   A work item that stops while it waits leaves the queue. A resumed work item goes through Review again and queues again. The owner's "one work item in test at a time" is this lock; nothing else waits on it.
 - **Freeing `test` is only a lock release** (owner, 3 December 2026). This doc first had a ReleaseTest state that reset `test` to the default branch and deployed it; it was removed as overengineered, since every deploy starts from the default branch anyway. An aborted or rejected change stays live on `test` until the next deploy.
@@ -105,7 +111,7 @@ The brief's M4 was written when the factory and the app shared one repository. T
    - Its task role may only read the deploy's files and write its outcome, and assume the target account's CDK deploy and file-publishing roles in the target's region.
    - It holds no GitHub token, no ledger access and no model key, and runs no repository code.
 4. **CheckTest, in the worker.** It reads both outcomes, then asks the target's smoke URL, a literal `https` URL in `target.yaml` (`vocab`: `https://api.test.vocab.logtion.app/health`), every 5 seconds for up to 2 minutes, following no redirect. It passes once the answer is 200 with a JSON `commit` equal to the pushed commit.
-   - **Passed:** the work item is `pr-open` and holds `test`; the issue and the pull request each get one comment with the web URL, the commit and how `test` is freed.
+   - **Passed:** the first QA attempt is written, and the work item is `qa` and keeps `test`. Nothing is commented: the owner hears once, when QA has run (section 5).
    - **Failed:** the failure classifier labels it (the log fenced as untrusted data). `infra`, or a task that left no outcome, deploys once more after 60 seconds. Anything else, a second infra failure, or a refused assembly (never classified) escalates: one comment with the step, the commit, the label and the end of the log, and `test` is freed. **No task is reopened: there are no deploy fix rounds** (owner, 3 December 2026). The owner pushes a fix and `/resume`s, and the new head is reviewed before it is deployed.
 
 ## 5. QA explorer
@@ -140,41 +146,49 @@ Settled in detail by `add-qa-explorer` (its `design.md`, decisions 1 to 13) and 
   - At most 2 QA rounds (`work_items.qa_rounds`); the third report labelled `bug` escalates.
 - **`test` is held through a QA fix round** (decision 5): the work item keeps it through Build and Review, AcquireTest lets it through at once, and the others keep waiting. Every escalation, in any state, frees `test` (decision 6).
 - **The report on the pull request:** one comment per accepted report, with a table of scenarios × viewports, the notes and findings fenced as untrusted data, and the screenshots the report names as images. They are copied to `qa-evidence/<128 random bits>/<viewport>-<k>.png`, named by the worker, and served by CloudFront from that prefix only, kept 180 days (D5). A repeated CheckQA posts the report once.
-- **Clean:** the issue gets one comment with the web URL, the commit, the verdict and how `test` is freed, and the work item is `pr-open`, holding `test` (until change 4).
+- **Clean:** the work item awaits acceptance, holding `test` (section 6). The acceptance comment replaces the clean run's own comment on the issue (add-acceptance-release).
 - **The QA login:** the owner creates a user on the target's test environment (D6), kept in ceh's SSM as `/ceh/targets/<name>/qa-login`, a SecureString JSON `{ "username", "password" }`, the QA task's only secret besides the model credential.
 
 ## 6. Acceptance
 
-- **AwaitAcceptance** is a `waitForTaskToken` state, like the approvals. The factory comments on the issue and the pull request with:
-  - the test URL
-  - the review summary
-  - the QA report
-  - the cost so far
-  - the commands that apply: "Try it on `<test URL>`. Reply `/approve` to release it, `/revise` with what to change, or close the pull request to reject it."
-- **`/approve`** (owner only, as always) accepts, and the execution goes on to Release.
-- **`/revise <text>`** is the owner's own QA feedback. It goes to the classifier like a QA finding: a fix round with the comment as evidence, then Review, DeployTest, QA, and acceptance is asked again. At most 5 revisions, as for proposals.
-- **`/question`** is answered by a read-only session of the reviewer, about the change as built: the same mechanism as M3.5's, with the same limits.
-- **Closing the pull request unmerged rejects** the work item. The webhook gains `pull_request.closed`, and the work item becomes `rejected`, which frees `test`.
-- **Merging by hand** is treated as `/approve` (the webhook sees `pull_request.closed` with `merged: true`). Release then archives in a follow-up pull request, since the archive commit can no longer go on the branch (section 7).
+Settled by `add-acceptance-release` (ADR 0020).
+
+- **AwaitAcceptance is an approval of kind `acceptance`.** It is a `waitForTaskToken` worker task with no timeout, like the other approvals, and reuses their token handling, busy replies and per-stage counts (5 revisions, 10 questions). The execution history holds only the decision, `approve` or `revise`. A clean CheckQA leads to it, and the work item is `awaiting-acceptance` and keeps `test`.
+- **The acceptance comment** goes once per acceptance round, on the issue and on the pull request, found again by a marker with the approval's id. It has the test web URL and the deployed commit, the review rounds and the last verdict, the QA rounds, the last verdict and a link to the QA report's comment, and the cost so far. It ends: "Try it on `<web URL>`. Reply `/approve` to release it, `/revise` with what to change, `/question` to ask about it, or close the pull request to reject it."
+- **`/approve`** (owner only, as always) closes the approval, makes the work item `releasing`, and the execution goes on to Release.
+- **`/revise <text>`** is mapped by the reviewer in **Triage**, in Review's place: the reviewer, with the overlay `overlays/revise.md`, reads the change as built and the comment, fenced as the owner's feedback, and must answer `changes-requested` with findings naming the plan's tasks. The reopened tasks are built again with the findings and the owner's text, then Review, a test deploy and QA run again, and acceptance is asked again. An acceptance revision starts the review and QA round counts again. Triage retries an invalid answer up to 3 attempts, then escalates. At most 5 revisions.
+- **`/question`** is answered by a read-only session of the reviewer, with the question overlay, Review's input folder at the branch head and the last QA report: the same mechanism and limits as M3.5's.
+- **A pull request event goes to the `command` task.** The webhook routes `pull_request.closed` to `command --pull-request <n>`, whoever closed it. The task reads the pull request from the forge, never from the payload, and finds the work item by the head branch:
+  - **closed unmerged: rejected, for good.** Anything running is stopped as `/abort` stops it, the approval is closed `rejected`, `test` is freed (or the queue left), and the work item is `rejected`. The issue gets one comment and stays open, and the branch is left as it is.
+  - **merged by hand: released, whatever the state.** At acceptance it is `/approve`, with the approval closed `merged-by-hand`. In a running state the execution and its task are stopped first; after an abort or an escalation nothing runs. Then a new execution, `issue-<n>-release-<pr>`, enters Release, waiting for `test` first. Release archives the change in a follow-up pull request (section 7).
+  - the follow-up's own pull request, a work item `released` or `rejected`, or no work item at all: nothing, and no reply.
+- **A closed issue whose pull request is merged belongs to the release:** `command --closed` does nothing for it. In `releasing`, the factory's own merge closed it.
 - **Auto-merge** for small changes (brief section 8) moves to M4.5: in M4 every change waits for the owner.
 
 ## 7. Release
 
-1. **Archive, on the branch.** The worker runs `openspec archive <id> --yes` on the feature branch, with the target's pinned OpenSpec, as the gates do. It commits `chore(<id>): archive the change` and pushes. The pull request then carries its own archive, and master never holds a shipped change that is still active.
-2. **Merge, by the factory.** The worker waits for the pull request's required checks (the target's CI) on that commit, then merges it with a merge commit. `vocab`'s master requires a pull request and its `check` status, with no approving review, so `ceh-app[bot]` can merge once CI is green. A red CI after the archive escalates.
-3. **Deploy production.** The synth task synthesises the default branch's merge commit for `prod`, the deployer deploys it, and the worker runs the smoke check.
-   - A failed production deploy escalates at once, with no retry. CloudFormation rolls the stack back, but master already holds the change, so the owner decides.
-   - `/resume` retries the deploy.
-4. **Report.** A comment on the issue: released, the production URL, the commit, and the final cost per role. The work item becomes `released`, and the issue is closed by the merge (`Closes #n`).
-5. **`test` is freed** (section 4): the merge closed the issue.
+Settled by `add-acceptance-release` (ADR 0020). Every Release state runs in the work item that holds `test`, as `releasing`.
 
-If the pull request was merged by hand, step 1 becomes a follow-up pull request `archive-<id>` that the factory opens and merges once CI is green. The production deploy waits for that merge.
+1. **Archive, on the branch, in the worker.** The branch's head must be the commit QA tested, the one the approving review read. Otherwise the branch moved after acceptance: the work item escalates, and `/resume` reviews the new head. The worker refuses a `tasks.md` with an unticked task (`openspec archive --yes` archives it anyway) and a target that pins another OpenSpec. Then it runs `openspec archive <id> --yes` with ceh's pinned OpenSpec, `TZ=UTC` (the folder's date is the UTC date), `NO_COLOR=1`, no telemetry and stdin closed. It commits `chore(<id>): archive the change` as `ceh-app[bot]` and pushes, never forced. A refusal pushes nothing and escalates, quoting the end of OpenSpec's output. A branch already archived is not archived again. The pull request then carries its own archive, and the default branch never holds a released change that is still active.
+2. **Merge, by the factory.** `merge.checks` in `target.yaml` names the checks a merge waits for (`vocab`: `[check]`), each matched by name: the newest check run of that name, and the newest commit status of that context. The combined status is never read, since it is `pending` for a commit with no statuses.
+   - all named checks succeeded on the archive commit: a merge commit, guarded by that commit's SHA
+   - one pending or missing: exit 24, WaitMerge (60 seconds), then Merge again, for up to 60 minutes from the archive commit's time
+   - a failed check, or the 60 minutes passing: escalate, naming the check and its link
+   - a head that is not the archive commit (the owner pushed after it): escalate, saying that a merge by hand releases the change
+   - GitHub refusing the merge (a conflict, a protection rule): escalate with its message
+3. **Deploy production from the default branch's head.** PrepareProd checks that the head contains the merge commit and writes the deploy's input with `environment: prod`. A later merge rides along. SynthProd synthesises it with the `prod` synth command and no secret. DeployProd checks the assembly against the `prod` stacks only and deploys it. CheckProd polls the `prod` smoke URL until it answers with that commit. Each production deploy is one `deploy` attempt in state `releasing`, under the same `deploys/<change-id>/<n>/` as the test deploys, numbered after them.
+   - **A failed production deploy escalates at once**, with no classifier and no second deploy (the tasks' crash retries stay). CloudFormation rolls the stack back, but the default branch already holds the change, so the owner decides. The comment names the step, the commit and the end of the log.
+   - `/resume` deploys again: the new execution waits for `test`, and archives and merges nothing again.
+4. **Report.** One comment on the issue: released, the production web URL, the commit, and the final cost per role. The pull request's body shows the release. The work item becomes `released`, and the merge closed the issue (`Closes #n`).
+5. **`test` is freed** once the work item is `released` (section 4). The factory's merge closing the issue freed nothing.
+
+**After a merge by hand,** step 1 archives on a branch `archive-<id>` from the default branch's head and opens a pull request "Archive `<id>`" with `Refs #<n>`, or reuses the open one. Step 2 merges that pull request the same way, and production is deployed only after it. If the default branch no longer holds the change's active folder (it was archived by hand), there is nothing to archive, and production is deployed at once.
 
 The retro role stays in M7.
 
 ## 8. Target config
 
-`targets/<name>/target.yaml` gains `environments`. `add-test-deploy` settled the account, the region and `test` (ADR 0014); `origins`, `prod` and `qa` are still a sketch for changes 3 and 4:
+`targets/<name>/target.yaml` gains `environments`, `merge` and `qa`. `add-test-deploy` settled the account, the region and `test`, `add-qa-explorer` `origins` and `qa`, and `add-acceptance-release` `prod` and `merge` (ADR 0014):
 
 ```yaml
 environments:
@@ -188,9 +202,14 @@ environments:
     web: https://test.vocab.logtion.app
     origins: [https://test.vocab.logtion.app, https://api.test.vocab.logtion.app]
   prod:
+    # Always the default branch: deployed by Release after the factory's merge.
     synth: pnpm infra:synth --env prod --out {out}
     stacks: [VocabApp-prod]
     smoke: https://api.vocab.logtion.app/health
+    web: https://vocab.logtion.app
+merge:
+  # The checks a merge waits for on the pull request's head; vocab's CI job.
+  checks: [check]
 qa:
   viewports: [desktop, mobile]
   login: true        # the credential is in ceh's SSM, /ceh/targets/vocab/qa-login
@@ -202,7 +221,7 @@ qa:
 - **Test author:** `app/*/test/**` and `infra/test/**`.
 - **Unit tests:** `unitTestPath` becomes a list (`app/`, `infra/`), so the gates run the infra tests too. The coverage gate reads them from Vitest's report.
 
-The loader's existing checks apply to the new commands: plain words, no shell. The synth command holds `{out}` once; the URLs are literal `https` URLs, never a stack output, since outputs come from an agent-written template; and the `test` branch is never the default branch.
+The loader's existing checks apply to the new commands: plain words, no shell. The synth command holds `{out}` once; the URLs are literal `https` URLs, never a stack output, since outputs come from an agent-written template; and the `test` branch is never the default branch. `prod` has no branch and no origins, since it is always the default branch and QA never runs there. A stack may not be listed for both environments, and `prod` and `merge` are required.
 
 ## 9. Infrastructure in ceh
 
@@ -225,7 +244,9 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 - Attempts for `reviewer` and `qa-explorer`, and one `deploy` attempt per test deploy, in state `deploying-test`, whose failure reason names the step (`synth-failed`, `assembly-refused`, `deploy-failed`, `smoke-failed`, `no-outcome`) and whose result is the deployed commit. Their files (`review.json`, `qa-report.json`, a deploy's input, assembly and outcomes) are in the artifact bucket.
 - A `qa-explorer` attempt per QA attempt, in state `qa`, opened by the worker when it writes the attempt's input, with the report as its result, its messages and cost replayed from `messages.jsonl`, and the classifier's label on it. A failed sign-in closes it `login-failed`, with no messages and no cost. Its files are under `qa/<change-id>/<n>/` in the artifact bucket, and the published screenshots under `qa-evidence/`. A task reopened by QA names the QA attempt in `reopened_by`.
 - `review_rounds` and `qa_rounds` per work item, for the limits. `qa_rounds` counts the reports labelled `bug` since the start or since a `/resume` of an escalation.
-- An approval kind `acceptance`, with outcomes `approved`, `revise`, `rejected` and `merged-by-hand`.
+- An approval kind `acceptance`, with outcomes `approved`, `revise`, `aborted`, `rejected` (the pull request was closed unmerged) and `merged-by-hand` (migration 0011). The work item states need no constraint; `stopped_in` also records where a `rejected` work item was.
+- Triage's mapping is a `reviewer` attempt in state `reviewing`, naming the `/revise` comment; a review counts toward the rounds only in state `review`. A question at acceptance is an attempt in state `acceptance-question`. An acceptance revision starts `review_rounds` and `qa_rounds` again, as an escalated `/resume` does.
+- A production deploy is one `deploy` attempt in state `releasing`, with the test deploys' failure reasons and the deployed commit as its result. A deploy's number, and its folder `deploys/<change-id>/<n>/`, follows every deploy of the change: it is kept in the attempt's store prefix, since the ledger numbers attempts per state.
 
 ## 11. Owner commands in the new states
 
@@ -233,11 +254,11 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 | --- | --- | --- | --- | --- | --- |
 | `reviewing`, `deploying-test`, `qa`, `releasing` | busy reply | busy reply | busy reply | stops (frees test) | "running" |
 | `awaiting-test` | "nothing awaits; waiting for test, held by #n" | same | same | stops, leaves the queue | "running" |
-| `pr-open`, holding `test` (until change 4) | "the pull request is open" | same | same | frees test; the work item is `aborted` | "the pull request is open" |
-| `awaiting-acceptance` | accepts | a fix round | answered by the reviewer | stops, frees test | "running" |
-| `released`, `rejected` | "done" | "done; open a new issue" | "done" | "nothing runs" | "done" |
+| `pr-open`, holding `test` (an execution from before change 4) | "the pull request is open" | same | same | frees test; the work item is `aborted` | "the pull request is open" |
+| `awaiting-acceptance` | releases | Triage, then a fix round | answered by the reviewer | stops, frees test | "running" |
+| `released`, `rejected` | "done" | "done; open a new issue" | "done" | "nothing runs" | "done; open a new issue" |
 
-`/status` names the state, the review and QA rounds and the last QA verdict, whether the work item holds `test` (with the web URL) or waits behind its holder, and the cost so far. A work item stopped at or after its test deploy, in QA included, resumes at Review (ADR 0016). A work item escalated on a QA report (a third `bug`, `design-flaw` or `spec-ambiguity`) resumes as a fix round on that report, and its `/resume` must say what the builders should change; `/resume` after a failed sign-in or a QA limit deploys and runs QA again.
+`/status` names the state, the review and QA rounds and the last QA verdict, the acceptance revisions (of 5), the release step (archive, waiting for checks, merged, deploying production) and, once released, the production commit, whether the work item holds `test` (with the web URL) or waits behind its holder, and the cost so far. A work item stopped at acceptance resumes at Review, and so deploys and runs QA again before acceptance is asked again. One stopped in `releasing` resumes in Release, skipping what is done (the archive commit, the merge, a production deploy whose smoke check passed). The exception is an unmerged pull request whose head is neither the accepted head nor its archive commit: that one resumes at Review. A merged pull request enters Release from any state. A work item stopped at or after its test deploy, in QA included, resumes at Review (ADR 0016). A work item escalated on a QA report (a third `bug`, `design-flaw` or `spec-ambiguity`) resumes as a fix round on that report, and its `/resume` must say what the builders should change; `/resume` after a failed sign-in or a QA limit deploys and runs QA again.
 
 ## 12. Delivery: four OpenSpec changes in ceh, then M4.5
 
@@ -283,7 +304,7 @@ Then, from the open list:
 - [x] **D8. Four changes** in the order of section 12, with `vocab`'s auth work item after change 1.
 Settled with the owner on 3 December 2026, in `add-test-deploy`'s planning (ADR 0018):
 
-- [x] **A deployed work item keeps `test` until its issue closes.** A merge closes it; `/abort` frees it for a pull request closed unmerged. Rejected: freeing `test` right after the smoke check, so the owner could never try the change; and the `pull_request.closed` event now, which is change 4's.
+- [x] **A deployed work item keeps `test` until its issue closes.** A merge closes it; `/abort` frees it for a pull request closed unmerged. Rejected: freeing `test` right after the smoke check, so the owner could never try the change; and the `pull_request.closed` event now, which is change 4's. Replaced on 11 December 2026 by `add-acceptance-release` (ADR 0018's amendment): `test` is held until the work item is released or rejected, and its merge closing the issue frees nothing.
 - [x] **Freeing `test` is only a lock release; there is no ReleaseTest.** The next deploy starts from the default branch anyway. Cost: an aborted change stays live on `test` until the next deploy.
 - [x] **A failed deploy escalates; there are no deploy fix rounds.** Only `infra` is deployed again, once. A CloudFormation error names no plan task; fix rounds can come later if deploys fail often.
 - [x] **The deployer checks the assembly, including a list of allowed stacks.** Without it, an agent-written stack named `VocabApp-prod` would be deployed over production.
