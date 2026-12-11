@@ -31,7 +31,7 @@ import { AttemptFailed, renderClassifierPrompt, type DeployStep, type Role, type
 import { NotApplicable, type TaskTokens } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import { classificationOf } from "./design-flaw.ts";
-import { deployInputKey, deployOutcomeKey, synthOutcomeKey } from "./deploy-io.ts";
+import { deployInputKey, deployOutcomeKey, synthOutcomeKey, deployNumberOf } from "./deploy-io.ts";
 import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import type { HandlerContext } from "./handler.ts";
@@ -68,10 +68,10 @@ export type CheckTestOutcome =
   | { kind: "deploy-again"; workItem: WorkItemRow }
   | { kind: "escalate"; workItem: WorkItemRow; reason: string };
 
-type DeployFailureReason = Extract<FailureReason, "synth-failed" | "assembly-refused" | "deploy-failed" | "smoke-failed" | "no-outcome">;
+export type DeployFailureReason = Extract<FailureReason, "synth-failed" | "assembly-refused" | "deploy-failed" | "smoke-failed" | "no-outcome">;
 
 /** A failed deploy: the step, why, and the end of the step's log. */
-interface Failure {
+export interface Failure {
   step: DeployStep;
   reason: DeployFailureReason;
   detail: string;
@@ -85,13 +85,13 @@ export async function checkTest(ctx: CheckTestContext, item: WorkItemRow): Promi
   const deploys = (await listAttempts(ctx.db, item.id)).filter((attempt) => attempt.state === DEPLOYING_TEST && attempt.role === DEPLOY_ROLE);
   const attempt = deploys.find((candidate) => candidate.endedAt === null);
   if (attempt === undefined) throw new NotApplicable(`work item ${item.changeId} has no deploy running; PrepareTest opens one`);
-  const input = DeployInput.parse(JSON.parse(await ctx.store.get(deployInputKey(item.changeId, attempt.n))));
+  const input = DeployInput.parse(JSON.parse(await ctx.store.get(deployInputKey(item.changeId, deployNumberOf(attempt)))));
 
-  const failure = (await readFailure(ctx, item, attempt.n)) ?? (await smokeCheck(ctx, ctx.target.environments.test.smoke, input.commit));
+  const failure = (await readFailure(ctx, item, deployNumberOf(attempt))) ?? (await smokeCheck(ctx, ctx.target.environments.test.smoke, input.commit));
   if (failure === undefined) return deployedOutcome(ctx, item, attempt, input.commit);
 
   await closeAttempt(ctx.db, attempt.id, { outcome: "failed", failureReason: failure.reason });
-  if (failure.reason === "assembly-refused") return escalate(ctx, item, input.commit, attempt.n, failure, undefined);
+  if (failure.reason === "assembly-refused") return escalate(ctx, item, input.commit, deployNumberOf(attempt), failure, undefined);
 
   const label = failure.reason === "no-outcome" ? { kind: "infra", evidence: failure.detail } : await classify(ctx, item, attempt, input.commit, failure);
   await setAttemptClassification(ctx.db, attempt.id, label);
@@ -100,11 +100,11 @@ export async function checkTest(ctx: CheckTestContext, item: WorkItemRow): Promi
     const earlier = deploys.filter((other) => other.id !== attempt.id && other.startedAt >= heldSince && other.outcome === "failed" && classificationOf(other)?.kind === "infra");
     if (earlier.length === 0) return { kind: "deploy-again", workItem: item };
   }
-  return escalate(ctx, item, input.commit, attempt.n, failure, label);
+  return escalate(ctx, item, input.commit, deployNumberOf(attempt), failure, label);
 }
 
 /** The deploy's failure from its two outcomes; undefined when both passed. Synth's decides first. */
-async function readFailure(ctx: CheckTestContext, item: WorkItemRow, n: number): Promise<Failure | undefined> {
+export async function readFailure(ctx: Pick<CheckTestContext, "store">, item: WorkItemRow, n: number): Promise<Failure | undefined> {
   for (const [step, key] of [
     ["synth", synthOutcomeKey(item.changeId, n)],
     ["deploy", deployOutcomeKey(item.changeId, n)],
@@ -125,7 +125,7 @@ async function readFailure(ctx: CheckTestContext, item: WorkItemRow, n: number):
  * for up to 2 minutes. No redirect is followed, and only the status and `commit` are read: the
  * body never reaches a comment. Undefined when it passed.
  */
-async function smokeCheck(ctx: Pick<CheckTestContext, "fetch" | "now" | "sleep">, url: string, commit: string): Promise<Failure | undefined> {
+export async function smokeCheck(ctx: Pick<CheckTestContext, "fetch" | "now" | "sleep">, url: string, commit: string): Promise<Failure | undefined> {
   const start = ctx.now();
   let last: string;
   for (;;) {
@@ -179,7 +179,7 @@ async function classify(ctx: CheckTestContext, item: WorkItemRow, deploy: Attemp
 }
 
 /** The end of a log, cut at a line where it can be. */
-function logTail(log: string): string {
+export function logTail(log: string): string {
   if (log.length <= COMMENT_LOG_LIMIT) return log;
   const tail = log.slice(-COMMENT_LOG_LIMIT);
   const newline = tail.indexOf("\n");

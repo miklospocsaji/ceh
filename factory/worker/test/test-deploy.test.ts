@@ -352,3 +352,26 @@ describe("factory-worker merge (add-acceptance-release task 6.2)", { timeout: 60
     expect(await stateOf(40)).toBe("escalated");
   });
 });
+
+describe("factory-worker prepare-prod and check-prod (add-acceptance-release task 6.4)", { timeout: 60_000 }, () => {
+  it("deploys the default branch's head to production, and exits 0 once released, freeing test", async () => {
+    const { workItem } = await acceptedWorkItem(f, 40);
+    await run(["archive", "--issue", "40"]);
+    f.forge.setChecks(git(f.remote, "rev-parse", `refs/heads/${workItem.branch}`), [{ name: "check", source: "check-run", state: "success", url: undefined }]);
+    expect((await run(["merge", "--issue", "40"])).code).toBe(WORKER_EXIT.ok);
+
+    expect((await run(["prepare-prod", "--issue", "40"])).code).toBe(WORKER_EXIT.ok);
+    const { deploy } = JSON.parse(await f.store.get(`deploys/${workItem.changeId}/next.json`)) as { deploy: number };
+    const input = DeployInput.parse(JSON.parse(await f.store.get(deployInputKey(workItem.changeId, deploy))));
+    expect(input).toMatchObject({ environment: "prod", branch: "master", commit: git(f.remote, "rev-parse", "refs/heads/master") });
+    for (const key of [synthOutcomeKey(workItem.changeId, deploy), deployOutcomeKey(workItem.changeId, deploy)]) await f.store.put(key, JSON.stringify({ passed: true, log: "" }));
+    const fetch = (url: string) => Promise.resolve(new Response(JSON.stringify({ commit: url === TARGET.environments.prod.smoke ? input.commit : "" }), { status: 200 }));
+
+    const { code, out } = await run(["check-prod", "--issue", "40"], { fetch, sleep: () => Promise.resolve() });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain("is released");
+    expect(await stateOf(40)).toBe("released");
+    expect((await status()).holder).toBeUndefined();
+  });
+});

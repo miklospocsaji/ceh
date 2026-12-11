@@ -10,9 +10,9 @@ import type { HandlerContext } from "./handler.ts";
 import { QA, QA_ROLE } from "./qa-run.ts";
 import { countedReviews } from "./review.ts";
 
-/** Rewrites the body of the work item's open pull request, if it has one. */
+/** Rewrites the body of the work item's open pull request, or, once released, of its merged one; nothing if it has neither. */
 export async function writePullRequestBody(ctx: Pick<HandlerContext, "db" | "forge">, item: WorkItemRow, extras: PullRequestBodyExtras = {}): Promise<void> {
-  const pr = await ctx.forge.findPullRequest(item.branch);
+  const pr = (await ctx.forge.findPullRequest(item.branch)) ?? (extras.productionCommit === undefined ? undefined : await ctx.forge.findMergedPullRequest(item.branch));
   if (pr !== undefined) await ctx.forge.updatePullRequest(pr.number, { body: await renderPullRequestBody(ctx, item, extras) });
 }
 
@@ -44,6 +44,28 @@ export interface PullRequestBodyExtras {
  */
 export async function renderPullRequestBody(ctx: Pick<HandlerContext, "db">, item: WorkItemRow, extras: PullRequestBodyExtras = {}): Promise<string> {
   const tasks = await listTasks(ctx.db, item.id);
+  const attempts = await listAttempts(ctx.db, item.id);
+  const revisions = (await listComments(ctx.db, item.id)).filter((comment) => comment.verb === "revise" && comment.outcome === "applied" && comment.stateMet === "awaiting-acceptance").length;
+
+  return [
+    `Closes #${String(item.issueNumber)}.`,
+    `Built by the factory from the change \`${item.changeId}\`, tests first, one commit per task.`,
+    "## Tasks",
+    tasks.map((task) => `- [x] ${task.taskId} ${task.title}${task.doneCommit === null ? "" : ` (${task.doneCommit.slice(0, 7)})`}`).join("\n"),
+    "## Review",
+    reviewSection(countedReviews(attempts, tasks)),
+    "## QA",
+    `QA rounds: ${String(item.qaRounds)}. ${qaVerdict(attempts)}`,
+    "## Acceptance",
+    `Acceptance revisions: ${String(revisions)}.`,
+    ...(extras.productionCommit === undefined ? [] : ["## Release", `Released: the default branch was deployed to production at commit ${extras.productionCommit}.`]),
+    "## Cost",
+    await renderCostSection(ctx, item),
+  ].join("\n\n");
+}
+
+/** Each role's attempts, tokens and estimated cost as a table, the total, and what the cost means; the release comment shows it too. */
+export async function renderCostSection(ctx: Pick<HandlerContext, "db">, item: WorkItemRow): Promise<string> {
   const usage = new Map((await listAttemptUsage(ctx.db, item.id)).map((row) => [row.attemptId, row]));
   const roles = new Map<string, RoleCost>();
   const attempts = await listAttempts(ctx.db, item.id);
@@ -59,23 +81,10 @@ export async function renderPullRequestBody(ctx: Pick<HandlerContext, "db">, ite
     cost.usd += attempt.costUsdEstimate ?? 0;
     roles.set(attempt.role, cost);
   }
-  const revisions = (await listComments(ctx.db, item.id)).filter((comment) => comment.verb === "revise" && comment.outcome === "applied" && comment.stateMet === "awaiting-acceptance").length;
   const total = [...roles.values()].reduce((sum, cost) => sum + cost.usd, 0);
   const n = (value: number) => value.toLocaleString("en-US");
 
   return [
-    `Closes #${String(item.issueNumber)}.`,
-    `Built by the factory from the change \`${item.changeId}\`, tests first, one commit per task.`,
-    "## Tasks",
-    tasks.map((task) => `- [x] ${task.taskId} ${task.title}${task.doneCommit === null ? "" : ` (${task.doneCommit.slice(0, 7)})`}`).join("\n"),
-    "## Review",
-    reviewSection(countedReviews(attempts, tasks)),
-    "## QA",
-    `QA rounds: ${String(item.qaRounds)}. ${qaVerdict(attempts)}`,
-    "## Acceptance",
-    `Acceptance revisions: ${String(revisions)}.`,
-    ...(extras.productionCommit === undefined ? [] : ["## Release", `Released: the default branch was deployed to production at commit ${extras.productionCommit}.`]),
-    "## Cost",
     [
       "| Role | Attempts | Input tokens | Output tokens | Cache read tokens | Cache write tokens | Estimated cost |",
       "|---|---:|---:|---:|---:|---:|---:|",

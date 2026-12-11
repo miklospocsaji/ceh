@@ -23,7 +23,7 @@ import { CodeReviewResult, type DeployInput } from "@ceh/factory-artifacts";
 import { heldEnvironment, latestReview, listAttempts, openAttempt, setWorkItemState, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import { NotApplicable, type TaskTokens } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
-import { deployInputKey, deployNextKey, deployPrefix } from "./deploy-io.ts";
+import { deployInputKey, deployNextKey, deployNumberOf, deployPrefix } from "./deploy-io.ts";
 import { escalateWith } from "./escalation.ts";
 import { FACTORY_GIT_IDENTITY, type GitIdentity } from "./git.ts";
 import type { HandlerContext, Transition } from "./handler.ts";
@@ -113,9 +113,10 @@ export async function prepareTest(ctx: PrepareTestContext, item: WorkItemRow): P
   const commit = await git(worktree, "rev-parse", "HEAD");
 
   const attempt = await openDeployAttempt(ctx, workItem);
-  const input: DeployInput = { target: ctx.target.name, changeId: workItem.changeId, deploy: attempt.n, environment: "test", branch: testBranch, commit, cloneUrl: ctx.cloneUrl };
-  await ctx.store.put(deployInputKey(workItem.changeId, attempt.n), `${JSON.stringify(input, null, 2)}\n`);
-  await ctx.store.put(deployNextKey(workItem.changeId), `${JSON.stringify({ deploy: attempt.n })}\n`);
+  const deploy = deployNumberOf(attempt);
+  const input: DeployInput = { target: ctx.target.name, changeId: workItem.changeId, deploy, environment: "test", branch: testBranch, commit, cloneUrl: ctx.cloneUrl };
+  await ctx.store.put(deployInputKey(workItem.changeId, deploy), `${JSON.stringify(input, null, 2)}\n`);
+  await ctx.store.put(deployNextKey(workItem.changeId), `${JSON.stringify({ deploy })}\n`);
   // A stopped worker may still write for a while (ADR 0016); the next holder may be starting.
   await requireHolder(ctx, workItem);
   await ctx.forge.pushCommit({ worktree, commit, branch: testBranch });
@@ -131,13 +132,21 @@ export async function approvedHead(ctx: Pick<PrepareTestContext, "db" | "store">
   return reviewedHead(ctx.store, review);
 }
 
-/** The work item's open deploy attempt, or a new one. */
-async function openDeployAttempt(ctx: HandlerContext, item: WorkItemRow): Promise<AttemptRow> {
-  const open = (await listAttempts(ctx.db, item.id)).find((attempt) => attempt.state === DEPLOYING_TEST && attempt.role === DEPLOY_ROLE && attempt.endedAt === null);
+/**
+ * The work item's open deploy attempt in `state`, or a new one. Test and production deploys share
+ * `deploys/<change-id>/<n>/` (add-acceptance-release, decision 14), so `n` follows every deploy
+ * of the change, whatever its state.
+ */
+export async function openDeployAttempt(ctx: Pick<HandlerContext, "db">, item: WorkItemRow, state = DEPLOYING_TEST): Promise<AttemptRow> {
+  const attempts = await listAttempts(ctx.db, item.id);
+  const deploys = attempts.filter((attempt) => attempt.role === DEPLOY_ROLE);
+  const open = deploys.find((attempt) => attempt.state === state && attempt.endedAt === null);
   if (open !== undefined) return open;
-  const attempts = (await listAttempts(ctx.db, item.id)).filter((attempt) => attempt.state === DEPLOYING_TEST);
-  const n = attempts.reduce((max, attempt) => Math.max(max, attempt.n), 0) + 1;
-  return openAttempt(ctx.db, { workItemId: item.id, state: DEPLOYING_TEST, role: DEPLOY_ROLE, storePrefix: deployPrefix(item.changeId, n) });
+  // The ledger's `n` for the state, as test deploys have always been numbered, unless an earlier
+  // deploy of another state has that number or a later one.
+  const next = attempts.filter((attempt) => attempt.state === state).reduce((max, attempt) => Math.max(max, attempt.n), 0) + 1;
+  const n = Math.max(next, deploys.reduce((max, attempt) => Math.max(max, deployNumberOf(attempt)), 0) + 1);
+  return openAttempt(ctx.db, { workItemId: item.id, state, role: DEPLOY_ROLE, storePrefix: deployPrefix(item.changeId, n) });
 }
 
 /** Comments, marks the work item escalated, then frees `test`. */

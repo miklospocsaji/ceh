@@ -16,6 +16,17 @@ export function deployPrefix(changeId: string, deploy: number): string {
   return `${deploysPrefix(changeId)}/${String(deploy)}`;
 }
 
+/**
+ * A deploy attempt's deploy number, from its store prefix `deploys/<change-id>/<n>`. The ledger
+ * numbers attempts per state, so a production deploy's attempt `n` (state `releasing`) would meet
+ * the test deploys' (state `deploying-test`); the deploy number follows every deploy of the change
+ * (add-acceptance-release, decision 14). An attempt with no such prefix keeps its `n`.
+ */
+export function deployNumberOf(attempt: { n: number; storePrefix: string | null }): number {
+  const match = /\/([1-9][0-9]*)$/.exec(attempt.storePrefix ?? "");
+  return match?.[1] === undefined ? attempt.n : Number(match[1]);
+}
+
 /** The current deploy's number. */
 export function deployNextKey(changeId: string): string {
   return `${deploysPrefix(changeId)}/next.json`;

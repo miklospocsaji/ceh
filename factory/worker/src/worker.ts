@@ -38,7 +38,9 @@
  *   escalated. `escalate` frees `test` too.
  * - Release (add-acceptance-release): `archive` archives the accepted change on its branch, and
  *   `merge` merges its pull request once the target's named checks pass: exit 0 merged, 24 merge
- *   again after a wait, 3 escalated. `command --pull-request <n>` handles a closed pull request.
+ *   again after a wait, 3 escalated; `prepare-prod` writes the production deploy's input from the
+ *   default branch's head, and `check-prod` runs the smoke check against `prod`: exit 0 released,
+ *   3 escalated. `command --pull-request <n>` handles a closed pull request.
  */
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -63,6 +65,8 @@ import {
   handlePullRequestClosed,
   archive,
   merge,
+  prepareProd,
+  checkProd,
   InvalidCommand,
   design,
   ensureWorktree,
@@ -313,6 +317,37 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
         return WORKER_EXIT.mergeAfterWait;
       }
       deps.out(`factory-worker: merge for ${issue}: escalated (${outcome.reason})\n`);
+      return WORKER_EXIT.escalated;
+    }
+    case "prepare-prod": {
+      // add-acceptance-release, decision 13: the default branch's head, which contains the merge.
+      const workItem = await requireWorkItem(deps, issueNumber);
+      const transition = await prepareProd(
+        { db, forge, target, store: deps.store, taskTokens: requireTaskTokens(deps), repo: await freshClone(deps), cloneUrl: deps.cloneUrl },
+        workItem,
+      );
+      return report(state, issueNumber, transition, deps);
+    }
+    case "check-prod": {
+      const workItem = await requireWorkItem(deps, issueNumber);
+      const outcome = await checkProd(
+        {
+          db,
+          forge,
+          target,
+          store: deps.store,
+          taskTokens: requireTaskTokens(deps),
+          fetch: deps.fetch ?? ((url, init) => fetch(url, init)),
+          now: deps.now ?? Date.now,
+          sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+        },
+        workItem,
+      );
+      if (outcome.kind === "released") {
+        deps.out(`factory-worker: check-prod for ${issue}: work item ${workItem.changeId} is released (${outcome.commit.slice(0, 7)})\n`);
+        return WORKER_EXIT.ok;
+      }
+      deps.out(`factory-worker: check-prod for ${issue}: escalated (${outcome.reason})\n`);
       return WORKER_EXIT.escalated;
     }
     case "check-qa":

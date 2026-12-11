@@ -154,8 +154,9 @@ describe("/abort and a closed issue free test (task 5.1)", { timeout: 60_000 }, 
     expect((await status()).holder?.issueNumber).toBe(40);
   });
 
-  it("Scenario: Merged pull request frees test", async () => {
-    // add-acceptance-release: the merge releases the change; the closed issue frees nothing.
+  it("a merge by hand of a pr-open holder releases it, and it keeps test until released", async () => {
+    // add-acceptance-release: the merge releases the change; the closed issue frees nothing. The
+    // scenario "Merged pull request frees test" runs the whole release (release.test.ts).
     const workItem = await deployedAndOpen(40);
     const pr = await f.forge.openPullRequest({ head: workItem.branch, base: "master", title: "Add thing 40", body: "" });
     f.forge.addIssue({ number: pr.number, title: pr.title });

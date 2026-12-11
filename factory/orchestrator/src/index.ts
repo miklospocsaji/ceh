@@ -13,7 +13,7 @@ export { approveLocally, isRunUntil, localApprover, localReviser, RUN_UNTIL, run
 export type { LocalApproveContext, LocalApproveOutcome, RunContext, RunOutcome, RunRequest, RunUntil } from "./run.ts";
 export { BUILD_ROLES, buildGateMode, isContractTask, nextBuildKey, parseNextBuild, taskPrefix } from "./build-io.ts";
 export type { ArtifactStore, NextBuild, RunBuild } from "./build-io.ts";
-export { assemblyKey, deployInputKey, deployNextKey, deployOutcomeKey, deployPrefix, deploysPrefix, synthOutcomeKey } from "./deploy-io.ts";
+export { assemblyKey, deployInputKey, deployNextKey, deployNumberOf, deployOutcomeKey, deployPrefix, deploysPrefix, synthOutcomeKey } from "./deploy-io.ts";
 export { qaAttemptPrefix, qaCheckKey, qaEvidenceKey, qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaOutputPrefix, qaPrefix, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";
 export { checkQa, MAX_SCREENSHOT_BYTES, QA_TRAILER, qaEscalation, qaReopener, type CheckQaContext, type CheckQaOutcome } from "./check-qa.ts";
 export { MAX_QA_ATTEMPTS, MAX_QA_LOGINS, MAX_QA_ROUNDS, QA, QA_ROLE, startQa, type QaStore } from "./qa-run.ts";
@@ -45,6 +45,10 @@ export { acceptanceQuestionSession, lastQaReport } from "./acceptance-question.t
 export { archive, archiveIn, archiveSubject, isArchiveCommit, RELEASING, targetOpenSpecPin, uncheckedTasks } from "./archive.ts";
 export type { ArchiveContext, Refusal } from "./archive.ts";
 export { merge, MERGE_WAIT_LIMIT_MS } from "./merge.ts";
+export { prepareProd, releaseMergeCommit } from "./prepare-prod.ts";
+export type { PrepareProdContext } from "./prepare-prod.ts";
+export { checkProd, RELEASED, releasedMarker } from "./check-prod.ts";
+export type { CheckProdContext, CheckProdOutcome } from "./check-prod.ts";
 export type { MergeContext, MergeOutcome } from "./merge.ts";
 export { handlePullRequestClosed } from "./commands/pull-request.ts";
 export { ARCHIVE_BRANCH_PREFIX, followUpBranch, releasePullRequest } from "./release-pull-request.ts";
