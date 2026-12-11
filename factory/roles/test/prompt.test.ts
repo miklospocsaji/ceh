@@ -125,6 +125,16 @@ describe("renderTaskPrompt", () => {
     changeFiles: [{ path: "openspec/changes/add-sample/design.md", content: "# Design\n" }],
   };
 
+  it("Scenario: Test author is told its contract tests must pass", () => {
+    const prompt = renderTaskPrompt({ ...task, task: { ...task.task, files: [] } });
+    expect(prompt).toMatch(/^## A contract task$/m);
+    expect(prompt).toContain("The contracts already make this task's scenarios pass");
+    expect(prompt).toContain("must pass now, not fail first");
+    expect(prompt).toContain("Write no stub");
+    // Only for a task with no source files.
+    expect(renderTaskPrompt(task)).not.toContain("## A contract task");
+  });
+
   it("names the change and the task, with its scenarios, files and tests, and holds the change folder", () => {
     const prompt = renderTaskPrompt(task);
     for (const text of ["add-sample", "1.2", "Count the words", "Words are counted", "app/domain/src/count.ts", "app/domain/test/count.test.ts", "openspec/changes/add-sample/design.md", "# Design"]) {

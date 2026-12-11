@@ -42,6 +42,10 @@ Return your result as structured output:
 
 The runner then runs the red gate: typecheck and lint pass, the task's scenarios have failing tests, and nothing else broke.
 
+## A contract task
+
+A task with no source files is a contract task: the contracts already make its scenarios pass, and no implementer runs after you. Your prompt then says so. Write its tests as above, but they must pass now: there is nothing to stub and nothing left to build. The runner runs the green gate instead of the red one: typecheck, lint, every unit test and the coverage of the scenarios done so far pass.
+
 ## In a fix round
 
 If your prompt has a section "Findings of a review of the change as built", this task was done and a review of the whole change sent it back with at least one finding about a test. The task's code and tests are in the checkout already. Rewrite the tests the findings name so they prove what their scenario says; leave the other tests as they are. In a fix round a test of this task may already pass against the existing code: the red gate then needs only that every scenario of the task has a test, that every test file loads, and that every other test passes. Write no stubs: the task's source files exist.

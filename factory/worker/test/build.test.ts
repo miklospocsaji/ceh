@@ -726,3 +726,33 @@ describe("factory-build: a fix round (add-reviewer)", () => {
     expect(plain.sessions[0]?.item.prompt).not.toContain("Findings of a review");
   });
 });
+
+describe("factory-build: a contract task (add-contract-tasks)", () => {
+  const CONTRACT = { id: "1.1", title: "Language list contract test", dependsOn: [], files: [], scenarios: ["Words are counted"], tests: [TEST] };
+
+  it("Scenario: Contract task's tests run the green gates", async () => {
+    const result = await build(
+      "test-author",
+      {
+        act: (worktree) => {
+          write(worktree, TEST, 'import { it } from "vitest";\nit("Scenario: Words are counted", () => {});\n');
+        },
+      },
+      input({ task: CONTRACT, coveredSoFar: ["Words are counted"] }),
+    );
+
+    expect(result.err.join("")).toBe("");
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    expect(result.gates[0]).toMatchObject({ mode: "green", task: { id: "1.1", coveredSoFar: ["Words are counted"] } });
+    expect(result.gates[0]).not.toHaveProperty("fixRound");
+    expect(result.sessions[0]?.item.taskStubs).toEqual([]);
+    expect(await outcome("test-author")).toMatchObject({ outcome: "passed", roleResult: TESTED });
+  });
+
+  it("fails a contract task's attempt with reason green when its gates fail, in a fix round too", async () => {
+    const result = await build("test-author", { gatesPass: false }, input({ task: CONTRACT, fixRound: true }));
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    expect(result.gates[0]?.mode).toBe("green");
+    expect(await outcome("test-author")).toMatchObject({ outcome: "failed", reason: "green" });
+  });
+});

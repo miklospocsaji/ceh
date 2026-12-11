@@ -214,6 +214,12 @@ export function renderTaskPrompt(input: TaskPromptInput): string {
     "## Change folder",
     ...artifacts(changeFiles, "The change folder has no files."),
   ];
+  if (task.files.length === 0) {
+    sections.push(
+      "## A contract task",
+      "This task has no source files. The contracts already make this task's scenarios pass, and no implementer runs after you. Its tests must pass now, not fail first: the runner runs the green gate after you, not the red one. Write no stub.",
+    );
+  }
   if (ownerGuidance !== undefined) sections.push(...ownerGuidanceSections(ownerGuidance));
   if (reviewFindings !== undefined) {
     sections.push(

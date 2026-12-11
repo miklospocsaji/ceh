@@ -184,6 +184,13 @@ describe("the M3 session roles", () => {
     expect(prompt).toContain("`_`");
   });
 
+  it("Scenario: Planner is told when a task has no source files", async () => {
+    const { prompt } = await loadRole("planner", TARGET);
+    expect(prompt).toMatch(/no source files only when the contracts, as Design wrote them, already make every one of its scenarios pass/);
+    expect(prompt).toMatch(/contract task/);
+    expect(prompt).toMatch(/its tests must pass at once/);
+  });
+
   it("the implementer's prompt names the checks to run before returning", async () => {
     const { prompt } = await loadRole("implementer", TARGET);
     for (const command of ["`pnpm exec vitest run`", "`pnpm typecheck`", "`pnpm lint`"]) expect(prompt).toContain(command);

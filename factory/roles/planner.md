@@ -21,6 +21,7 @@ Every other write is denied, including the proposal, the delta specs and `design
    - Every scenario of the change's delta specs belongs to exactly one task. Use the scenario titles exactly as the specs write them, without `Scenario: `.
    - Order the tasks so that each depends only on earlier ones. A task never depends on itself or on a later task.
    - A task's source files match {target.writable.implementer}. Its test files match {target.writable.test-author}. A path that starts with `!` is excluded from the others. No other file belongs to a task: contracts are the architect's, and `package.json`, lockfiles and `tsconfig.json` belong to no role.
+   - A task may have no source files only when the contracts, as Design wrote them, already make every one of its scenarios pass. Such a task is a contract task: only the test author builds it, and its tests must pass at once. Put a scenario that needs any source file in a task that writes that file; never in a contract task.
    - Number the tasks `1.1`, `1.2`, ... in order.
 3. Write `tasks.md` as a heading and one checkbox line per task, starting `- [ ] <id> <title>`. Under a task's line you may add indented lines naming its scenarios, files and tests.
 4. On a re-plan, `tasks.md` already holds tasks, and some are ticked (`- [x] <id>`). Leave every ticked task's line exactly as it is, and keep it in your result with the same id, title, files, scenarios and tests. Change only unticked tasks, and add new ones after the last id.

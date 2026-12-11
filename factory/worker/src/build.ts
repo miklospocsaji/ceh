@@ -16,7 +16,8 @@
  * 4. Run the role, recording its messages to `messages.jsonl` rather than the ledger.
  * 5. Run the diff check against `baseCommit`, from the input and never from the clone's HEAD.
  * 6. If the session and the diff check passed, run the gates: red after the test author, green
- *    after the implementer, with the model credential's value redacted.
+ *    after the implementer and after the test author of a contract task, a task with no source
+ *    files (add-contract-tasks), with the model credential's value redacted.
  * 7. Write `patch.diff`, `gates.json` (if the gates ran), `messages.jsonl` and, last,
  *    `outcome.json`, next to the input key.
  *
@@ -46,7 +47,7 @@ import {
   type Role,
   type RunRole,
 } from "@ceh/factory-roles";
-import { nextBuildKey, parseNextBuild } from "@ceh/factory-orchestrator";
+import { BUILD_ROLES, buildGateMode, nextBuildKey, parseNextBuild } from "@ceh/factory-orchestrator";
 import { commandArgs, TargetConfigError, type Target } from "@ceh/factory-target";
 import { z } from "zod";
 import { checkKey, InvalidStoreKey, type ArtifactStore } from "./store.ts";
@@ -71,12 +72,6 @@ export const FACTORY_CREDENTIALS = [
 
 /** The model credentials, whose values are redacted from the gates' output and from errors. */
 export const MODEL_CREDENTIALS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
-
-/** Which gates follow which build role. */
-const GATE_MODE: Readonly<Record<string, RunGatesOptions["mode"]>> = {
-  "test-author": "red",
-  implementer: "green",
-};
 
 const TASK_STUBS = "{taskStubs}";
 /** The target a build image was built for, set by its `build.Dockerfile`. */
@@ -241,7 +236,7 @@ function checkedArgs(roleName: string, inputKey: string | undefined, patchKey: s
 
 /** The patch of a gates-only run; only the implementer's green gates are re-run. */
 async function readPatch(store: ArtifactStore, role: Role, key: string): Promise<string> {
-  if (GATE_MODE[role.name] !== "green") throw new InvalidInput(`--patch re-runs the green gates, which do not follow role ${role.name}`);
+  if (role.name !== "implementer") throw new InvalidInput(`--patch re-runs the implementer's green gates, which do not follow role ${role.name}`);
   try {
     return await store.get(key);
   } catch (error) {
@@ -287,14 +282,15 @@ async function requireBuildRole(deps: BuildDeps, name: string, target: Target): 
     throw new InvalidInput(error instanceof Error ? error.message : String(error));
   }
   if (role.runsIn !== "build") throw new InvalidInput(`role ${name} runs in the worker, not the build container`);
-  if (GATE_MODE[name] === undefined) throw new InvalidInput(`role ${name} has no gates to run after it`);
+  if (!BUILD_ROLES.includes(name)) throw new InvalidInput(`role ${name} has no gates to run after it`);
   return role;
 }
 
 async function build(deps: BuildDeps, target: Target, role: Role, input: BuildInput, inputKey: string, secrets: string[], patch: string | undefined): Promise<number> {
   const { store, env } = deps;
   const { changeId, baseCommit, task } = input;
-  const mode = GATE_MODE[role.name] ?? "green";
+  // Red after the test author, green after the implementer and after a contract task's test author (add-contract-tasks).
+  const mode = buildGateMode(role.name, task) ?? "green";
   const prefix = posix.dirname(inputKey);
   const key = (file: string) => `${prefix}/${file}`;
 
@@ -351,7 +347,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       changeId,
       task: { id: task.id, scenarios: task.scenarios, coveredSoFar: input.coveredSoFar },
       mode,
-      ...(input.fixRound === true ? { fixRound: true } : {}),
+      ...(input.fixRound === true && mode === "red" ? { fixRound: true } : {}),
       secrets,
       ...targetGates(target),
     });

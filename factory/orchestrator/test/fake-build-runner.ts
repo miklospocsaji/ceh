@@ -18,7 +18,7 @@ import type { BuildOutcome, GatesResult } from "@ceh/factory-artifacts";
 import { diffPatch } from "@ceh/factory-roles";
 import { init, result } from "../../ledger/test/messages.ts";
 import { BuildInput } from "../../worker/src/build.ts";
-import { nextBuildKey, parseNextBuild, type ArtifactStore, type NextBuild, type RunBuild } from "../src/build-io.ts";
+import { buildGateMode, nextBuildKey, parseNextBuild, type ArtifactStore, type NextBuild, type RunBuild } from "../src/build-io.ts";
 
 export interface FakeBuildStep {
   /** Files to write in the clone, worktree-relative. Ignored in `gates-only` mode. */
@@ -71,7 +71,7 @@ export function createFakeBuildRunner(store: ArtifactStore, steps: FakeBuildStep
 
     const prefix = posix.dirname(next.input);
     const key = (file: string) => `${prefix}/${file}`;
-    const mode = next.role === "test-author" ? "red" : "green";
+    const mode = buildGateMode(next.role, input.task) ?? "green";
     const gatesOnly = next.mode === "gates-only";
 
     const root = mkdtempSync(join(tmpdir(), "fake-build-"));

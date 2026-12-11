@@ -11,7 +11,7 @@ export { changeFileReader, ensureWorktree, FACTORY_GIT_IDENTITY, factoryHome, wo
 export type { ChangeFileReaderOptions, GitIdentity } from "./git.ts";
 export { approveLocally, isRunUntil, localApprover, localReviser, RUN_UNTIL, runWorkItem } from "./run.ts";
 export type { LocalApproveContext, LocalApproveOutcome, RunContext, RunOutcome, RunRequest, RunUntil } from "./run.ts";
-export { nextBuildKey, parseNextBuild, taskPrefix } from "./build-io.ts";
+export { BUILD_ROLES, buildGateMode, isContractTask, nextBuildKey, parseNextBuild, taskPrefix } from "./build-io.ts";
 export type { ArtifactStore, NextBuild, RunBuild } from "./build-io.ts";
 export { assemblyKey, deployInputKey, deployNextKey, deployOutcomeKey, deployPrefix, deploysPrefix, synthOutcomeKey } from "./deploy-io.ts";
 export { qaAttemptPrefix, qaCheckKey, qaEvidenceKey, qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaOutputPrefix, qaPrefix, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";

@@ -12,6 +12,10 @@
  *    the work item back to Design; too many failures escalate; otherwise the next build's
  *    `input.json` and the task's `next.json` are written, then its attempt is opened.
  *
+ * A contract task, with no source files (add-contract-tasks): its scenarios are the architect's
+ * contracts', so only the test author builds it, its gates are green, and its passed attempt
+ * commits the tests with the tick and finishes the task. Reopened, it starts with the test author.
+ *
  * Limits per task: MAX_TEST_AUTHOR_ATTEMPTS failed test author attempts, MAX_IMPLEMENTER_ATTEMPTS
  * implementer sessions and MAX_INFRA_FAILURES `infra` labels. Builds after `infra` and the
  * gates-only re-run after the first `flaky` count toward neither role's limit.
@@ -52,7 +56,7 @@ import {
 import { CodeReviewResult, QaReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
 import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
-import { nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
+import { isContractTask, nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
 import { classificationOf, failedChecks } from "./design-flaw.ts";
 import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
@@ -218,7 +222,8 @@ async function record(ctx: StepContext, item: WorkItemRow, task: TaskRow, attemp
 
   if (result.outcome === "passed") {
     const commit = await commitBuild(ctx, item, task, attempt, worktree, patch, paths, base);
-    if (role === ctx.implementer) await markTaskDone(db, item.id, task.taskId, commit);
+    // A contract task is done with its tests (add-contract-tasks).
+    if (role === ctx.implementer || isContractTask(task)) await markTaskDone(db, item.id, task.taskId, commit);
     await closeAttempt(db, attempt.id, { outcome: "succeeded", ...(result.roleResult === undefined ? {} : { result: result.roleResult }), ...withGates });
     return;
   }
@@ -268,12 +273,18 @@ async function commitBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, a
 
   if (commit === undefined) {
     const implementing = attempt.role === ctx.implementer.name;
+    // The commit that finishes the task ticks it: the implementer's, or a contract task's tests.
+    const finishing = implementing || isContractTask(task);
     await applyPatch(worktree, patch);
     const tasksMd = `openspec/changes/${item.changeId}/tasks.md`;
-    if (implementing) await tick(join(worktree, tasksMd), task.taskId);
-    const subject = implementing ? `feat(${item.changeId}): task ${task.taskId} ${task.title}` : `test(${item.changeId}): tests for task ${task.taskId}`;
+    if (finishing) await tick(join(worktree, tasksMd), task.taskId);
+    const subject = implementing
+      ? `feat(${item.changeId}): task ${task.taskId} ${task.title}`
+      : finishing
+        ? `test(${item.changeId}): task ${task.taskId} ${task.title}`
+        : `test(${item.changeId}): tests for task ${task.taskId}`;
     const message = `${subject}\n\nWritten by the ${attempt.role} role for issue #${String(item.issueNumber)}.\n\n${ATTEMPT_TRAILER}: ${attempt.id}`;
-    commit = await commitPaths({ worktree, paths: implementing ? [...paths, tasksMd] : paths, message, ...(ctx.committer === undefined ? {} : { identity: ctx.committer }) });
+    commit = await commitPaths({ worktree, paths: finishing ? [...paths, tasksMd] : paths, message, ...(ctx.committer === undefined ? {} : { identity: ctx.committer }) });
   }
   await ctx.forge.pushBranch({ worktree, branch: item.branch });
   return commit ?? head;
@@ -370,8 +381,10 @@ function evidenceOf(attempt: AttemptRow, label: { kind: string; evidence: string
 
 async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktree: string): Promise<StepResult> {
   const fix = await fixRoundOf(ctx, item, task);
-  // A reopened task's tests are committed already, unless it must start with the test author.
-  const h = replay(ctx, await taskAttempts(ctx, item, task), await retriesSince(ctx.db, item.id), fix !== undefined && !fix.testFirst);
+  const contract = isContractTask(task);
+  // A reopened task's tests are committed already, unless it must start with the test author. A
+  // contract task is only ever built by its test author (add-contract-tasks).
+  const h = replay(ctx, await taskAttempts(ctx, item, task), await retriesSince(ctx.db, item.id), !contract && fix !== undefined && !fix.testFirst);
   const label = h.last;
 
   if (label?.kind === "design-flaw") {
@@ -389,7 +402,7 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
   }
   const afterWait = label?.kind === "infra";
 
-  if (!h.tested) {
+  if (!h.tested || contract) {
     if (h.testFailures >= MAX_TEST_AUTHOR_ATTEMPTS) {
       const limit = limitMessage(ctx.testAuthor, h.testFailure?.failureReason ?? undefined);
       return escalate(ctx, item, `Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`} Evidence from the last one:`, h.evidence?.evidence ?? "", "test-author attempts");
@@ -432,9 +445,10 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
   // Numbered over every plan's attempts of the task id, so a re-planned task never reuses a prefix.
   const n = (await listAttempts(db, item.id)).filter((attempt) => attempt.taskId === task.taskId && attempt.role === request.role).length + 1;
   const prefix = `${taskPrefix(item.changeId, task.taskId)}/${request.role}/${String(n)}`;
-  const implementing = request.role === ctx.implementer.name;
+  // The green gates cover every scenario done so far: the implementer's, and a contract task's test author's.
+  const greenGates = request.role === ctx.implementer.name || isContractTask(task);
   const guidance = await resumeGuidance(db, item.id);
-  const covered = implementing
+  const covered = greenGates
     ? (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios)
     : undefined;
 
