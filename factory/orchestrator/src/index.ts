@@ -42,6 +42,8 @@ export { approve, approved, awaitApproval, cloudApprover, cloudReviser, escalate
 export { acceptanceInstruction, acceptanceMarker, AWAITING_ACCEPTANCE, awaitAcceptance } from "./acceptance.ts";
 export type { AwaitAcceptanceContext } from "./acceptance.ts";
 export { acceptanceQuestionSession, lastQaReport } from "./acceptance-question.ts";
+export { renderPullRequestBody, writePullRequestBody } from "./pr-body.ts";
+export type { PullRequestBodyExtras } from "./pr-body.ts";
 export { MAX_TRIAGE_ATTEMPTS, triage, TRIAGE_STATE, triageMarker } from "./triage.ts";
 export type { TriageContext, TriageOutcome } from "./triage.ts";
 export { readComplexity } from "./change-files.ts";

@@ -5,8 +5,9 @@
  * `await-acceptance --issue <n>`, a waitForTaskToken worker task, stores the token as an open
  * approval of kind `acceptance` before it comments, so the owner cannot answer a comment whose
  * token does not exist yet. A retried task brings a new token, which replaces the open approval's:
- * the acceptance round stays the same approval. Then the issue and the pull request each get the
- * acceptance comment once, found again by a marker with the approval's id.
+ * the acceptance round stays the same approval. Then the pull request's body is rewritten, and the
+ * issue and the pull request each get the acceptance comment once, found again by a marker with
+ * the approval's id.
  */
 import { CodeReviewResult } from "@ceh/factory-artifacts";
 import { findOpenApproval, latestReview, openApproval, replaceApprovalToken, type ApprovalRow, type WorkItemRow } from "@ceh/factory-ledger";
@@ -16,6 +17,7 @@ import { NotApplicable, stateCost } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import type { HandlerContext } from "./handler.ts";
 import { qaMarker } from "./check-qa.ts";
+import { renderPullRequestBody } from "./pr-body.ts";
 import { qaAttempts, readQaInput } from "./qa-run.ts";
 import { costLine } from "./summary.ts";
 
@@ -39,6 +41,8 @@ export async function awaitAcceptance(ctx: AwaitAcceptanceContext, item: WorkIte
   const pr = await ctx.forge.findPullRequest(item.branch);
   const marker = acceptanceMarker(approval.id);
   const body = await acceptanceComment(ctx, item, pr, marker);
+  // The pull request's body follows the work item (decision 19).
+  if (pr !== undefined) await ctx.forge.updatePullRequest(pr.number, { body: await renderPullRequestBody(ctx, item) });
   for (const number of [item.issueNumber, ...(pr === undefined ? [] : [pr.number])]) {
     if (!(await ctx.forge.listComments(number)).some((comment) => comment.body.includes(marker))) await ctx.forge.comment(number, body);
   }

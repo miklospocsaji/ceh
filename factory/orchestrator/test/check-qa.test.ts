@@ -522,6 +522,8 @@ describe("AwaitAcceptance (add-acceptance-release task 4.1)", { timeout: 60_000 
     const onPr = commentsOn(pr).slice(1);
     expect(onIssue).toHaveLength(1);
     expect(onPr).toHaveLength(1);
+    // The pull request's body follows the work item.
+    expect(f.forge.pullRequests.find((candidate) => candidate.number === pr)?.body).toContain("The last QA verdict: `clean`.");
     for (const body of [onIssue[0]?.body ?? "", onPr[0]?.body ?? ""]) {
       for (const text of [WEB, commit, "Review rounds: 0", "QA rounds: 0", "`clean`", `https://forge.invalid/pull/${String(pr)}#issuecomment-${String(report?.id)}`, "Cost so far", "auth mode"]) {
         expect(body, text).toContain(text);
