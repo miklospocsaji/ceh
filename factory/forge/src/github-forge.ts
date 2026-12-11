@@ -11,7 +11,24 @@ import { execFile } from "node:child_process";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { Octokit } from "@octokit/rest";
-import { ForgeError, type CreatedBranch, type Forge, type ForgeErrorKind, type Issue, type IssueComment, type NewPullRequest, type NewReview, type PullRequest, type PullRequestReview, type PushBranchOptions, type PushCommitOptions, pushCommitProblem } from "./forge.ts";
+import {
+  ForgeError,
+  type CommitCheck,
+  type CreatedBranch,
+  type Forge,
+  type ForgeErrorKind,
+  type Issue,
+  type IssueComment,
+  type MergeOptions,
+  type NewPullRequest,
+  type NewReview,
+  type PullRequest,
+  type PullRequestReview,
+  type PullRequestStatus,
+  type PushBranchOptions,
+  type PushCommitOptions,
+  pushCommitProblem,
+} from "./forge.ts";
 import type { TokenProvider } from "./github-app.ts";
 
 /** Runs git; GitHubForge uses it only to push. */
@@ -241,6 +258,45 @@ export class GitHubForge implements Forge {
     return data.map(toReview);
   }
 
+  async getPullRequest(number: number): Promise<PullRequestStatus> {
+    const { data } = await this.#call(`reading pull request #${String(number)}`, () => this.#octokit.rest.pulls.get({ owner: this.#owner, repo: this.#repo, pull_number: number }));
+    return {
+      ...toPullRequest(data),
+      state: data.state === "closed" ? "closed" : "open",
+      merged: data.merged,
+      mergeCommitSha: data.merged ? data.merge_commit_sha : null,
+      headSha: data.head.sha,
+      headRef: data.head.ref,
+      baseRef: data.base.ref,
+    };
+  }
+
+  async updatePullRequest(number: number, update: { body: string }): Promise<void> {
+    await this.#call(`updating pull request #${String(number)}`, () => this.#octokit.rest.pulls.update({ owner: this.#owner, repo: this.#repo, pull_number: number, body: update.body }));
+  }
+
+  /** GitHub answers 409 when the head is not `sha`, and 405 when a conflict or a protection rule refuses the merge. */
+  async mergePullRequest(number: number, options: MergeOptions): Promise<{ sha: string }> {
+    const { data } = await this.#call(`merging pull request #${String(number)}`, () =>
+      this.#octokit.rest.pulls.merge({ owner: this.#owner, repo: this.#repo, pull_number: number, sha: options.sha, merge_method: "merge", commit_title: options.title }),
+    );
+    return { sha: data.sha };
+  }
+
+  /** Every check run (`filter=all`, so a replaced run is listed too) and every status, newest first; never the combined status. */
+  async commitChecks(sha: string): Promise<CommitCheck[]> {
+    const runs = await this.#call(`reading the check runs of ${sha.slice(0, 7)}`, () =>
+      this.#octokit.paginate(this.#octokit.rest.checks.listForRef, { owner: this.#owner, repo: this.#repo, ref: sha, filter: "all", per_page: 100 }),
+    );
+    const statuses = await this.#call(`reading the statuses of ${sha.slice(0, 7)}`, () =>
+      this.#octokit.paginate(this.#octokit.rest.repos.listCommitStatusesForRef, { owner: this.#owner, repo: this.#repo, ref: sha, per_page: 100 }),
+    );
+    // Check run ids grow with each run, so the highest is the newest; GitHub lists statuses newest first.
+    const fromRuns = [...runs].sort((a, b) => b.id - a.id).map((run): CommitCheck => ({ name: run.name, source: "check-run", state: checkRunState(run.status, run.conclusion), url: run.html_url ?? undefined }));
+    const fromStatuses = [...statuses].sort((a, b) => b.id - a.id).map((status): CommitCheck => ({ name: status.context, source: "status", state: statusState(status.state), url: status.target_url ?? undefined }));
+    return [...fromRuns, ...fromStatuses];
+  }
+
   #repositoryUrl(): string {
     return `${this.#gitBaseUrl}/${this.#owner}/${this.#repo}.git`;
   }
@@ -302,6 +358,16 @@ interface PullRequestData {
 
 function toPullRequest(data: PullRequestData): PullRequest {
   return { number: data.number, url: data.html_url, head: data.head.ref, base: data.base.ref, title: data.title, body: data.body ?? "" };
+}
+
+function checkRunState(status: string, conclusion: string | null): CommitCheck["state"] {
+  if (status !== "completed") return "pending";
+  return conclusion === "success" || conclusion === "neutral" || conclusion === "skipped" ? "success" : "failure";
+}
+
+function statusState(state: string): CommitCheck["state"] {
+  if (state === "success") return "success";
+  return state === "pending" ? "pending" : "failure";
 }
 
 function toReview(data: { id: number; user: { login: string } | null; body: string; state: string }): PullRequestReview {

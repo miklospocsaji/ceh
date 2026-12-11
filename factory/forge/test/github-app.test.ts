@@ -130,7 +130,7 @@ describe("createInstallationTokenProvider", () => {
     expect(api.requests.map((r) => `${r.method} ${r.path}`)).toEqual([`POST ${TOKEN_PATH}`]);
     expect(api.requests[0]?.body).toEqual({
       repositories: [REPO],
-      permissions: { contents: "write", issues: "write", pull_requests: "write", metadata: "read" },
+      permissions: { contents: "write", issues: "write", pull_requests: "write", metadata: "read", checks: "read", statuses: "read" },
     });
 
     // A JWT for the App: RS256, signed with its key, issued by its id, valid for at most 10 minutes.

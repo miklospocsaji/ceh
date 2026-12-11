@@ -287,6 +287,73 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
         expect(error).toBeInstanceOf(ForgeError);
         expect(h.pullRequests()).toEqual([]);
       });
+
+      it("reads an open pull request by its number: its state, head and URL (add-acceptance-release)", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+
+        expect(await h.forge.getPullRequest(pr.number)).toEqual({
+          number: pr.number,
+          head: opened.head,
+          base: h.defaultBranch,
+          url: pr.url,
+          state: "open",
+          merged: false,
+          mergeCommitSha: null,
+          headSha: h.otherSha,
+          headRef: opened.head,
+          baseRef: h.defaultBranch,
+          title: opened.title,
+          body: opened.body,
+        });
+        await expect(h.forge.getPullRequest(4242)).rejects.toMatchObject({ kind: "not-found" });
+      });
+
+      it("rewrites a pull request's body, and nothing else", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+
+        await h.forge.updatePullRequest(pr.number, { body: "Closes #12\n\n- [x] 1.1 Parse the words\n- [x] 1.2 Store them" });
+
+        expect(await h.forge.findPullRequest(opened.head)).toEqual({ ...pr, body: "Closes #12\n\n- [x] 1.1 Parse the words\n- [x] 1.2 Store them" });
+        expect((await h.forge.getPullRequest(pr.number)).body).toBe("Closes #12\n\n- [x] 1.1 Parse the words\n- [x] 1.2 Store them");
+        await expect(h.forge.updatePullRequest(4242, { body: "x" })).rejects.toMatchObject({ kind: "not-found" });
+      });
+
+      it("merges a pull request with a merge commit onto its base, guarded by its head", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+
+        const merged = await h.forge.mergePullRequest(pr.number, { sha: h.otherSha, title: "Merge #12: add-import-kindle-vocab-db" });
+
+        expect(merged.sha).toMatch(/^[0-9a-f]{40}$/);
+        expect(h.branchSha(h.defaultBranch)).toBe(merged.sha);
+        expect(await h.forge.getPullRequest(pr.number)).toMatchObject({ state: "closed", merged: true, mergeCommitSha: merged.sha, headSha: h.otherSha });
+        expect(await h.forge.findPullRequest(opened.head)).toBeUndefined();
+      });
+
+      it("refuses to merge a pull request whose head moved, merging nothing", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+        // Someone pushed after the commit the merge was meant for.
+        h.setBranch(opened.head, h.defaultSha);
+
+        const error = await h.forge.mergePullRequest(pr.number, { sha: h.otherSha, title: "Merge" }).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ForgeError);
+        expect(error).toMatchObject({ kind: "failed", status: 409 });
+        expect(h.branchSha(h.defaultBranch)).toBe(h.defaultSha);
+        expect(await h.forge.getPullRequest(pr.number)).toMatchObject({ state: "open", merged: false, mergeCommitSha: null });
+      });
+
+      it("reads a commit with no checks as having none", async () => {
+        const h = setup();
+        expect(await h.forge.commitChecks(h.defaultSha)).toEqual([]);
+      });
     });
   });
 }

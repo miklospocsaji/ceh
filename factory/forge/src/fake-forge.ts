@@ -5,17 +5,24 @@
  *
  * With the `remote` option, branches live in that git repository instead of in memory, so
  * a branch Intake creates can be fetched by a worktree, as on the real forge. Issues, comments
- * and pull requests stay in memory either way; its pull requests are all open. Comments can be
+ * and pull requests stay in memory either way. A pull request is merged with a real merge commit
+ * in the remote, by the factory (`mergePullRequest`) or as if by the owner (`mergeByHand`), or
+ * closed unmerged (`closePullRequest`); its checks are what `setChecks` gave. Comments can be
  * seeded with an author (`addComment`), and the ones the factory posts are its bot's; both can be
  * read back by id.
  */
 import { execFile, execFileSync } from "node:child_process";
-import { dirname } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
   ForgeError,
+  type CommitCheck,
   type CreatedBranch,
   type Forge,
+  type MergeOptions,
+  type PullRequestStatus,
   type NewPullRequest,
   type NewReview,
   type PullRequest,
@@ -85,7 +92,13 @@ export class FakeForge implements Forge {
   readonly forcedPushes: { branch: string; commit: string }[] = [];
   /** Every review posted, by pull request number, in order (add-reviewer). */
   readonly reviews = new Map<number, PullRequestReview[]>();
+  /** Every merge, by the factory or by hand, in order (add-acceptance-release). */
+  readonly merges: { number: number; sha: string; byHand: boolean }[] = [];
   #nextReviewId = 1;
+  /** Closed pull requests, by number: merged with this commit, or null when closed unmerged. */
+  readonly #closed = new Map<number, string | null>();
+  /** The checks `setChecks` gave, by commit. */
+  readonly #checks = new Map<string, CommitCheck[]>();
 
   readonly #defaultBranch: string;
   readonly #issues = new Map<number, Issue>();
@@ -236,7 +249,7 @@ export class FakeForge implements Forge {
     if ((await this.#headOf(request.head)) === undefined || (await this.#headOf(request.base)) === undefined) {
       throw new ForgeError(`opening a pull request from ${request.head} into ${request.base} failed: no such branch`, "failed", 422);
     }
-    if (this.pullRequests.some((pr) => pr.head === request.head)) {
+    if (this.pullRequests.some((pr) => pr.head === request.head && !this.#closed.has(pr.number))) {
       throw new ForgeError(`opening a pull request from ${request.head} failed: one is open already`, "failed", 422);
     }
     const number = 100 + this.pullRequests.length;
@@ -245,9 +258,81 @@ export class FakeForge implements Forge {
     return { ...pr };
   }
 
+  /** The open pull request from `head`. */
   findPullRequest(head: string): Promise<PullRequest | undefined> {
-    const found = this.pullRequests.find((pr) => pr.head === head);
+    const found = this.pullRequests.find((pr) => pr.head === head && !this.#closed.has(pr.number));
     return Promise.resolve(found === undefined ? undefined : { ...found });
+  }
+
+  async getPullRequest(number: number): Promise<PullRequestStatus> {
+    const pr = this.pullRequests.find((candidate) => candidate.number === number);
+    if (pr === undefined) throw pullNotFound(number);
+    const mergeCommitSha = this.#closed.get(number) ?? null;
+    return { ...pr, state: this.#closed.has(number) ? "closed" : "open", merged: mergeCommitSha !== null, mergeCommitSha, headSha: (await this.#headOf(pr.head)) ?? "", headRef: pr.head, baseRef: pr.base };
+  }
+
+  updatePullRequest(number: number, update: { body: string }): Promise<void> {
+    const pr = this.pullRequests.find((candidate) => candidate.number === number);
+    if (pr === undefined) return Promise.reject(pullNotFound(number));
+    pr.body = update.body;
+    return Promise.resolve();
+  }
+
+  /** As GitHub: 409 when the head is not `sha`, 405 when the pull request is closed. */
+  async mergePullRequest(number: number, options: MergeOptions): Promise<{ sha: string }> {
+    const pr = this.pullRequests.find((candidate) => candidate.number === number);
+    if (pr === undefined) throw pullNotFound(number);
+    if (this.#closed.has(number)) throw new ForgeError(`merging pull request #${String(number)} failed: Pull Request is not mergeable`, "failed", 405);
+    if ((await this.#headOf(pr.head)) !== options.sha) throw new ForgeError(`merging pull request #${String(number)} failed: Head branch was modified. Review and try the merge again.`, "failed", 409);
+    return this.#merge(pr, options.title, false);
+  }
+
+  /** Merges an open pull request as the owner would on GitHub: no guard, a merge commit on its base. */
+  async mergeByHand(number: number): Promise<{ sha: string }> {
+    const pr = this.pullRequests.find((candidate) => candidate.number === number);
+    if (pr === undefined || this.#closed.has(number)) throw pullNotFound(number);
+    return this.#merge(pr, `Merge pull request #${String(number)} from ${pr.head}`, true);
+  }
+
+  /** Closes an open pull request unmerged, as the owner would. */
+  closePullRequest(number: number): void {
+    if (!this.pullRequests.some((pr) => pr.number === number) || this.#closed.has(number)) throw pullNotFound(number);
+    this.#closed.set(number, null);
+  }
+
+  /** The checks `commitChecks` serves for a commit, newest first. */
+  setChecks(sha: string, checks: CommitCheck[]): void {
+    this.#checks.set(sha, checks.map((check) => ({ ...check })));
+  }
+
+  commitChecks(sha: string): Promise<CommitCheck[]> {
+    return Promise.resolve((this.#checks.get(sha) ?? []).map((check) => ({ ...check })));
+  }
+
+  /** A merge commit of the head onto the base: real in the remote, made up in memory. */
+  async #merge(pr: PullRequest, title: string, byHand: boolean): Promise<{ sha: string }> {
+    let sha: string;
+    if (this.#remote === undefined) {
+      sha = `${String(pr.number).padStart(4, "0")}${"ab".repeat(18)}`;
+      this.#branches.set(pr.base, sha);
+    } else {
+      const work = await mkdtemp(join(tmpdir(), "fake-forge-merge-"));
+      try {
+        const clone = join(work, "clone");
+        await git(work, "clone", "--quiet", "--branch", pr.base, this.#remote, clone);
+        await git(clone, "fetch", "--quiet", "origin", `refs/heads/${pr.head}`);
+        await git(clone, "-c", "user.name=ceh-app[bot]", "-c", "user.email=ceh-app[bot]@users.noreply.github.com", "-c", "commit.gpgsign=false", "merge", "--no-ff", "--quiet", "--message", title, "FETCH_HEAD");
+        sha = await git(clone, "rev-parse", "HEAD");
+        await git(clone, "push", "--quiet", "origin", `HEAD:refs/heads/${pr.base}`);
+      } catch (error) {
+        throw new ForgeError(`merging pull request #${String(pr.number)} failed: ${error instanceof Error ? error.message : String(error)}`, "failed", 405);
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    }
+    this.#closed.set(pr.number, sha);
+    this.merges.push({ number: pr.number, sha, byHand });
+    return { sha };
   }
 
   /** Posts a review as the bot; a pull request it does not hold is not-found, as on GitHub. */

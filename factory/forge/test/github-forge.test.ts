@@ -133,6 +133,37 @@ describe("GitHubForge", () => {
     expect(reviews).toEqual([{ id: expect.any(Number) as unknown, author: "ceh-app[bot]", body: "Review body", state: "COMMENTED" }]);
   });
 
+  it("reads, rewrites and merges a pull request through the pulls endpoints, merging with a merge commit guarded by the head (add-acceptance-release)", async () => {
+    const { api, forge } = setup();
+    api.branches.set("add-x", "3333333333333333333333333333333333333333");
+    const pr = await forge.openPullRequest({ head: "add-x", base: DEFAULT_BRANCH, title: "add-x", body: "" });
+    api.requests.length = 0;
+
+    await forge.getPullRequest(pr.number);
+    await forge.updatePullRequest(pr.number, { body: "new body" });
+    const merged = await forge.mergePullRequest(pr.number, { sha: "3333333333333333333333333333333333333333", title: "Merge #12" });
+
+    const path = `/repos/${OWNER}/${REPO}/pulls/${String(pr.number)}`;
+    expect(api.requests.map((r) => `${r.method} ${r.path}`)).toEqual([`GET ${path}`, `PATCH ${path}`, `PUT ${path}/merge`]);
+    expect(api.requests[1]?.body).toEqual({ body: "new body" });
+    expect(api.requests[2]?.body).toEqual({ sha: "3333333333333333333333333333333333333333", merge_method: "merge", commit_title: "Merge #12" });
+    expect(merged.sha).toBe(api.branches.get(DEFAULT_BRANCH));
+  });
+
+  it("rejects a merge GitHub refuses, such as for a protection rule, with its message and status", async () => {
+    const { api, forge } = setup();
+    api.branches.set("add-x", "3333333333333333333333333333333333333333");
+    const pr = await forge.openPullRequest({ head: "add-x", base: DEFAULT_BRANCH, title: "add-x", body: "" });
+    api.intercept = (request) =>
+      request.method === "PUT" ? new Response(JSON.stringify({ message: "Required status check \"check\" is expected." }), { status: 405, headers: { "content-type": "application/json" } }) : undefined;
+
+    const error = await forge.mergePullRequest(pr.number, { sha: "3333333333333333333333333333333333333333", title: "Merge" }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ForgeError);
+    expect(error).toMatchObject({ kind: "failed", status: 405 });
+    expect((error as Error).message).toContain('Required status check "check" is expected.');
+  });
+
   it("finds no pull request once the open one is closed", async () => {
     const { api, forge } = setup();
     api.branches.set("add-x", "3333333333333333333333333333333333333333");
