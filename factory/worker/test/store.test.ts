@@ -126,6 +126,29 @@ describe("FsStore", () => {
 });
 
 describe("S3Store", () => {
+  it("sends a content type from the key's extension, so GitHub's image proxy shows a published screenshot", async () => {
+    // vocab #47: screenshots stored as application/octet-stream were dropped by camo.
+    const client = new FakeS3();
+    const store = new S3Store({ bucket: "factory-artifacts", client });
+    const png = join(root, "shot.png");
+    writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    await store.putFile("qa-evidence/abc/mobile-1.png", png);
+    await store.put("qa/x/1/output/report.json", "{}");
+    await store.put("work-items/x/tasks/1.1/test-author/1/messages.jsonl", "");
+    await store.put("work-items/x/tasks/1.1/test-author/1/patch.diff", "");
+    await store.putFile("deploys/x/1/synth/assembly.tar.gz", png);
+    await store.put("work-items/x/unknown.bin", "");
+
+    expect(client.sent.map((command) => (command instanceof PutObjectCommand ? command.input.ContentType : "not a put"))).toEqual([
+      "image/png",
+      "application/json",
+      "application/x-ndjson",
+      "text/x-diff",
+      "application/gzip",
+      undefined,
+    ]);
+  });
+
   it("sends Put, Get and Head commands for the bucket and key", async () => {
     const client = new FakeS3();
     const store = new S3Store({ bucket: "factory-artifacts", client });
