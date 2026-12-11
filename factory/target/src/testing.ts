@@ -38,7 +38,14 @@ export const TEST_TARGET_CONFIG = {
         "https://d2tpstq7myhvzo.cloudfront.net",
       ],
     },
+    prod: {
+      synth: "pnpm infra:synth --env prod --out {out}",
+      stacks: ["VocabApp-prod"],
+      smoke: "https://api.vocab.logtion.app/health",
+      web: "https://vocab.logtion.app",
+    },
   },
+  merge: { checks: ["check"] },
   qa: {
     viewports: ["desktop", "mobile"],
     login: {

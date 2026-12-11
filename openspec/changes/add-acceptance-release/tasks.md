@@ -23,7 +23,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 2. Target config, deploy input, ledger and forge
 
-- [ ] 2.1 Write failing tests, then `environments.prod` and `merge.checks` in `TargetSchema` and `targets/vocab/target.yaml` (`design.md`, "Target config"). Amend ADR 0014. Verify `pnpm check` passes with the scenarios:
+- [x] 2.1 Write failing tests, then `environments.prod` and `merge.checks` in `TargetSchema` and `targets/vocab/target.yaml` (`design.md`, "Target config"). Amend ADR 0014. Verify `pnpm check` passes with the scenarios:
   - vocab's production environment loads
   - Target without a production environment is refused
   - Stack in both environments is refused

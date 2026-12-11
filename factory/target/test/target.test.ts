@@ -196,6 +196,7 @@ describe("the test environment", () => {
         web: "https://test.vocab.logtion.app",
         origins: TEST_TARGET_CONFIG.environments.test.origins,
       },
+      prod: TEST_TARGET_CONFIG.environments.prod,
     });
   });
 
@@ -378,5 +379,80 @@ describe("QA origins and settings", () => {
     expect(outside.message).toContain("https://example.com");
     const waiting = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), steps: [{ wait: { origin: "https://example.com" } }] }) }));
     expect(waiting.field).toBe("qa.login.steps.0.wait.origin");
+  });
+});
+
+describe("the production environment and the merge checks", () => {
+  /** The test target's environments with `prod` replaced (undefined removes it). */
+  const withProd = (prod: Record<string, unknown> | undefined): Record<string, unknown> => {
+    const environments: Record<string, unknown> = { ...structuredClone(TEST_TARGET_CONFIG.environments) };
+    if (prod === undefined) delete environments["prod"];
+    else environments["prod"] = prod;
+    return config({ environments });
+  };
+  const prod = (changes: Record<string, unknown> = {}): Record<string, unknown> => ({ ...structuredClone(TEST_TARGET_CONFIG.environments.prod), ...changes });
+
+  it("Scenario: vocab's production environment loads", async () => {
+    const { environments } = await loadTarget("vocab");
+    expect(environments.prod).toEqual({
+      synth: "pnpm infra:synth --env prod --out {out}",
+      stacks: ["VocabApp-prod"],
+      smoke: "https://api.vocab.logtion.app/health",
+      web: "https://vocab.logtion.app",
+    });
+  });
+
+  it("Scenario: Target without a production environment is refused", async () => {
+    const missing = await failure(await rootWith({ vocab: withProd(undefined) }));
+    expect(missing.target).toBe("vocab");
+    expect(missing.field).toBe("environments.prod");
+    expect(missing.message).toContain("target vocab: invalid environments.prod");
+
+    const noStacks = await failure(await rootWith({ vocab: withProd(prod({ stacks: [] })) }));
+    expect(noStacks.field).toBe("environments.prod.stacks");
+
+    for (const field of ["synth", "stacks", "smoke", "web"]) {
+      const without = Object.fromEntries(Object.entries(prod()).filter(([key]) => key !== field));
+      expect((await failure(await rootWith({ vocab: withProd(without) }))).field).toBe(`environments.prod.${field}`);
+    }
+    // prod is always the default branch, and QA never runs there.
+    expect((await failure(await rootWith({ vocab: withProd(prod({ branch: "master" })) }))).field).toBe("environments.prod");
+    expect((await failure(await rootWith({ vocab: withProd(prod({ origins: ["https://vocab.logtion.app"] })) }))).field).toBe("environments.prod");
+  });
+
+  it("Scenario: Stack in both environments is refused", async () => {
+    const error = await failure(await rootWith({ vocab: withProd(prod({ stacks: ["VocabApp-prod", "VocabApp-test"] })) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.prod.stacks");
+    expect(error.message).toContain("VocabApp-test");
+  });
+
+  it("Scenario: Production smoke URL that is not literal is refused", async () => {
+    const error = await failure(await rootWith({ vocab: withProd(prod({ smoke: "{ApiUrl}/health" })) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.prod.smoke");
+    expect(error.message).toContain("{ApiUrl}/health");
+    expect((await failure(await rootWith({ vocab: withProd(prod({ web: "http://vocab.logtion.app" })) }))).field).toBe("environments.prod.web");
+    for (const synth of ["pnpm infra:synth --env prod", "pnpm infra:synth --env {changeId} --out {out}", "pnpm infra:synth --out {out} && curl x"]) {
+      expect((await failure(await rootWith({ vocab: withProd(prod({ synth })) }))).field).toBe("environments.prod.synth");
+    }
+  });
+
+  it("Scenario: vocab's merge checks load", async () => {
+    const target = await loadTarget("vocab");
+    expect(target.merge).toEqual({ checks: ["check"] });
+  });
+
+  it("Scenario: Target without merge checks is refused", async () => {
+    const withoutMerge = config();
+    delete withoutMerge["merge"];
+    const missing = await failure(await rootWith({ vocab: withoutMerge }));
+    expect(missing.target).toBe("vocab");
+    expect(missing.field).toBe("merge");
+
+    expect((await failure(await rootWith({ vocab: config({ merge: {} }) }))).field).toBe("merge.checks");
+    expect((await failure(await rootWith({ vocab: config({ merge: { checks: [] } }) }))).field).toBe("merge.checks");
+    expect((await failure(await rootWith({ vocab: config({ merge: { checks: ["check", "check"] } }) }))).field).toBe("merge.checks");
+    expect((await failure(await rootWith({ vocab: config({ merge: { checks: [""] } }) }))).field).toBe("merge.checks.0");
   });
 });

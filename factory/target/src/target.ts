@@ -84,16 +84,19 @@ const origin = z.string().superRefine((value, ctx) => {
 /** A CloudFormation stack name. */
 const stackName = z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,127}$/, "must be a CloudFormation stack name");
 
+/** The only stacks the deployer may deploy to an environment; an assembly with any other is refused. */
+const stacks = z
+  .array(stackName)
+  .min(1)
+  .refine((names) => new Set(names).size === names.length, "must not list a stack twice");
+
 const testEnvironment = z.strictObject({
   /** The branch deployed to `test`: the default branch plus one change, force-pushed at every deploy. */
   branch: z.string().regex(BRANCH, "must be a branch name"),
   /** Run by the synth task in the target's build image, with no credentials; `{out}` is the assembly's folder. */
   synth: synthCommand,
   /** The only stacks the deployer may deploy; an assembly with any other is refused. */
-  stacks: z
-    .array(stackName)
-    .min(1)
-    .refine((stacks) => new Set(stacks).size === stacks.length, "must not list a stack twice"),
+  stacks,
   /** Must answer 200 with the deployed commit. */
   smoke: httpsUrl,
   /** Where the owner tries the change. */
@@ -105,11 +108,44 @@ const testEnvironment = z.strictObject({
     .refine((origins) => new Set(origins).size === origins.length, "must not list an origin twice"),
 });
 
-/** Where the target's app runs: one AWS account and region, and its `test` environment (add-test-deploy). */
-const environments = z.strictObject({
-  account: z.string().regex(/^\d{12}$/, "must be a 12-digit AWS account id, quoted"),
-  region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d+$/, "must be an AWS region"),
-  test: testEnvironment,
+/**
+ * Production (add-acceptance-release): always deployed from the default branch by Release, after
+ * the factory's merge, so it has no branch; QA never runs there, so it has no origins.
+ */
+const prodEnvironment = z.strictObject({
+  /** Run by the synth task in the target's build image, with no credentials; `{out}` is the assembly's folder. */
+  synth: synthCommand,
+  /** The only stacks the deployer may deploy to production; none of them may be a test stack. */
+  stacks,
+  /** Must answer 200 with the deployed commit. */
+  smoke: httpsUrl,
+  /** Where the change is released to. */
+  web: httpsUrl,
+});
+
+/** Where the target's app runs: one AWS account and region, its `test` environment (add-test-deploy) and `prod` (add-acceptance-release). */
+const environments = z
+  .strictObject({
+    account: z.string().regex(/^\d{12}$/, "must be a 12-digit AWS account id, quoted"),
+    region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d+$/, "must be an AWS region"),
+    test: testEnvironment,
+    prod: prodEnvironment,
+  })
+  .superRefine((environments, ctx) => {
+    // A production deploy must never be able to touch a test stack, nor a test deploy production.
+    const both = environments.prod.stacks.filter((stack) => environments.test.stacks.includes(stack));
+    if (both.length > 0) {
+      ctx.addIssue({ code: "custom", path: ["prod", "stacks"], message: `${both.join(", ")} is listed for both test and prod` });
+    }
+  });
+
+/** The merge (add-acceptance-release, decision 12): the checks that must succeed on a pull request's head before the factory merges it. */
+const merge = z.strictObject({
+  /** Check run names or commit status contexts, matched exactly. */
+  checks: z
+    .array(z.string().min(1, "must be a check's name"))
+    .min(1)
+    .refine((checks) => new Set(checks).size === checks.length, "must not list a check twice"),
 });
 
 /** The only placeholders of a sign-in, filled from the QA login by the QA task, never by the model. */
@@ -211,6 +247,7 @@ export const TargetSchema = z
     /** The estimated model cost a work item may reach, in USD, per auth mode (ADR 0006): real money only in `api-key` mode. */
     budgetUsd: z.strictObject({ "api-key": z.number().positive(), subscription: z.number().positive() }),
     environments,
+    merge,
     qa,
   })
   .superRefine((target, ctx) => {

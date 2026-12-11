@@ -63,6 +63,18 @@ environments:
       - https://vocab-test.auth.eu-central-1.amazoncognito.com
       - https://cognito-idp.eu-central-1.amazonaws.com
       - https://d2tpstq7myhvzo.cloudfront.net
+  # Production (add-acceptance-release): always the default branch, deployed by Release after the
+  # factory's merge, so no branch; QA never runs here, so no origins. No stack may be in both.
+  prod:
+    synth: pnpm infra:synth --env prod --out {out}
+    stacks: [VocabApp-prod]
+    # Answers `{ status, database, commit }`; about 10 seconds on a cold database.
+    smoke: https://api.vocab.logtion.app/health
+    web: https://vocab.logtion.app
+# The checks a merge waits for on the pull request's head, by check run name or status context:
+# vocab's CI job. GitHub's branch protection still refuses a merge this list misses.
+merge:
+  checks: [check]
 # QA after a good test deploy (add-qa-explorer): one browser per viewport, desktop 1280x800 and
 # mobile 390x844 with touch.
 qa:

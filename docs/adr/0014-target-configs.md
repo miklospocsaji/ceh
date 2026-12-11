@@ -118,3 +118,25 @@ qa:
 - **`qa` is required.** `viewports` is `desktop`, `mobile` or both, each once. Without `login`, QA runs signed out.
 - **The sign-in is data, never code** (owner, 6 December 2026). `targets/` stays config only. `start` is a literal `https` URL on one of the origins. Each step is exactly one of `click` (an element by `role` and `name`, or by `label`), `fill` (an element and a `value`) and `wait` (an `origin` from the list, a `text`, or both). `{password}` may appear only as a whole fill value, `{username}` as a whole fill value or in a wait's text, and no other placeholder anywhere, so the password can only ever be typed into a field. The loader refuses anything else, naming the target and the field, and the step's index.
 - As with the stacks and the writable globs, a target's work items cannot widen its origins or change its sign-in: both change only through `ceh`.
+
+## Amendment 2026-12-11: the production environment and the merge checks
+
+M4 (add-acceptance-release, design "Target config"; ADR 0020) releases an accepted change: the factory merges its pull request once the target's checks pass, and deploys the default branch to production. A target now names both:
+
+```yaml
+merge:
+  checks: [check]
+environments:
+  # … account, region and test as above, plus:
+  prod:
+    synth: pnpm infra:synth --env prod --out {out}
+    stacks: [VocabApp-prod]
+    smoke: https://api.vocab.logtion.app/health
+    web: https://vocab.logtion.app
+```
+
+- **`prod` follows `test`'s rules:** a plain synth command with `{out}` once and no other placeholder, at least one stack and none twice, and literal `https` smoke and web URLs. It has no `branch`, since Release always deploys the default branch's head, and no `origins`, since QA never runs there.
+- **No stack is listed for both environments.** The deployer checks a production assembly against `prod`'s stacks only, and a test assembly against `test`'s, so neither deploy can reach the other's stacks.
+- **`merge.checks` names what a merge waits for:** check run names or commit status contexts, at least one and none twice (`vocab`: `check`, its CI job). Listing them here keeps the App off `administration: read`, which reading branch protection would need; GitHub's own protection still refuses a merge the list misses.
+- **Both are required.** A target with no production would need a schema change, which a second target can bring.
+- As with the stacks of `test`, a target's work items cannot change them: they change only through `ceh`.
