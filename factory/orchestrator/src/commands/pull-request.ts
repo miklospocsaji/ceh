@@ -13,12 +13,12 @@ import type { PullRequestStatus } from "@ceh/factory-forge";
 import { AWAITING_ACCEPTANCE } from "../acceptance.ts";
 import { approve } from "../approval.ts";
 import { leaveTestQueueLocked } from "../test-environment.ts";
+import { ARCHIVE_BRANCH_PREFIX } from "../release-pull-request.ts";
 import { releaseExecutionName } from "./executions.ts";
 import { requireTaskTokens, stopExecution, stopWorkItem, type ClosedContext } from "./handle.ts";
 import { mergedByHandComment, rejectedComment } from "./replies.ts";
 
-/** The branch a release's follow-up pull request archives a hand-merged change on (decision 18). */
-export const ARCHIVE_BRANCH_PREFIX = "archive-";
+export { ARCHIVE_BRANCH_PREFIX } from "../release-pull-request.ts";
 
 export type PullRequestClosedContext = ClosedContext;
 

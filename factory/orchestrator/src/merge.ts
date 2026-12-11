@@ -11,8 +11,10 @@
  *   by hand releases the change (decision 5)
  * - the forge refuses the merge (a conflict, or a protection rule): escalate with its message
  *
- * A pull request merged already is done, and Merge goes on. Each check is matched by name; the
- * combined status is never read. Every escalation merges nothing and frees `test`.
+ * After a merge by hand, it is the follow-up pull request that is merged (decision 18); a default
+ * branch with no active folder needs none. A pull request merged already is done, and Merge goes
+ * on. Each check is matched by name; the combined status is never read. Every escalation merges
+ * nothing and frees `test`.
  */
 import { checkVerdict, ForgeError, type CheckVerdict, type PullRequestStatus } from "@ceh/factory-forge";
 import type { WorkItemRow } from "@ceh/factory-ledger";
@@ -22,6 +24,7 @@ import type { ArtifactStore } from "./build-io.ts";
 import { escalateWith } from "./escalation.ts";
 import type { HandlerContext } from "./handler.ts";
 import { approvedHead, requireHolder } from "./prepare-test.ts";
+import { releasePullRequest } from "./release-pull-request.ts";
 
 /** How long Merge waits for the target's checks, from the archive commit's time. */
 export const MERGE_WAIT_LIMIT_MS = 60 * 60_000;
@@ -46,13 +49,16 @@ const REFUSED = [405, 409, 422];
 export async function merge(ctx: MergeContext, item: WorkItemRow): Promise<MergeOutcome> {
   if (item.state !== RELEASING) throw new NotApplicable(`work item ${item.changeId} is ${item.state}, not releasing`);
   await requireHolder(ctx, item);
-  const pr = await changePullRequest(ctx, item);
+  const release = await releasePullRequest(ctx, ctx.repo, item);
+  const pr = release.kind === "hand-merged" ? (release.followUp ?? (release.active ? undefined : release.pr)) : release.pr;
+  if (pr === undefined) throw new NotApplicable(`pull request #${String(release.pr.number)} of ${item.changeId} was merged by hand, and Archive has not opened its follow-up`);
   if (pr.merged) return { kind: "merged", workItem: item, commit: pr.mergeCommitSha ?? "" };
 
   await git(ctx.repo, "fetch", "--quiet", "origin", `+refs/heads/${pr.headRef}:refs/remotes/origin/${pr.headRef}`);
   const head = pr.headSha;
-  const accepted = await approvedHead(ctx, item);
-  if (!(await isArchiveCommit(ctx.repo, head, item.changeId, accepted))) {
+  // The change's own archive commit sits on the accepted head; a follow-up's on the default branch.
+  const parent = release.kind === "open" ? await approvedHead(ctx, item) : undefined;
+  if (!(await isArchiveCommit(ctx.repo, head, item.changeId, parent))) {
     return escalate(
       ctx,
       item,
@@ -93,21 +99,6 @@ export async function merge(ctx: MergeContext, item: WorkItemRow): Promise<Merge
       `the forge refused the merge: ${error.message}`,
     );
   }
-}
-
-/**
- * The work item's pull request: the open one from its branch, or the one the factory merged
- * already (its head is the archive commit). A merge by hand is archived in a follow-up pull
- * request (task 6.3).
- */
-async function changePullRequest(ctx: MergeContext, item: WorkItemRow): Promise<PullRequestStatus> {
-  const open = await ctx.forge.findPullRequest(item.branch);
-  if (open !== undefined) return ctx.forge.getPullRequest(open.number);
-  const merged = await ctx.forge.findMergedPullRequest(item.branch);
-  if (merged === undefined) throw new NotApplicable(`work item ${item.changeId} has no open or merged pull request`);
-  await git(ctx.repo, "fetch", "--quiet", "origin", merged.headSha);
-  if (await isArchiveCommit(ctx.repo, merged.headSha, item.changeId)) return merged;
-  throw new Error(`pull request #${String(merged.number)} of ${item.changeId} was merged by hand: its follow-up comes with task 6.3`);
 }
 
 function checkBody(item: WorkItemRow, pr: PullRequestStatus, head: string, verdicts: CheckVerdict[], how: "failed" | "timed out"): string {

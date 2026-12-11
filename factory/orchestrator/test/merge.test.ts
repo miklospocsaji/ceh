@@ -139,3 +139,77 @@ describe("merge (task 6.2)", { timeout: 60_000 }, () => {
     expect(commentsOn(40)).toEqual([]);
   });
 });
+
+describe("a merge by hand's follow-up (task 6.3)", { timeout: 60_000 }, () => {
+  const FOLLOW_UP = `archive-${CHANGE}`;
+  const followUps = () => f.forge.pullRequests.filter((pr) => pr.head === FOLLOW_UP);
+
+  it("Scenario: Hand merge gets an archive pull request", async () => {
+    const { workItem, pr } = await acceptedWorkItem(f, 40);
+    const handMerge = (await f.forge.mergeByHand(pr)).sha;
+
+    expect(await archive(handlerContext(), workItem)).toMatchObject({ kind: "advance" });
+
+    expect(followUps()).toHaveLength(1);
+    const [followUp] = followUps();
+    expect(followUp).toMatchObject({ base: "master", title: `Archive \`${CHANGE}\`` });
+    expect(followUp?.body).toContain("Refs #40");
+    expect(followUp?.body).toContain(`#${String(pr)}`);
+    const archived = remoteHead(f, FOLLOW_UP);
+    expect(git(f.remote, "rev-parse", `${archived}^`)).toBe(handMerge);
+    expect(git(f.remote, "log", "-1", "--format=%s", archived)).toBe(`chore(${CHANGE}): archive the change`);
+    expect(git(f.remote, "ls-tree", "-r", "--name-only", archived).split("\n").filter((path) => path.startsWith(`openspec/changes/${CHANGE}/`))).toEqual([]);
+
+    // A repeated Archive reuses the open follow-up.
+    expect(await archive(handlerContext(), await current(f, 40))).toMatchObject({ kind: "advance" });
+    expect(followUps()).toHaveLength(1);
+    expect(remoteHead(f, FOLLOW_UP)).toBe(archived);
+
+    // Merge waits for the target's checks on the follow-up, then merges it.
+    const at = Number(git(f.remote, "log", "-1", "--format=%ct", archived)) * 1000;
+    expect(await merge(context(at + 1_000), await current(f, 40))).toMatchObject({ kind: "wait" });
+    f.forge.setChecks(archived, [check("success")]);
+    const merged = await merge(context(at + 60_000), await current(f, 40));
+
+    expect(merged).toMatchObject({ kind: "merged" });
+    expect(f.forge.merges.map((entry) => ({ number: entry.number, byHand: entry.byHand }))).toEqual([
+      { number: pr, byHand: true },
+      { number: followUp?.number, byHand: false },
+    ]);
+    expect(merged.kind === "merged" ? merged.commit : "").toBe(git(f.remote, "rev-parse", "refs/heads/master"));
+    // Repeated, Merge finds the follow-up merged and goes on.
+    expect(await merge(context(at + 120_000), await current(f, 40))).toMatchObject({ kind: "merged" });
+    expect(f.forge.merges).toHaveLength(2);
+  });
+
+  it("Scenario: Change archived by hand needs no follow-up", async () => {
+    const { workItem, pr } = await acceptedWorkItem(f, 40);
+    await f.forge.mergeByHand(pr);
+    // The owner archived the change on the default branch by hand.
+    const clone = freshClone(f, "owner");
+    git(clone, "checkout", "--quiet", "master");
+    git(clone, "mv", `openspec/changes/${CHANGE}`, `openspec/changes/archive-by-hand-${CHANGE}`);
+    git(clone, "commit", "--quiet", "-m", "archive by hand");
+    git(clone, "push", "--quiet", "origin", "master");
+    const head = git(clone, "rev-parse", "HEAD");
+
+    expect(await archive(handlerContext(), workItem)).toMatchObject({ kind: "advance" });
+    expect(await merge(context(), await current(f, 40))).toMatchObject({ kind: "merged" });
+
+    expect(followUps()).toEqual([]);
+    expect(await f.forge.branchExists(FOLLOW_UP)).toBe(false);
+    expect(f.forge.merges).toHaveLength(1);
+    expect(git(f.remote, "rev-parse", "refs/heads/master")).toBe(head);
+  });
+
+  it("goes on after the factory's own merge, archiving nothing again", async () => {
+    const { commit, at, pr } = await archived();
+    f.forge.setChecks(commit, [check("success")]);
+    await merge(context(at + 60_000), await current(f, 40));
+
+    expect(await archive(handlerContext(), await current(f, 40))).toMatchObject({ kind: "advance" });
+
+    expect(followUps()).toEqual([]);
+    expect(f.forge.merges.map((entry) => entry.number)).toEqual([pr]);
+  });
+});

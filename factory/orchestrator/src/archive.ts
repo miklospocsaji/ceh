@@ -14,8 +14,12 @@
  *    and escalates, quoting the end of its error output.
  * 5. Commit `chore(<change-id>): archive the change` as the bot and push it, never forced.
  *
- * Every escalation pushes nothing and frees `test`. A pull request merged by hand is archived in a
- * follow-up pull request instead (decision 18).
+ * Every escalation pushes nothing and frees `test`.
+ *
+ * A pull request the factory merged already is done. One merged by hand is archived in a follow-up
+ * pull request instead (decision 18): `archive-<change-id>` from the default branch's head, with
+ * the archive commit, force-pushed, and a pull request "Archive `<change-id>`" with `Refs #<n>`; an
+ * open or merged follow-up is reused, and a default branch with no active folder needs none.
  */
 import { spawn } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
@@ -28,6 +32,7 @@ import { fence } from "./evidence.ts";
 import { FACTORY_GIT_IDENTITY, type GitIdentity } from "./git.ts";
 import type { HandlerContext, Transition } from "./handler.ts";
 import { approvedHead, requireHolder } from "./prepare-test.ts";
+import { followUpBranch, releasePullRequest } from "./release-pull-request.ts";
 
 export const RELEASING = "releasing";
 
@@ -64,8 +69,12 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
 export async function archive(ctx: ArchiveContext, item: WorkItemRow): Promise<Transition> {
   if (item.state !== RELEASING) throw new NotApplicable(`work item ${item.changeId} is ${item.state}, not releasing`);
   await requireHolder(ctx, item);
-  const pr = await ctx.forge.findPullRequest(item.branch);
-  if (pr === undefined) throw new Error(`work item ${item.changeId} has no open pull request: a merge by hand is archived in a follow-up, which comes with task 6.3`);
+  const release = await releasePullRequest(ctx, ctx.repo, item);
+  if (release.kind === "factory-merged") return { kind: "advance", workItem: item };
+  if (release.kind === "hand-merged") {
+    if (release.followUp !== undefined || !release.active) return { kind: "advance", workItem: item };
+    return archiveFollowUp(ctx, item, release.pr.number);
+  }
 
   await git(ctx.repo, "fetch", "--quiet", "origin", `+refs/heads/${item.branch}:refs/remotes/origin/${item.branch}`);
   const head = await git(ctx.repo, "rev-parse", `refs/remotes/origin/${item.branch}`);
@@ -91,6 +100,37 @@ export async function archive(ctx: ArchiveContext, item: WorkItemRow): Promise<T
   const refused = await archiveIn(ctx, item, worktree);
   if (refused !== undefined) return escalateWith(ctx, item, refusedBody(item, refused), refused.reason);
   await ctx.forge.pushBranch({ worktree, branch: item.branch });
+  return { kind: "advance", workItem: item };
+}
+
+/** Archives a hand-merged change on `archive-<change-id>` from the default branch's head, and opens its pull request. */
+async function archiveFollowUp(ctx: ArchiveContext, item: WorkItemRow, merged: number): Promise<Transition> {
+  const branch = followUpBranch(item.changeId);
+  const { defaultBranch } = ctx.target;
+  const worktree = join(ctx.home, "archive");
+  await rm(worktree, { recursive: true, force: true });
+  await git(ctx.repo, "worktree", "prune");
+  await git(ctx.repo, "worktree", "add", "--quiet", "-B", branch, worktree, `refs/remotes/origin/${defaultBranch}`);
+  const refused = await archiveIn(ctx, item, worktree);
+  if (refused !== undefined) {
+    const body = [
+      `The factory did not finish releasing \`${item.changeId}\`: pull request #${String(merged)} was merged by hand, and the factory could not archive the change on \`${defaultBranch}\`.`,
+      refused.body,
+      `Nothing was pushed or deployed, and \`test\` is free for the next work item. Archive the change on \`${defaultBranch}\` by hand, or fix it there, then reply \`/resume\` to deploy it to production.`,
+    ].join("\n\n");
+    return escalateWith(ctx, item, body, refused.reason);
+  }
+  // The factory's own branch: a stale one from a crashed attempt is replaced.
+  await ctx.forge.pushCommit({ worktree, commit: await git(worktree, "rev-parse", "HEAD"), branch });
+  await ctx.forge.openPullRequest({
+    head: branch,
+    base: defaultBranch,
+    title: `Archive \`${item.changeId}\``,
+    body: [
+      `Refs #${String(item.issueNumber)}`,
+      `Pull request #${String(merged)} of \`${item.changeId}\` was merged by hand, so this archives the change on \`${defaultBranch}\`: its folder moves to \`openspec/changes/archive/\`, and its deltas are merged into \`openspec/specs/\`. The factory merges it once the target's checks pass, then deploys \`${defaultBranch}\` to production.`,
+    ].join("\n\n"),
+  });
   return { kind: "advance", workItem: item };
 }
 

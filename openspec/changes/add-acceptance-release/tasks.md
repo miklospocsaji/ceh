@@ -87,7 +87,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Merge waits for the target's checks
   - Failed check after the archive escalates
   - Owner push after the archive escalates
-- [ ] 6.3 Write failing tests, then the follow-up archive pull request after a merge by hand (`design.md`, decision 18). Verify with the scenarios:
+- [x] 6.3 Write failing tests, then the follow-up archive pull request after a merge by hand (`design.md`, decision 18). Verify with the scenarios:
   - Hand merge gets an archive pull request
   - Change archived by hand needs no follow-up
 - [ ] 6.4 Write failing tests, then `prepare-prod` and `check-prod`: the default branch's head that contains the merge, the production deploy's input, the smoke check against `prod`, the escalation with no classifier or second deploy, the release comment and the pull request's body, and `freeTest` on `released` and `rejected` only, not on the merge (`design.md`, decisions 6 and 13). Amend ADR 0018. Verify with the scenarios:

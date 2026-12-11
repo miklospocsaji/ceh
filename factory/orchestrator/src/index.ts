@@ -46,7 +46,9 @@ export { archive, archiveIn, archiveSubject, isArchiveCommit, RELEASING, targetO
 export type { ArchiveContext, Refusal } from "./archive.ts";
 export { merge, MERGE_WAIT_LIMIT_MS } from "./merge.ts";
 export type { MergeContext, MergeOutcome } from "./merge.ts";
-export { ARCHIVE_BRANCH_PREFIX, handlePullRequestClosed } from "./commands/pull-request.ts";
+export { handlePullRequestClosed } from "./commands/pull-request.ts";
+export { ARCHIVE_BRANCH_PREFIX, followUpBranch, releasePullRequest } from "./release-pull-request.ts";
+export type { ReleasePullRequest } from "./release-pull-request.ts";
 export type { PullRequestClosedContext, PullRequestClosedOutcome } from "./commands/pull-request.ts";
 export { renderPullRequestBody, writePullRequestBody } from "./pr-body.ts";
 export type { PullRequestBodyExtras } from "./pr-body.ts";
