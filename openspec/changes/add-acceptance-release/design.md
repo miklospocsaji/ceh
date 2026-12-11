@@ -21,7 +21,11 @@ Checked on 11 December 2026:
 - **`vocab` #40**, "chore: empty commit to trigger prod deploy", is open from 4 December and triggers nothing. #44 and #45 are leftovers of `add-test-deploy`'s proof.
 - **`master`'s protection:** a pull request with 0 approving reviews, the status check `check` from GitHub Actions, not strict (the branch needn't be up to date), and enforced for admins. No force push or deletion. Merge commits are allowed. A required check that is still pending makes GitHub refuse the merge.
 - **OpenSpec** is 1.15.0 in both `ceh` and `vocab`.
-- **The App's token** asks for `contents: write`, `issues: write`, `pull_requests: write` and `metadata: read` only (ADR 0009). Reading check runs needs `checks: read`, and commit statuses `statuses: read`. Neither is granted yet (task 1.1).
+- **The App's token** asks for `contents: write`, `issues: write`, `pull_requests: write` and `metadata: read` only (ADR 0009). The owner granted `ceh-app` `checks: read`, `statuses: read` and the `pull_request` event, and accepted them on `vocab`'s installation (task 1.1, 11 December 2026). A token that asks for them gets them, and reads `master`'s head (`c6ba178`):
+  - **One check run, `check`:** `status: completed`, `conclusion: success`, app `github-actions` (id 15368), `html_url` the Actions job's page. Check runs are `queued`, `in_progress` or `completed`, and only a completed run has a conclusion.
+  - **No commit statuses.** The combined status is then `state: pending` with `total_count: 0`, so the combined state says nothing about `vocab`'s checks (decision 12).
+  - **`vocab` is public,** so a token that does not ask for `checks` or `statuses` reads both just as well. The permissions matter for a private target; the token asks for them anyway.
+  - **The `pull_request` event is delivered:** closing #40 sent `pull_request.closed`. The deployed webhook answered 204 and logged `ignored: event pull_request`, so subscribing changed nothing for the running factory.
 
 ## Goals / Non-Goals
 
@@ -104,12 +108,19 @@ Work item states:
 11. **Archive in the worker, with ceh's pinned OpenSpec.** `openspec archive` moves Markdown and merges deltas. It runs no code of the target, so it needs no build container. The worker refuses to archive when the target's `package.json` pins another `@fission-ai/openspec` version, and escalates naming both.
     - Archive first checks that the branch head is the commit QA tested, the one the approving review read, as PrepareTest does. Otherwise it escalates saying the branch moved after acceptance, and `/resume` reviews the new head.
     - It is repeat-safe: a branch whose change folder is already archived is not archived again.
+    - It runs `openspec archive <change-id> --yes` with `TZ=UTC`, `NO_COLOR=1`, `OPENSPEC_TELEMETRY=0` and stdin closed. In a scratch clone of `vocab` at `c6ba178`, 1.15.0 archived `add-create-list-rename-and-delete` with no prompt and exit 0 (task 1.2, 11 December 2026). It moved the change folder to `openspec/changes/archive/<date>-<change-id>/` and created `openspec/specs/trajectories/spec.md`, which `validate --all --strict` then passed. It printed the specs it changed and the counts on stdout.
+    - **The date is local, not UTC.** Run at 21:20 UTC on 11 December with `TZ=Pacific/Kiritimati`, the folder was `2026-12-12-…`. Fargate's containers run in UTC, and the worker sets `TZ=UTC` so the date is the UTC date of the archive.
+    - **`--yes` archives unfinished tasks** with only a warning (`add-app-foundations`, 35 of 37 ticked: exit 0). Archive itself refuses a change whose `tasks.md` has an unticked task, and escalates naming them.
+    - **A refusal changes nothing and exits 1,** with the reason on stderr: a requirement with no scenario ("Validation failed"), or a MODIFIED delta with no spec to modify ("Aborted. No files were changed."). Archive escalates quoting the end of stderr.
+    - **A second run exits 1** ("Change '…' not found"), so the repeat check is Archive's own: the folder `openspec/changes/archive/*-<change-id>/` exists and `openspec/changes/<change-id>/` does not.
 12. **Merge waits for the target's named checks.** `merge.checks` in `target.yaml` lists the check names a merge waits for (`vocab`: `[check]`). Merge reads the check runs and commit statuses of the pull request's head:
     - all named checks succeeded: merge with a merge commit, guarded by that head's SHA
     - one is pending or missing: exit 24, then WaitMerge (60 s) and Merge again, for up to 60 minutes from the archive commit's time
     - one failed, or the 60 minutes pass: escalate, naming the check and its link
     - the head is not the archive commit (the owner pushed after it): escalate, saying to merge by hand, which releases the change (decision 5)
     - GitHub refuses the merge (a conflict, or a protection rule): escalate with its message
+
+    Each named check is matched by name: a check run's `name` or a commit status's `context`. The newest check run of a name counts (a re-run replaces it), and the newest status of a context. The combined status's `state` is never read, since it is `pending` when a commit has no statuses at all (task 1.1).
 
     Listing the checks in the target, not reading branch protection, keeps the App off `administration: read`. GitHub's own protection still refuses a merge the list misses.
 13. **Production is the default branch's head.** PrepareProd clones the default branch. It checks that the head contains the merge commit, writes the deploy's input with `environment: prod` and that head, and the synth task and the deployer run as for `test`. CheckProd runs the smoke check against `environments.prod.smoke` for that commit. A failed step escalates at once (decision of the M4 doc, section 7), with no classifier and no retry, and frees `test`. The crash retries of the tasks stay, as for `test`.
@@ -149,7 +160,7 @@ AwaitAcceptance's output is `{ decision }`, computed as `approve` or `revise`. A
 - `getPullRequest(number)`: `state`, `merged`, `mergeCommitSha`, `headSha`, `headRef` and `url`.
 - `updatePullRequest(number, { body })`.
 - `mergePullRequest(number, { sha, title })`: a merge commit, refused unless the head is `sha`.
-- `commitChecks(sha)`: the named check runs and commit statuses, each `success`, `pending` or `failure`, with its link.
+- `commitChecks(sha)`: the commit's check runs and commit statuses by name, newest first, each `success`, `pending` or `failure`, with its link. A check run that is not `completed` is `pending`. A completed run is `success` when its conclusion is `success`, `neutral` or `skipped`, and `failure` otherwise. A status is `pending`, `success`, or `failure` for `failure` and `error`.
 - The installation token asks for `checks: read` and `statuses: read` as well (ADR 0009). The App's settings must grant them, and the `pull_request` event (task 1.1).
 
 ### Target config
@@ -169,6 +180,11 @@ environments:
 ```
 
 The loader's rules for `test` apply to `prod`: plain words, `{out}` once, literal `https` URLs, at least one stack. A stack may not be in both environments. `prod` has no `branch` and no `origins`, since QA never runs there. Both `prod` and `merge` are required. A target with no production would need a schema change, which a second target can bring.
+
+`vocab`'s `prod` synth works as the synth task runs it (task 1.3, 11 December 2026). In a clean clone of `master` at `c6ba178`, with no AWS variables, credentials or config, `pnpm infra:synth --env prod --out <dir>` exited 0 and wrote `VocabApp-prod` for `aws://100159507559/eu-central-1`, with `synth.json` naming the commit. `checkAssembly`, unchanged, accepted it with the stacks `[VocabApp-prod]`. With `[VocabApp-test]` it refused it: rule `stack`, "the assembly holds VocabApp-prod, which the target does not list (VocabApp-test)". The assembly:
+- **Artifacts:** `aws:cloudformation:stack`, `cdk:asset-manifest`, `cdk:tree` and `cdk:feature-flag-report`, the same types as `test`'s and all in `ALLOWED_ARTIFACT_TYPES`. No missing context.
+- **Assets:** 10 file assets, packaged as `file` or `zip`, none with an `executable`, no Docker images, all for the bootstrap bucket `cdk-hnb659fds-assets-100159507559-eu-central-1`.
+- So the deployer needs no change for `prod`: only the stacks it checks against come from `environments.prod`.
 
 ### Commands and resuming
 

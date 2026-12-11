@@ -115,6 +115,17 @@ Release SHALL first check that the change branch's head is the commit QA tested,
 - **WHEN** the archive step runs twice for the same change
 - **THEN** the change branch has one archive commit
 
+### Requirement: Release archives only a change OpenSpec accepts
+Release SHALL refuse to archive a change whose `tasks.md` has an unticked task, since `openspec archive --yes` archives it anyway. When `openspec archive` exits non-zero, Release SHALL push nothing and escalate the work item, quoting the end of its error output, and free `test`. The archive folder's date SHALL be the UTC date.
+
+#### Scenario: Unfinished tasks are not archived
+- **WHEN** Release starts for a change whose `tasks.md` has an unticked task
+- **THEN** nothing is archived or pushed, and the work item escalates naming the unticked tasks, with `test` free
+
+#### Scenario: Archive refused by OpenSpec escalates
+- **WHEN** `openspec archive` exits 1 because a delta does not apply
+- **THEN** the change branch is unchanged, and the escalation comment quotes OpenSpec's message, with `test` free
+
 ### Requirement: The factory merges once the target's checks pass
 Release SHALL merge the change's pull request with a merge commit, guarded by the archive commit's SHA, once every check the target names has succeeded on that commit. While a named check is pending or missing, it SHALL check again every 60 seconds, for up to 60 minutes from the archive commit. A failed check, the 60 minutes passing, a pull request head that is not the archive commit, or a merge the forge refuses SHALL escalate the work item, naming the cause, and free `test`.
 

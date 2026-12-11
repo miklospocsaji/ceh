@@ -12,14 +12,14 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 1. Check the assumptions first
 
-- [ ] 1.1 With the owner: in `ceh-app`'s settings, grant `checks: read` and `statuses: read` and subscribe to the `pull_request` event, then accept the new permissions on `vocab`'s installation. With an installation token that asks for them, read the check runs and the combined status of `vocab`'s `master` head, and record the shape of the `check` run (name, status, conclusion, link). Verify that a token that does not ask for them is refused, and that the App's recent deliveries show a `pull_request` event once one is closed. If any is refused, stop and settle the merge's wait with the owner (`design.md`, decision 12).
-- [ ] 1.2 In a scratch clone of `vocab`, with no push, run `openspec archive <change-id> --yes` (1.15.0, `OPENSPEC_TELEMETRY=0`, no TTY) on a change that is active on `master`, as the worker would. Record:
+- [x] 1.1 With the owner: in `ceh-app`'s settings, grant `checks: read` and `statuses: read` and subscribe to the `pull_request` event, then accept the new permissions on `vocab`'s installation. With an installation token that asks for them, read the check runs and the combined status of `vocab`'s `master` head, and record the shape of the `check` run (name, status, conclusion, link). Verify whether a token that does not ask for them is refused (it is not: `vocab` is public, `design.md` Context), and that the App's recent deliveries show a `pull_request` event once one is closed. If any is refused, stop and settle the merge's wait with the owner (`design.md`, decision 12).
+- [x] 1.2 In a scratch clone of `vocab`, with no push, run `openspec archive <change-id> --yes` (1.15.0, `OPENSPEC_TELEMETRY=0`, no TTY) on a change that is active on `master`, as the worker would. Record:
   - what moves and where, and whether the archive folder's date is UTC
   - the specs it changes, and that it exits 0 with no prompt
   - what it prints and exits on a change that fails validation
 
   If it prompts or needs a TTY, stop and change `design.md`, decision 11.
-- [ ] 1.3 On `vocab`'s `master`, locally and with no AWS credentials, run `pnpm infra:synth --env prod --out <dir>`. Run ceh's `checkAssembly` on it with the stacks `[VocabApp-prod]`, and with `[VocabApp-test]`. Verify that the first passes and the second is refused naming `VocabApp-prod`, and record the assembly's artifact types and assets. Nothing is deployed.
+- [x] 1.3 On `vocab`'s `master`, locally and with no AWS credentials, run `pnpm infra:synth --env prod --out <dir>`. Run ceh's `checkAssembly` on it with the stacks `[VocabApp-prod]`, and with `[VocabApp-test]`. Verify that the first passes and the second is refused naming `VocabApp-prod`, and record the assembly's artifact types and assets. Nothing is deployed.
 
 ## 2. Target config, deploy input, ledger and forge
 
@@ -32,7 +32,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Target without merge checks is refused
 - [ ] 2.2 Write failing tests, then `environment` in `DeployInput`, with `factory-synth` running that environment's synth command and `factory-deploy` checking the assembly against that environment's stacks (`design.md`, decision 14). Verify the existing test deploy tests still pass, with the scenario Test stack in a production deploy is refused.
 - [ ] 2.3 Write failing ledger tests, then `0011_release.sql` (`design.md`, "Ledger") and its queries: open and close an `acceptance` approval with each outcome, and count the acceptance stage's revisions and questions. Amend ADR 0003 (the migration, and `environment` in the deploy's input). Verify the tests cover every outcome, and that an approval closed before the migration still reads as before.
-- [ ] 2.4 Write failing tests, then `getPullRequest`, `updatePullRequest`, `mergePullRequest` (merge commit, guarded by the head SHA) and `commitChecks` in `Forge`, `GitHubForge` and `FakeForge`, and the installation token's `checks: read` and `statuses: read` (`design.md`, "Forge", with task 1.1's shapes). Amend ADR 0009. Verify the tests cover a merge refused for a moved head, a pending, a failed and a missing check, and a check that is a commit status rather than a check run.
+- [ ] 2.4 Write failing tests, then `getPullRequest`, `updatePullRequest`, `mergePullRequest` (merge commit, guarded by the head SHA) and `commitChecks` in `Forge`, `GitHubForge` and `FakeForge`, and the installation token's `checks: read` and `statuses: read` (`design.md`, "Forge", with task 1.1's shapes). Amend ADR 0009. Verify the tests cover a merge refused for a moved head, a pending, a failed and a missing check, a check that is a commit status rather than a check run, a re-run whose newest run decides, and a commit with no statuses whose combined state is `pending` while its named check run succeeded.
 
 ## 3. The reviewer
 
@@ -79,6 +79,10 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Accepted change is archived on its branch
   - Branch moved after acceptance escalates
   - Repeated archive adds no commit
+  - Unfinished tasks are not archived
+  - Archive refused by OpenSpec escalates
+
+  Verify too that the archive runs with `TZ=UTC`, `NO_COLOR=1` and stdin closed, and that a test run with `TZ=Pacific/Kiritimati` still names the folder by the UTC date.
 - [ ] 6.2 Write failing tests, then the `merge` handler: the target's named checks on the archive commit, exit 24 while one is pending, the 60-minute limit, the guarded merge, and each escalation (`design.md`, decision 12). Verify with the scenarios:
   - Merge waits for the target's checks
   - Failed check after the archive escalates
