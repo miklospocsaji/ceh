@@ -36,6 +36,9 @@
  *   change merged into the default branch to `test`; and `check-test`, which reads the synth and
  *   deploy outcomes and runs the smoke check: exit 0 deployed, 22 deploy again after a wait, 3
  *   escalated. `escalate` frees `test` too.
+ * - Release (add-acceptance-release): `archive` archives the accepted change on its branch, and
+ *   `merge` merges its pull request once the target's named checks pass: exit 0 merged, 24 merge
+ *   again after a wait, 3 escalated. `command --pull-request <n>` handles a closed pull request.
  */
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -59,6 +62,7 @@ import {
   handleIssueClosed,
   handlePullRequestClosed,
   archive,
+  merge,
   InvalidCommand,
   design,
   ensureWorktree,
@@ -295,6 +299,21 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
       const repo = await freshClone(deps);
       const transition = await archive({ db, forge, target, store: deps.store, taskTokens: requireTaskTokens(deps), repo, home: deps.home, ...committer(deps) }, workItem);
       return report(state, issueNumber, transition, deps);
+    }
+    case "merge": {
+      // add-acceptance-release, decision 12: merged once the target's checks pass; exit 24 waits.
+      const workItem = await requireWorkItem(deps, issueNumber);
+      const outcome = await merge({ db, forge, target, store: deps.store, taskTokens: requireTaskTokens(deps), repo: await freshClone(deps), now: deps.now ?? Date.now }, workItem);
+      if (outcome.kind === "merged") {
+        deps.out(`factory-worker: merge for ${issue}: work item ${workItem.changeId} is merged (${outcome.commit.slice(0, 7)})\n`);
+        return WORKER_EXIT.ok;
+      }
+      if (outcome.kind === "wait") {
+        deps.out(`factory-worker: merge for ${issue}: waiting for ${outcome.waitingFor.join(", ")}\n`);
+        return WORKER_EXIT.mergeAfterWait;
+      }
+      deps.out(`factory-worker: merge for ${issue}: escalated (${outcome.reason})\n`);
+      return WORKER_EXIT.escalated;
     }
     case "check-qa":
       return runCheckQa(args, deps, token);

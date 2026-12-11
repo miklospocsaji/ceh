@@ -44,6 +44,8 @@ export type { AwaitAcceptanceContext } from "./acceptance.ts";
 export { acceptanceQuestionSession, lastQaReport } from "./acceptance-question.ts";
 export { archive, archiveIn, archiveSubject, isArchiveCommit, RELEASING, targetOpenSpecPin, uncheckedTasks } from "./archive.ts";
 export type { ArchiveContext, Refusal } from "./archive.ts";
+export { merge, MERGE_WAIT_LIMIT_MS } from "./merge.ts";
+export type { MergeContext, MergeOutcome } from "./merge.ts";
 export { ARCHIVE_BRANCH_PREFIX, handlePullRequestClosed } from "./commands/pull-request.ts";
 export type { PullRequestClosedContext, PullRequestClosedOutcome } from "./commands/pull-request.ts";
 export { renderPullRequestBody, writePullRequestBody } from "./pr-body.ts";

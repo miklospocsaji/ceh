@@ -326,3 +326,29 @@ describe("factory-worker archive (add-acceptance-release task 6.1)", { timeout: 
     expect(await stateOf(40)).toBe("escalated");
   });
 });
+
+describe("factory-worker merge (add-acceptance-release task 6.2)", { timeout: 60_000 }, () => {
+  it("exits 24 while the target's check is pending, then 0 once it merged", async () => {
+    const { workItem, pr } = await acceptedWorkItem(f, 40);
+    expect((await run(["archive", "--issue", "40"])).code).toBe(WORKER_EXIT.ok);
+    const archived = git(f.remote, "rev-parse", `refs/heads/${workItem.branch}`);
+    f.forge.setChecks(archived, [{ name: "check", source: "check-run", state: "pending", url: undefined }]);
+
+    expect((await run(["merge", "--issue", "40"])).code).toBe(WORKER_EXIT.mergeAfterWait);
+    f.forge.setChecks(archived, [{ name: "check", source: "check-run", state: "success", url: undefined }]);
+    const { code, out } = await run(["merge", "--issue", "40"]);
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain("is merged");
+    expect(f.forge.merges.map((merged) => merged.number)).toEqual([pr]);
+  });
+
+  it("exits 3 when a check failed", async () => {
+    const { workItem } = await acceptedWorkItem(f, 40);
+    await run(["archive", "--issue", "40"]);
+    f.forge.setChecks(git(f.remote, "rev-parse", `refs/heads/${workItem.branch}`), [{ name: "check", source: "check-run", state: "failure", url: undefined }]);
+
+    expect((await run(["merge", "--issue", "40"])).code).toBe(WORKER_EXIT.escalated);
+    expect(await stateOf(40)).toBe("escalated");
+  });
+});

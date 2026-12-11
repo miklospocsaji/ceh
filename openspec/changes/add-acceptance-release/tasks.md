@@ -83,7 +83,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Archive refused by OpenSpec escalates
 
   Verify too that the archive runs with `TZ=UTC`, `NO_COLOR=1` and stdin closed, and that a test run with `TZ=Pacific/Kiritimati` still names the folder by the UTC date.
-- [ ] 6.2 Write failing tests, then the `merge` handler: the target's named checks on the archive commit, exit 24 while one is pending, the 60-minute limit, the guarded merge, and each escalation (`design.md`, decision 12). Verify with the scenarios:
+- [x] 6.2 Write failing tests, then the `merge` handler: the target's named checks on the archive commit, exit 24 while one is pending, the 60-minute limit, the guarded merge, and each escalation (`design.md`, decision 12). Verify with the scenarios:
   - Merge waits for the target's checks
   - Failed check after the archive escalates
   - Owner push after the archive escalates

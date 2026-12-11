@@ -29,6 +29,8 @@ export const WORKER_EXIT = {
   deployAfterWait: 22,
   /** CheckQA: a QA attempt failed, or the first sign-in; the next attempt's input is written, and QA runs again (add-qa-explorer). */
   qaRetry: 23,
+  /** Merge: a check the target names is pending or missing; WaitMerge, then Merge again (add-acceptance-release). */
+  mergeAfterWait: 24,
 } as const;
 
 /** Fixed codes, never environment values or an ECS message (design, "Worker states"). */
