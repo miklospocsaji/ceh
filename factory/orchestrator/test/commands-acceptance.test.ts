@@ -3,8 +3,10 @@
  * a work item awaits acceptance, through the `command` task's handler, on the deploy fixture: the
  * work item holds `test`, its acceptance approval is open with a task token.
  */
+import { existsSync, readdirSync } from "node:fs";
 import { environmentStatus, findOpenApproval, findWorkItemByIssue, openApproval, type WorkItemRow } from "@ceh/factory-ledger";
-import { loadRole, type Role } from "@ceh/factory-roles";
+import { LedgerRecorder, listAttempts } from "@ceh/factory-ledger";
+import { loadRole, type Role, type RunRole } from "@ceh/factory-roles";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { APPROVAL_OUTPUT, cloudApprover, cloudReviser } from "../src/approval.ts";
@@ -12,6 +14,7 @@ import { handleCommand, type CommandContext } from "../src/commands/handle.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
 import { FakeEcsTasks, FakeExecutions } from "./fake-executions.ts";
+import { createFakeRoleRunner } from "./fake-role-runner.ts";
 
 const f = useDeployFixture("commands_acceptance");
 const OWNER = TARGET.owner;
@@ -31,22 +34,22 @@ beforeEach(() => {
   ecsTasks = new FakeEcsTasks();
 });
 
-function context(): CommandContext {
+function context(runRole: RunRole = () => Promise.reject(new Error("no session in this test"))): CommandContext {
   const base = { db: f.db.pool, forge: f.forge, target: TARGET };
   return {
     ...base,
     approve: cloudApprover({ ...base, taskTokens: f.tokens }),
     revise: cloudReviser({ ...base, taskTokens: f.tokens }),
-    question: { runRole: () => Promise.reject(new Error("no session in these tests")), ...roles },
+    question: { runRole, ...roles, store: f.store, home: f.root },
     executions,
     ecsTasks,
     taskTokens: f.tokens,
   };
 }
 
-async function command(body: string, issueNumber = 40) {
+async function command(body: string, issueNumber = 40, runRole?: RunRole) {
   const { id } = f.forge.addComment({ issueNumber, author: OWNER, body });
-  return handleCommand(context(), issueNumber, id);
+  return handleCommand(context(runRole), issueNumber, id);
 }
 
 const current = async (issueNumber = 40): Promise<WorkItemRow> => {
@@ -101,5 +104,42 @@ describe("/approve at acceptance (task 4.2)", { timeout: 60_000 }, () => {
     expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ kind: "acceptance", taskToken: TOKEN });
     expect((await current()).state).toBe("awaiting-acceptance");
     expect(repliesOn()[0]).toMatch(/as built did not go through/);
+  });
+});
+
+describe("/question at acceptance (task 4.4)", { timeout: 60_000 }, () => {
+  it("Scenario: Reviewer answers a question at acceptance", async () => {
+    const workItem = await awaitingAcceptance();
+    const answer = "An empty file imports nothing: `importThings` returns an empty list, as the test `Thing is shown` checks.";
+    let seen: string[] = [];
+    let model: string | undefined;
+    const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [{ result: { answer } }]);
+    const runRole: RunRole = async (role, item, evidence) => {
+      // The input folder is there while the session runs: Review's files, at the branch head.
+      seen = item.inputDir === undefined ? [] : readdirSync(item.inputDir).sort();
+      model = role.model;
+      return fake.runRole(role, item, evidence);
+    };
+
+    const outcome = await command("/question what happens to an empty file?", 40, runRole);
+
+    expect(outcome.outcome).toBe("applied");
+    expect(fake.calls).toHaveLength(1);
+    const call = fake.calls[0];
+    expect(call?.role).toBe("reviewer");
+    expect(call?.config.tools).toEqual(["Read", "Grep", "Glob"]);
+    expect(call?.config.writable).toEqual([]);
+    expect(model).toBe(roles.reviewer.model);
+    expect(call?.item.prompt).toContain("what happens to an empty file?");
+    expect(call?.item.prompt).toContain(`${call?.item.inputDir ?? "?"}/README.md`);
+    expect(seen).toEqual(["README.md", "diff.patch", "issue.md", "tasks.json"]);
+    expect(existsSync(call?.item.inputDir ?? "/")).toBe(false);
+    const replies = repliesOn();
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain(answer);
+    expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ kind: "acceptance", state: "open", taskToken: TOKEN });
+    expect((await current()).state).toBe("awaiting-acceptance");
+    expect((await listAttempts(f.db.pool, workItem.id)).at(-1)).toMatchObject({ state: "acceptance-question", role: "reviewer", outcome: "succeeded" });
+    expect(f.tokens.successes).toEqual([]);
   });
 });

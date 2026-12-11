@@ -53,7 +53,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Owner revision resets the round counts
   - Sixth acceptance revision is refused
   - Reviewer approving an owner revision is refused
-- [ ] 4.4 Write failing tests, then `/question` at acceptance in the `command` task, with the acceptance stage's question limits. Verify with the scenario Reviewer answers a question at acceptance.
+- [x] 4.4 Write failing tests, then `/question` at acceptance in the `command` task, with the acceptance stage's question limits. Verify with the scenario Reviewer answers a question at acceptance.
 - [ ] 4.5 Write failing tests, then one renderer for the pull request's body, written by OpenPullRequest, AwaitAcceptance and Released through `updatePullRequest`, and the issue's "opened a pull request" comment only when the pull request is created (`design.md`, decision 19). Verify with the scenarios:
   - Pull request body shows the latest cost
   - Reused pull request is not announced again

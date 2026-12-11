@@ -63,6 +63,7 @@ import {
 } from "@ceh/factory-ledger";
 import { effectiveAuthMode, questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
 import type { Approver, Reviser, TaskTokens } from "../approval.ts";
+import type { ArtifactStore } from "../build-io.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
 import { qaEscalation } from "../check-qa.ts";
@@ -114,6 +115,8 @@ export interface QuestionContext {
   architect: Role;
   /** The reviewer, who revises and answers at acceptance; the worker always gives it. */
   reviewer?: Role;
+  /** The artifact store, where each task's last green gates are, for a question at acceptance; the worker always gives it. */
+  store?: ArtifactStore;
   /** Where the fresh clone for an answer goes; defaults to the system's temp directory. */
   home?: string;
 }
