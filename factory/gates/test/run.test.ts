@@ -165,6 +165,30 @@ describe("runGates", { timeout: 120_000 }, () => {
     ]);
   });
 
+  it("Scenario: Task built by an earlier task passes on the green gates", async () => {
+    // The green overlay: every test of the task passes against code that is already there.
+    const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "red", acceptBuilt: true, ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result).toMatchObject({ mode: "green", taskId: "1.2", passed: true });
+    expect(result.checks.map((entry) => [entry.name, entry.passed])).toEqual([
+      ["typecheck", true],
+      ["lint", true],
+      ["unit", true],
+      ["red", true],
+      ["spec", true],
+      ["coverage", true],
+    ]);
+    expect(checkOf(result, "red").output).toContain("Built already");
+  });
+
+  it("keeps the red gate's verdict when the task's tests fail, or another test fails, even with acceptBuilt", async () => {
+    const failing = await runGates({ worktree: await worktree("red"), changeId, task, mode: "red", acceptBuilt: true, ...TARGET_GATES });
+    expect(failing).toMatchObject({ mode: "red", passed: true });
+    const broken = await runGates({ worktree: await worktree("green", "broken-add"), changeId, task, mode: "red", acceptBuilt: true, ...TARGET_GATES });
+    expect(broken).toMatchObject({ mode: "red", passed: false });
+    expect(checkOf(broken, "red").tests).toContainEqual({ file: "app/demo/test/add.test.ts", name: "add Scenario: Adds two numbers", problem: "failed" });
+  });
+
   it("Scenario: A broken existing test fails the red gate", async () => {
     const result = await runGates({ worktree: await worktree("red", "broken-add"), changeId, task, mode: "red", ...TARGET_GATES });
     expect(GatesResult.parse(result)).toEqual(result);

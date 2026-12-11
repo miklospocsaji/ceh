@@ -23,7 +23,7 @@ Bash runs only these commands: `{target.typecheck}`, `{target.lint}`, `{target.u
 
 1. Read the task in your prompt: its scenarios, source files and test files. Read the task's tests, `design.md` and the delta specs in the change folder, the contracts under `{target.contracts}/`, and the code the task builds on.
 2. Make this task's tests pass without editing them. Replace the stubs' bodies, and write the task's source files as the design describes. Use the contracts' types as they are.
-3. Keep the code strict TypeScript and erasable-only: no enums, namespaces or parameter properties. Do only what the task needs.
+3. Keep the code strict TypeScript and erasable-only: no enums, namespaces or parameter properties. Do only what the task needs. Build only this task's scenarios: a scenario of a later task is that task's, even in a file this task also writes, and its tests must fail before it is built.
 4. Before returning, run `{target.unit}`, `{target.typecheck}` and `{target.lint}`. All three must pass: the task's tests and every test that passed before.
 
 If the tests or the design look wrong, say so in `notes` rather than work around them: never weaken a check, skip a test, special-case a test's input or change a contract to get a pass.

@@ -23,6 +23,12 @@ export type RunGatesOptions = {
    * Everything else of the red check still holds.
    */
   fixRound?: boolean | undefined;
+  /**
+   * Red mode, outside a fix round (add-contract-tasks): when the red check fails only because
+   * every test of the task passes already, and no test fails, the task was built by an earlier
+   * one. The green checks then run on the same unit run, and their result is the gates' result.
+   */
+  acceptBuilt?: boolean | undefined;
   /** The target's typecheck, lint, unit and spec-validation commands. */
   commands: checks.GateCommands;
   /** Where coverage looks for tests when Vitest wrote no report: the target's coverage test directories. */
@@ -127,13 +133,45 @@ export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
 
   const run = await checks.unit(worktree, commands);
   const files = parseReport(run, worktree);
+  let gateMode = mode;
   if (mode === "red") {
     // The unit run itself only has to produce a report: the red check judges its failures.
     results.push(commandCheck("unit", run, files !== null));
-    results.push(redCheck(files, task.scenarios, options.fixRound === true));
-  } else {
+    const red = redCheck(files, task.scenarios, options.fixRound === true);
+    // Built already: the red check refused only because the task's tests pass. It refuses for four
+    // reasons: a scenario with no test, a file that does not load, a failing test outside the task,
+    // or a passing test of the task. Its `tests` list the passing tests of the task but never the
+    // failing ones, which red wants, so "no test of the task fails" comes from the run's exit code.
+    // Once the red check refused, the run passed and no scenario misses a test, only the last
+    // reason is left. Some conditions below follow from others; each is kept, and marked, so the
+    // rule reads whole.
+    const builtAlready =
+      options.acceptBuilt === true &&
+      // The caller asked for it: factory-build does, for a test author only.
+      options.fixRound !== true &&
+      // Redundant: in a fix round the red check never flags a passing test of the task.
+      !red.passed &&
+      // The red check refused; a red check that passed stays red.
+      results.every((check) => check.passed) &&
+      // Typecheck and lint passed, and the unit run wrote a report (all the red-mode unit check means).
+      run.exitCode === 0 &&
+      // No test of the whole run failed or failed to load, the task's own included.
+      red.missing?.length === 0 &&
+      // Every scenario of the task has a test that ran; the exit code says nothing about that.
+      (red.tests ?? []).length > 0 &&
+      // Redundant: follows from the refusal above with nothing missing.
+      (red.tests ?? []).every((test) => test.problem === "passed");
+    // Redundant: with exit code 0 no flag can be a failed test or a load error.
+    if (builtAlready) {
+      gateMode = "green";
+      results.push({ ...red, passed: true, output: `Built already: every test of the task passes, and no test fails, so the green checks ran.\n${red.output ?? ""}`, tests: [] });
+    } else {
+      results.push(red);
+    }
+  }
+  if (gateMode === "green") {
     const unitCheck = commandCheck("unit", run, run.exitCode === 0 && files !== null);
-    results.push(files === null ? unitCheck : { ...unitCheck, tests: [...loadErrors(files), ...failedTests(files)] });
+    if (mode === "green") results.push(files === null ? unitCheck : { ...unitCheck, tests: [...loadErrors(files), ...failedTests(files)] });
     results.push(commandCheck("spec", await checks.spec(worktree, commands, changeId)));
     const started = performance.now();
     const coverage = await checkCoverage({ worktree, changeId, scenarios: task.coveredSoFar ?? task.scenarios, report: files ?? undefined, testsDirs: options.coverageTestsDir });
@@ -141,7 +179,7 @@ export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
     results.push({ name: "coverage", passed: coverage.passed, exitCode: null, durationMs: Math.round(performance.now() - started), output, missing: coverage.missing });
   }
 
-  const fixRound = mode === "red" && options.fixRound === true ? { fixRound: true as const } : {};
-  const result: GatesResult = { mode, changeId, taskId: task.id, passed: results.every((check) => check.passed), ...fixRound, checks: results };
+  const fixRound = gateMode === "red" && options.fixRound === true ? { fixRound: true as const } : {};
+  const result: GatesResult = { mode: gateMode, changeId, taskId: task.id, passed: results.every((check) => check.passed), ...fixRound, checks: results };
   return GatesResult.parse(clean(result, options.secrets ?? []));
 }

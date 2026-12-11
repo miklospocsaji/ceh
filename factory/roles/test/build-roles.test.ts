@@ -191,6 +191,12 @@ describe("the M3 session roles", () => {
     expect(prompt).toMatch(/its tests must pass at once/);
   });
 
+  it("Scenario: Implementer is told to leave later tasks' scenarios alone", async () => {
+    const { prompt } = await loadRole("implementer", TARGET);
+    expect(prompt).toContain("Build only this task's scenarios");
+    expect(prompt).toMatch(/even in a file this task also writes/);
+  });
+
   it("the implementer's prompt names the checks to run before returning", async () => {
     const { prompt } = await loadRole("implementer", TARGET);
     for (const command of ["`pnpm exec vitest run`", "`pnpm typecheck`", "`pnpm lint`"]) expect(prompt).toContain(command);

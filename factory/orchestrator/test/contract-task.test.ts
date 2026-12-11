@@ -100,3 +100,25 @@ describe("step: a contract task (add-contract-tasks)", { timeout: 60_000 }, () =
     expect((await listTasks(f.db.pool, workItem.id)).find((task) => task.taskId === "1.1")?.status).toBe("done");
   });
 });
+
+describe("step: a task built by an earlier task (add-contract-tasks)", { timeout: 60_000 }, () => {
+  it("Scenario: Task built already is done with its tests", async () => {
+    const workItem = await plannedWorkItem(f);
+    const planHead = remoteHead(f);
+    // The test author's tests pass at once, and its gates ran green: an earlier task built the code.
+    const h = builds.create([{ ...CONTRACT_TESTS, built: true }]);
+
+    const results = await buildTask(h, "1.1");
+
+    expect(results.map((result) => result.kind)).toEqual(["build", "done"]);
+    expect(h.build.calls.map((call) => call.next.role)).toEqual(["test-author"]);
+    // Every test author gets the scenarios done so far, for the green checks it may run.
+    expect(h.build.calls[0]?.input.coveredSoFar).toEqual(["Lookups are imported"]);
+    expect(await attemptsOf(workItem, "implementer")).toEqual([]);
+    const head = remoteHead(f);
+    expect(subjectsSince(f, planHead)).toEqual([`test(${CHANGE_ID}): task 1.1 Parse the lookups`]);
+    expect(git(f.remote, "show", `${head}:${CHANGE}/tasks.md`)).toContain("- [x] 1.1 Parse the lookups");
+    expect((await listTasks(f.db.pool, workItem.id)).find((task) => task.taskId === "1.1")).toMatchObject({ status: "done", doneCommit: head });
+  });
+});
+

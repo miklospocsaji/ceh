@@ -348,6 +348,8 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       task: { id: task.id, scenarios: task.scenarios, coveredSoFar: input.coveredSoFar },
       mode,
       ...(input.fixRound === true && mode === "red" ? { fixRound: true } : {}),
+      // A task an earlier task built: its test author's passing tests run the green checks (add-contract-tasks).
+      ...(mode === "red" && input.fixRound !== true ? { acceptBuilt: true } : {}),
       secrets,
       ...targetGates(target),
     });

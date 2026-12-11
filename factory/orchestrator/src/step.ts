@@ -221,9 +221,10 @@ async function record(ctx: StepContext, item: WorkItemRow, task: TaskRow, attemp
   }
 
   if (result.outcome === "passed") {
-    const commit = await commitBuild(ctx, item, task, attempt, worktree, patch, paths, base);
-    // A contract task is done with its tests (add-contract-tasks).
-    if (role === ctx.implementer || isContractTask(task)) await markTaskDone(db, item.id, task.taskId, commit);
+    // A contract task, or one an earlier task built (its test author's gates ran green), is done with its tests (add-contract-tasks).
+    const finishing = role === ctx.implementer || isContractTask(task) || gates?.mode === "green";
+    const commit = await commitBuild(ctx, item, task, attempt, worktree, patch, paths, base, finishing);
+    if (finishing) await markTaskDone(db, item.id, task.taskId, commit);
     await closeAttempt(db, attempt.id, { outcome: "succeeded", ...(result.roleResult === undefined ? {} : { result: result.roleResult }), ...withGates });
     return;
   }
@@ -266,15 +267,14 @@ async function classify(ctx: StepContext, item: WorkItemRow, task: TaskRow, gate
  * The implementer's commit also ticks the task in `tasks.md`. A commit that a crashed step already
  * made for this attempt is found by its trailer and pushed again, not made twice.
  */
-async function commitBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, attempt: AttemptRow, worktree: string, patch: string, paths: readonly string[], base: string): Promise<string> {
+async function commitBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, attempt: AttemptRow, worktree: string, patch: string, paths: readonly string[], base: string, finishing: boolean): Promise<string> {
   const head = await git(worktree, "rev-parse", "HEAD");
   const made = await git(worktree, "log", "-1", "--format=%H", "--extended-regexp", `--grep=^${ATTEMPT_TRAILER}: ${attempt.id}$`, `${base}..HEAD`);
   let commit = made === "" ? undefined : made;
 
   if (commit === undefined) {
     const implementing = attempt.role === ctx.implementer.name;
-    // The commit that finishes the task ticks it: the implementer's, or a contract task's tests.
-    const finishing = implementing || isContractTask(task);
+    // The commit that finishes the task ticks it: the implementer's, or the tests of a contract task or of a task built already.
     await applyPatch(worktree, patch);
     const tasksMd = `openspec/changes/${item.changeId}/tasks.md`;
     if (finishing) await tick(join(worktree, tasksMd), task.taskId);
@@ -445,12 +445,10 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
   // Numbered over every plan's attempts of the task id, so a re-planned task never reuses a prefix.
   const n = (await listAttempts(db, item.id)).filter((attempt) => attempt.taskId === task.taskId && attempt.role === request.role).length + 1;
   const prefix = `${taskPrefix(item.changeId, task.taskId)}/${request.role}/${String(n)}`;
-  // The green gates cover every scenario done so far: the implementer's, and a contract task's test author's.
-  const greenGates = request.role === ctx.implementer.name || isContractTask(task);
+  // The green gates cover every scenario done so far. Every build may run them: the test author's
+  // too, for a contract task or a task an earlier one built (add-contract-tasks).
   const guidance = await resumeGuidance(db, item.id);
-  const covered = greenGates
-    ? (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios)
-    : undefined;
+  const covered = (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios);
 
   const input = {
     target: ctx.target.name,
@@ -460,7 +458,7 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
     cloneUrl: ctx.cloneUrl,
     task: { id: task.taskId, title: task.title, dependsOn: task.dependsOn, files: task.files, scenarios: task.scenarios, tests: task.tests },
     ...(request.evidence === undefined ? {} : { evidence: request.evidence }),
-    ...(covered === undefined ? {} : { coveredSoFar: covered }),
+    coveredSoFar: covered,
     ...(guidance === undefined ? {} : { ownerGuidance: guidance.text }),
     ...(request.fix === undefined
       ? {}

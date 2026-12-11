@@ -10,3 +10,10 @@ The planner's prompt SHALL say that a task may have no source files only when th
 #### Scenario: Test author is told its contract tests must pass
 - **WHEN** the task prompt is rendered for a task with no source files
 - **THEN** it says the contracts already satisfy the task's scenarios, that the tests must pass now and not fail first, and that no stub is written
+
+### Requirement: Implementers build only their task's scenarios
+The implementer's prompt SHALL say to build only the task's scenarios: a scenario of a later task is that task's, even in a file this task also writes, and its tests must fail before it is built.
+
+#### Scenario: Implementer is told to leave later tasks' scenarios alone
+- **WHEN** the implementer's system prompt is rendered for a target
+- **THEN** it says to build only this task's scenarios, leaving a later task's alone even in a file this task also writes

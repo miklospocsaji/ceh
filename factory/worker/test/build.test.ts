@@ -756,3 +756,23 @@ describe("factory-build: a contract task (add-contract-tasks)", () => {
     expect(await outcome("test-author")).toMatchObject({ outcome: "failed", reason: "green" });
   });
 });
+
+describe("factory-build: a task built already (add-contract-tasks)", () => {
+  it("asks the red gate to accept a task an earlier task built, for the test author", async () => {
+    const tested = await build("test-author", { act: (worktree) => { write(worktree, STUB, "export {};\n"); } });
+    expect(tested.gates[0]).toMatchObject({ mode: "red", acceptBuilt: true });
+  });
+
+  it("does not ask it in a fix round", async () => {
+    const fixing = await build("test-author", { act: (worktree) => { write(worktree, STUB, "export {};\n"); } }, input({ fixRound: true }));
+    expect(fixing.gates[0]).toMatchObject({ mode: "red", fixRound: true });
+    expect(fixing.gates[0]).not.toHaveProperty("acceptBuilt");
+  });
+
+  it("does not ask it for the implementer", async () => {
+    const implemented = await build("implementer", { act: (worktree) => { write(worktree, SOURCE, "export const words = 0;\n"); } });
+    expect(implemented.gates[0]).toMatchObject({ mode: "green" });
+    expect(implemented.gates[0]).not.toHaveProperty("acceptBuilt");
+  });
+});
+

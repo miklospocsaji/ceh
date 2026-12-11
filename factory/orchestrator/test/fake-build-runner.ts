@@ -33,6 +33,8 @@ export interface FakeBuildStep {
   diffCheck?: { passed: boolean; outside: string[] };
   /** The SDK's estimated cost of the session; defaults to 0.4. */
   costUsd?: number;
+  /** The test author's red gate found the task built already, so its gates ran green (add-contract-tasks). */
+  built?: boolean;
   /** Writes no outcome at all, as a build task that crashed. */
   noOutcome?: boolean;
 }
@@ -71,7 +73,7 @@ export function createFakeBuildRunner(store: ArtifactStore, steps: FakeBuildStep
 
     const prefix = posix.dirname(next.input);
     const key = (file: string) => `${prefix}/${file}`;
-    const mode = buildGateMode(next.role, input.task) ?? "green";
+    const mode = scripted.built === true ? "green" : (buildGateMode(next.role, input.task) ?? "green");
     const gatesOnly = next.mode === "gates-only";
 
     const root = mkdtempSync(join(tmpdir(), "fake-build-"));
