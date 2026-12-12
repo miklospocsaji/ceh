@@ -13,6 +13,7 @@ import { handleIssueClosed } from "../src/commands/handle.ts";
 import { handlePullRequestClosed } from "../src/commands/pull-request.ts";
 import { deployInputKey, deployNextKey, deployOutcomeKey, synthOutcomeKey } from "../src/deploy-io.ts";
 import { merge } from "../src/merge.ts";
+import { acquireTestState } from "../src/acquire-test.ts";
 import { prepareProd } from "../src/prepare-prod.ts";
 import { DEPLOY_ROLE } from "../src/prepare-test.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
@@ -244,6 +245,31 @@ describe("PrepareProd and CheckProd (task 6.4)", { timeout: 60_000 }, () => {
     expect(await checkProd(checkContext(), await current(f, 40))).toMatchObject({ kind: "released" });
 
     expect((await status()).holder).toBeUndefined();
+    expect(f.forge.forcedPushes.filter((push) => push.branch === TEST_BRANCH)).toEqual([]);
+  });
+
+  it("Scenario: Second release waits for the first", async () => {
+    const { mergeCommit } = await merged();
+    await deployed();
+    // #42, reviewed and on its way to test, is merged by hand while #40's production deploy runs.
+    const { workItem: second, pr } = await acceptedWorkItem(f, 42, { holdTest: false });
+    await f.db.pool.query("UPDATE work_items SET state = 'pr-open' WHERE id = $1", [second.id]);
+    executions.statuses.set(second.executionArn ?? "", "SUCCEEDED");
+    await f.forge.mergeByHand(pr);
+    expect(await handlePullRequestClosed({ ...closed(), executions, ecsTasks, taskTokens: f.tokens }, pr)).toMatchObject({ outcome: "released" });
+    expect(executions.starts.map((start) => start.name)).toEqual([`issue-42-release-${String(pr)}`]);
+
+    // Its execution's AcquireRelease waits behind #40, which holds test.
+    const waiting = await acquireTestState({ db: f.db.pool, forge: f.forge, target: TARGET, taskTokens: f.tokens }, await current(f, 42), "release-42");
+    expect(waiting).toMatchObject({ kind: "waiting", holder: { issueNumber: 40 } });
+    expect(f.tokens.successes.map((success) => success.taskToken)).not.toContain("release-42");
+    expect(await current(f, 42)).toMatchObject({ state: "releasing" });
+
+    // #40 is released, which frees test: #42's release goes on.
+    answered = mergeCommit;
+    expect(await checkProd(checkContext(), await current(f, 40))).toMatchObject({ kind: "released" });
+    expect(f.tokens.successes.map((success) => success.taskToken)).toContain("release-42");
+    expect((await status()).holder?.issueNumber).toBe(42);
     expect(f.forge.forcedPushes.filter((push) => push.branch === TEST_BRANCH)).toEqual([]);
   });
 });

@@ -108,3 +108,19 @@ M4 (add-test-deploy, ADR 0018) deploys each reviewed change to the target's `tes
 - **Done** now means the change passed QA on `test` as well.
 - States still pass only pointers: the issue number, the change id, task ids, exit codes and task tokens. The QA report, its findings and screenshots stay in the artifact store and the ledger; CheckQA's output keeps only `exitCode`, and its tasks only on exit 14.
 - Executions started before this deploy keep the old definition and end at Done after CheckTest, without QA.
+
+## Amendment 2026-12-12: acceptance and release (add-acceptance-release)
+
+- **CheckQA's exit 0 goes to AwaitAcceptance,** not Done, which is gone. AwaitAcceptance (`await-acceptance --issue <n>`) is a `waitForTaskToken` worker task with no timeout, like the other approvals (an approval of kind `acceptance`, ADR 0020). Its output is `{ decision }`, `approve` or `revise`, whatever the worker sent. AcceptanceDecision routes on it: `revise` to Triage with the retries unused, anything else to Archive. A merge by hand at acceptance answers `approve`.
+- **Triage** (`triage --issue <n>`) is a `waitForTaskToken` worker task with a one-hour timeout, as Review is, and answers `{ exitCode, tasks }`. 14 goes to BuildTasks on the reopened tasks, then Review, OpenPullRequest, AcquireTest (which the holder of `test` passes at once), the test deploy, QA and AwaitAcceptance again. 3 goes to Escalated. Any other answer, or a failure of the task, goes to Escalate with no retry.
+- **Release** is a chain of worker states, each with the usual crash retries and Escalate:
+  - Archive: 0 to Merge.
+  - Merge: 0 to PrepareProd, and 24 (`WORKER_EXIT.mergeAfterWait`, new) to WaitMerge, a 60-second Wait, then Merge again with the retries unused.
+  - PrepareProd: 0 to SynthProd.
+  - SynthProd and DeployProd: the synth and deployer task definitions, with the same command (`--change <id>`), timeouts and crash retries as SynthTest and DeployTest. They read `next.json`, whose deploy input names `environment: prod`.
+  - CheckProd: 0 to Released, a Succeed state.
+  - 3 from any of them goes to Escalated. CheckProd has no exit 22 route: a failed production deploy is never deployed again by the execution.
+- **AcquireRelease** is a second state on AcquireTest's worker command (`acquire-test --issue <n>`), which accepts a `releasing` work item and deploys nothing to `test`. It is a `waitForTaskToken` task with no timeout, then Archive. It is reached only from Adopt's new entry `release`. Adopt's other new entry, `acceptance`, goes to Review.
+- **A merge by hand outside acceptance** starts a resumed execution (`{ issueNumber, resume: true }`) named `issue-<n>-release-<pr>`, which the `command` task starts after stopping a running one. A pull request closed unmerged has no route: the `command` task stops the execution, as `/abort` does.
+- States still pass only pointers. The owner's acceptance comment, the reviewer's mapping, the merge commit and the production deploy's log stay in the ledger, the forge and the artifact store.
+- Executions started before this deploy keep the old definition and end at Done after CheckQA, with the work item `pr-open` and holding `test`. Merging such a pull request starts a release execution on the new definition, as any merge by hand outside acceptance does.

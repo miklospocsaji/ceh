@@ -117,7 +117,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 8. State machine and stack
 
-- [ ] 8.1 Write failing tests, then in `state-machine.ts` and its diagram: AwaitAcceptance and AcceptanceDecision, Triage, AcquireRelease, Archive, Merge and WaitMerge, PrepareProd, SynthProd, DeployProd and CheckProd, Released, CheckQA's exit 0 to AwaitAcceptance, AdoptExit's new entries, and exit code 24 (`design.md`, "Flow" and "Exit codes"). Amend ADR 0002. Verify the tests cover every route of the flow, the synth and deployer tasks' crash retries, that states pass only pointers, and the scenarios:
+- [x] 8.1 Write failing tests, then in `state-machine.ts` and its diagram: AwaitAcceptance and AcceptanceDecision, Triage, AcquireRelease, Archive, Merge and WaitMerge, PrepareProd, SynthProd, DeployProd and CheckProd, Released, CheckQA's exit 0 to AwaitAcceptance, AdoptExit's new entries, and exit code 24 (`design.md`, "Flow" and "Exit codes"). Amend ADR 0002. Verify the tests cover every route of the flow, the synth and deployer tasks' crash retries, that states pass only pointers, and the scenarios:
   - Acceptance decision routes the execution
   - Revised change is accepted again
   - Second release waits for the first
