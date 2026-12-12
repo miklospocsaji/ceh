@@ -1289,3 +1289,43 @@ describe("factory stack: QA (add-qa-explorer)", () => {
     expect(JSON.stringify(policiesOf(target(fn["Role"]) ?? ""))).not.toContain(familyOf("QaBoundaryCheckTaskDefinitionArn"));
   });
 });
+
+describe("factory stack: acceptance and release (add-acceptance-release)", () => {
+  const definitionText = (): string => {
+    const [, machine] = only("AWS::StepFunctions::StateMachine");
+    return JSON.stringify(machine["DefinitionString"]);
+  };
+
+  it("runs acceptance, Triage and the Release states in the state machine, and has no Done state", () => {
+    const definition = definitionText();
+    for (const state of ["AwaitAcceptance", "AcceptanceDecision", "Triage", "TriageExit", "AcquireRelease", "Archive", "Merge", "WaitMerge", "PrepareProd", "SynthProd", "DeployProd", "CheckProd", "Released"]) {
+      expect(definition, state).toContain(`\\"${state}\\":{`);
+    }
+    for (const command of ["await-acceptance", "triage", "archive", "merge", "prepare-prod", "check-prod"]) expect(definition, command).toContain(`'${command}', '--issue'`);
+    expect(definition).not.toContain('\\"Done\\":{');
+  });
+
+  it("deploys production with the synth and deployer task definitions the test deploy uses", () => {
+    const definition = definitionText();
+    for (const [state, output] of [
+      ["SynthProd", "SynthTaskDefinitionArn"],
+      ["DeployProd", "DeployerTaskDefinitionArn"],
+    ] as const) {
+      const start = definition.indexOf(`\\"${state}\\":{`);
+      const end = definition.indexOf(`\\"${state}Exit\\":{`);
+      expect(start, state).toBeGreaterThan(-1);
+      expect(definition.slice(start, end), state).toContain(`\\"TaskDefinition\\":\\"${familyOf(output)}\\"`);
+    }
+  });
+
+  it("adds no task definition, image, secret, role or policy: only the state machine's definition changes", () => {
+    const count = (type: string) => ofType(type).length;
+    expect(count("AWS::ECS::TaskDefinition")).toBe(8);
+    expect(count("AWS::IAM::Role")).toBe(12);
+    expect(count("AWS::IAM::Policy")).toBe(12);
+    expect(count("AWS::SecretsManager::Secret")).toBe(1);
+    expect(count("AWS::SSM::Parameter")).toBe(0);
+    expect(count("AWS::Lambda::Function")).toBe(1);
+    expect(count("AWS::StepFunctions::StateMachine")).toBe(1);
+  });
+});

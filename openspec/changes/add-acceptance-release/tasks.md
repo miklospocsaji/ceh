@@ -121,7 +121,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Acceptance decision routes the execution
   - Revised change is accepted again
   - Second release waits for the first
-- [ ] 8.2 Write failing tests, then the stack: the state machine's new states on the existing task definitions, and no new task definition, image, secret or IAM beyond the state machine's own. Verify the infra tests pass, and that the synthesised template's only changes are the state machine, its role and the images.
+- [x] 8.2 Write failing tests, then the stack: the state machine's new states on the existing task definitions, and no new task definition, image, secret or IAM beyond the state machine's own. Verify the infra tests pass, and that the synthesised template's only changes are the state machine, its role and the images.
 - [ ] 8.3 Write ADR 0020, acceptance and release (`design.md`, "Decisions that need an ADR"). Verify it records decisions 1 to 6 with their rejected alternatives, and decisions 11 to 16.
 
 ## 9. Gates
