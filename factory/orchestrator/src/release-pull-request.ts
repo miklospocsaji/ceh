@@ -4,6 +4,8 @@
  * `archive-<change-id>`.
  */
 import type { PullRequestStatus } from "@ceh/factory-forge";
+import type { ArtifactStore } from "./build-io.ts";
+import { approvedHead } from "./prepare-test.ts";
 import type { WorkItemRow } from "@ceh/factory-ledger";
 import { NotApplicable } from "./approval.ts";
 import { git, isArchiveCommit } from "./archive.ts";
@@ -43,4 +45,22 @@ export async function releasePullRequest(ctx: Pick<HandlerContext, "forge" | "ta
   const followUp = openFollowUp === undefined ? await ctx.forge.findMergedPullRequest(branch) : await ctx.forge.getPullRequest(openFollowUp.number);
   const active = (await git(repo, "ls-tree", "-d", "--name-only", `refs/remotes/origin/${defaultBranch}`, `openspec/changes/${item.changeId}`)) !== "";
   return { kind: "hand-merged", pr: merged, followUp, active };
+}
+
+/**
+ * Whether the owner pushed to the change branch after acceptance (add-acceptance-release,
+ * "Commands and resuming"): its pull request is open, and its head is neither the accepted commit
+ * nor that commit's archive commit. Such a head is reviewed before it is released.
+ */
+export async function ownerPushedAfterAcceptance(
+  ctx: Pick<HandlerContext, "db" | "forge" | "target"> & { store: ArtifactStore; repo: string },
+  item: WorkItemRow,
+): Promise<boolean> {
+  const open = await ctx.forge.findPullRequest(item.branch);
+  if (open === undefined) return false;
+  const pr = await ctx.forge.getPullRequest(open.number);
+  const accepted = await approvedHead(ctx, item);
+  if (pr.headSha === accepted) return false;
+  await git(ctx.repo, "fetch", "--quiet", "origin", `+refs/heads/${item.branch}:refs/remotes/origin/${item.branch}`);
+  return !(accepted !== undefined && (await isArchiveCommit(ctx.repo, pr.headSha, item.changeId, accepted)));
 }

@@ -434,18 +434,23 @@ async function decideAbort(ctx: CommandContext, command: Command, workItem: Work
 /**
  * `/resume` (design, "Command handler: /resume"): starts a new execution, `issue-<n>-resume-<comment
  * id>` with `{ issueNumber, resume: true }`, once the work item's execution has ended, its issue is
- * open and its pull request is not. A name taken already (a redelivery) counts as started. The new
+ * open or its pull request merged (add-acceptance-release), and its pull request is not open with
+ * the work item `pr-open`. A `released` or `rejected` work item is done. A name taken already (a redelivery) counts as started. The new
  * execution's Adopt stores its ARN, so a start that never ran can be repeated; the comment's text is
  * the guidance the next role gets.
  */
 async function decideResume(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined, recorded: CommentRow): Promise<Decision> {
   if (workItem === undefined) return { outcome: "refused", reply: resumeNoWorkItemReply(command) };
+  if (DONE.includes(workItem.state)) return { outcome: "refused", reply: doneReply(command, workItem) };
   if (workItem.executionArn === null) return { outcome: "refused", reply: localRunReply(command, workItem) };
   if (workItem.state === "pr-open") {
     const pr = await ctx.forge.findPullRequest(workItem.branch);
     return { outcome: "refused", reply: resumePullRequestOpenReply(command, workItem, pr?.url) };
   }
-  if ((await ctx.forge.getIssue(workItem.issueNumber)).state === "closed") return { outcome: "refused", reply: resumeClosedIssueReply(command, workItem) };
+  // A merged pull request is released, so its closed issue does not stop a resume (add-acceptance-release).
+  if ((await ctx.forge.getIssue(workItem.issueNumber)).state === "closed" && (await ctx.forge.findMergedPullRequest(workItem.branch)) === undefined) {
+    return { outcome: "refused", reply: resumeClosedIssueReply(command, workItem) };
+  }
   if (ctx.executions === undefined) throw new Error("no Step Functions client configured");
   const { executions } = ctx;
   if ((await executions.describe(workItem.executionArn)).status === "RUNNING") return { outcome: "refused", reply: resumeRunningReply(command, workItem) };

@@ -206,7 +206,7 @@ const expr = (expression: string): string => `{% ${expression} %}`;
 const quote = (text: string): string => `'${text}'`;
 
 /** The state each of Adopt's entries goes to. */
-const ENTRY_STATES: Record<Entry, string> = {
+const ENTRY_STATES: Record<Entry, string | undefined> = {
   proposal: "Proposal",
   "await-approval": "AwaitApproval",
   approved: "Approved",
@@ -215,6 +215,10 @@ const ENTRY_STATES: Record<Entry, string> = {
   plan: "Plan",
   build: "BuildTasks",
   review: "Review",
+  // A work item stopped at acceptance goes through Review, the test deploy and QA again (add-acceptance-release).
+  acceptance: "Review",
+  // AcquireRelease comes with add-acceptance-release task 8.1; until then the Choice's default takes it.
+  release: undefined,
 };
 
 /** Adopt's entry, as one of the fixed words or null, so the history never holds anything else. */
@@ -434,7 +438,10 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
         Type: "Choice",
         Choices: [
           { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ended)}`), Next: "Ended" },
-          ...ENTRIES.map((entry) => ({ Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ok)} and $states.input.entry = ${quote(entry)}`), Next: ENTRY_STATES[entry] })),
+          ...ENTRIES.flatMap((entry) => {
+            const next = ENTRY_STATES[entry];
+            return next === undefined ? [] : [{ Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ok)} and $states.input.entry = ${quote(entry)}`), Next: next }];
+          }),
         ],
         Assign: { reason: ESCALATION_REASON.failed },
         Default: "Escalate",

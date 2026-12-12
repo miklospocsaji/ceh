@@ -89,6 +89,12 @@ export interface AdoptContext extends HandlerContext {
   reopenReview?: ReopenReview;
   /** Reopens an escalated QA report's tasks (add-qa-explorer); needed only to resume a work item escalated on one. */
   reopenQa?: ReopenReview;
+  /**
+   * Whether the owner pushed to the change branch after acceptance (add-acceptance-release); asked
+   * only for a work item stopped in `releasing` whose pull request is not merged. Without it, such
+   * a work item enters Release, whose Archive escalates on a moved branch.
+   */
+  pushedAfterAcceptance?: (ctx: HandlerContext, item: WorkItemRow) => Promise<boolean>;
 }
 
 /** The input of Adopt (`intake --resume`): the issue, and the execution a `/resume` started. */
@@ -124,7 +130,17 @@ const ENTRY: Partial<Record<string, { entry: Entry; state: WorkItemState }>> = {
   "deploying-test": { entry: "review", state: "reviewing" },
   // In QA (add-qa-explorer): Review again, then the test deploy and QA.
   qa: { entry: "review", state: "reviewing" },
+  // At acceptance (add-acceptance-release): `test` was freed when it stopped, so Review, the test
+  // deploy and QA run again before acceptance is asked again. In Release: AcquireRelease, then
+  // each Release state skips what is done.
+  "awaiting-acceptance": { entry: "acceptance", state: "reviewing" },
+  releasing: { entry: "release", state: "releasing" },
 };
+
+const RELEASE = { entry: "release", state: "releasing" } as const;
+const REVIEW = { entry: "review", state: "reviewing" } as const;
+/** The final states: nothing resumes them. */
+const DONE: readonly string[] = ["released", "rejected"];
 
 /** Entries only for a work item that stopped there: a live `pr-open` one has nothing to resume. */
 const STOPPED_ENTRY: Partial<Record<string, { entry: Entry; state: WorkItemState }>> = {
@@ -149,15 +165,31 @@ const STOPPED: readonly string[] = ["aborted", "escalated"];
  * build role. A work item escalated on an accepted QA report (add-qa-explorer: `design-flaw`,
  * `spec-ambiguity`, or a third `bug`) resumes the same way, on that report's tasks. In QA otherwise,
  * it enters Review, as from the test deploy.
+ *
+ * A work item whose pull request is merged enters Release, whatever its state (add-acceptance-
+ * release, decision 5). One stopped in `releasing` with an unmerged pull request whose head is
+ * neither the accepted commit nor its archive commit enters Review, so the owner's push is reviewed
+ * before it is released. A `released` or `rejected` work item has no entry.
  */
 export async function adopt(ctx: AdoptContext, item: AdoptItem): Promise<Adoption> {
   const workItem = await findWorkItemByIssue(ctx.db, ctx.target.repository, item.issueNumber);
   if (workItem === undefined) return { kind: "ended", reason: `issue #${String(item.issueNumber)} has no work item to resume` };
+  if (DONE.includes(workItem.state)) return { kind: "ended", reason: `work item ${workItem.changeId} is ${workItem.state}, and a new issue starts new work` };
   const source = STOPPED.includes(workItem.state) ? workItem.stoppedIn : workItem.state;
-  const escalatedReview = await reviewEscalation(ctx.db, workItem);
-  const escalatedQa = escalatedReview === undefined ? await qaEscalation(ctx.db, workItem) : undefined;
+  const merged = (await ctx.forge.findMergedPullRequest(workItem.branch)) !== undefined;
+  const escalatedReview = merged ? undefined : await reviewEscalation(ctx.db, workItem);
+  const escalatedQa = merged || escalatedReview !== undefined ? undefined : await qaEscalation(ctx.db, workItem);
   const entries = STOPPED.includes(workItem.state) ? STOPPED_ENTRY : ENTRY;
-  const target = escalatedReview !== undefined || escalatedQa !== undefined ? ENTRY["build"] : source === null ? undefined : entries[source];
+  const pushed = !merged && source === "releasing" && ctx.pushedAfterAcceptance !== undefined && (await ctx.pushedAfterAcceptance(ctx, workItem));
+  const target = merged
+    ? RELEASE
+    : pushed
+      ? REVIEW
+      : escalatedReview !== undefined || escalatedQa !== undefined
+        ? ENTRY["build"]
+        : source === null
+          ? undefined
+          : entries[source];
   if (target === undefined) {
     const stopped = workItem.stoppedIn === null ? "" : `, stopped in ${workItem.stoppedIn}`;
     return { kind: "ended", reason: `work item ${workItem.changeId} is ${workItem.state}${stopped}, where no resume enters` };

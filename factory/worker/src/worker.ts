@@ -65,6 +65,7 @@ import {
   handlePullRequestClosed,
   archive,
   merge,
+  ownerPushedAfterAcceptance,
   prepareProd,
   checkProd,
   InvalidCommand,
@@ -410,7 +411,13 @@ async function runAdopt(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
     reviewReopener({ repo: await freshClone(deps), home: deps.home, ...committer(deps) })(ctx, item, reviewAttempt);
   const reopenQa: NonNullable<Parameters<typeof adopt>[0]["reopenQa"]> = async (ctx, item, qaAttempt) =>
     qaReopener({ repo: await freshClone(deps), home: deps.home, ...committer(deps) })(ctx, item, qaAttempt);
-  const adoption = await adopt({ db: deps.db, forge: deps.forge, target: deps.target, reopenReview, reopenQa }, { issueNumber: args.issueNumber, executionArn: args.executionArn });
+  // add-acceptance-release: a work item stopped in Release is reviewed again if the owner pushed after acceptance.
+  const pushedAfterAcceptance: NonNullable<Parameters<typeof adopt>[0]["pushedAfterAcceptance"]> = async (ctx, item) =>
+    ownerPushedAfterAcceptance({ ...ctx, store: deps.store, repo: await freshClone(deps) }, item);
+  const adoption = await adopt(
+    { db: deps.db, forge: deps.forge, target: deps.target, reopenReview, reopenQa, pushedAfterAcceptance },
+    { issueNumber: args.issueNumber, executionArn: args.executionArn },
+  );
   const output =
     adoption.kind === "entered"
       ? { exitCode: WORKER_EXIT.ok, entry: adoption.entry, changeId: adoption.workItem.changeId, tasks: adoption.tasks }

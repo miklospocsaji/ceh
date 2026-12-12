@@ -108,7 +108,7 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - Abort at acceptance frees test
   - Abort with nothing running is answered
   - Revise after release is answered
-- [ ] 7.2 Write failing tests, then Adopt's entries `acceptance` (to Review) and `release` (to AcquireRelease), with each Release step skipping what is done, a merged pull request entering Release from any state, an owner push in `releasing` entering Review, and `/resume`'s answers for a merged pull request on a closed issue and for `released` and `rejected` (`design.md`, "Commands and resuming"). Amend ADR 0016. Verify with the scenarios:
+- [x] 7.2 Write failing tests, then Adopt's entries `acceptance` (to Review) and `release` (to AcquireRelease), with each Release step skipping what is done, a merged pull request entering Release from any state, an owner push in `releasing` entering Review, and `/resume`'s answers for a merged pull request on a closed issue and for `released` and `rejected` (`design.md`, "Commands and resuming"). Amend ADR 0016. Verify with the scenarios:
   - Resume after an abort at acceptance deploys and asks again
   - Resume in release skips what is done
   - Resume after a failed production deploy deploys again

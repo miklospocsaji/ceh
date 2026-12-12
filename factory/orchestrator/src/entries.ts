@@ -3,5 +3,9 @@
  * of these words, and the state machine's entry Choice routes on it. A module of its own, so the
  * state machine definition stays free of the ledger.
  */
-export type Entry = "proposal" | "await-approval" | "approved" | "design" | "await-design" | "plan" | "build" | "review";
-export const ENTRIES: readonly Entry[] = ["proposal", "await-approval", "approved", "design", "await-design", "plan", "build", "review"];
+export type Entry = "proposal" | "await-approval" | "approved" | "design" | "await-design" | "plan" | "build" | "review" | "acceptance" | "release";
+/**
+ * `acceptance` (a work item stopped at acceptance) routes to Review, as `review` does, and
+ * `release` to AcquireRelease (add-acceptance-release).
+ */
+export const ENTRIES: readonly Entry[] = ["proposal", "await-approval", "approved", "design", "await-design", "plan", "build", "review", "acceptance", "release"];
