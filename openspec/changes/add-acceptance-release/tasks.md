@@ -126,12 +126,13 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
 
 ## 9. Gates
 
-- [ ] 9.1 Run `pnpm gates coverage --change add-acceptance-release --tests factory --tests infra`, `pnpm check` and `pnpm test:docker`. Verify all three pass, and record the results here.
+- [x] 9.1 Run `pnpm gates coverage --change add-acceptance-release --tests factory --tests infra`, `pnpm check` and `pnpm test:docker`. Verify all three pass, and record the results here.
+  - 2026-12-13, at `bb2bff6`: all three pass. Coverage: every scenario has a test. `pnpm check`: 1741 tests in 99 files, specs 9 passed. `pnpm test:docker`: 22 tests in 4 files.
 
 ## 10. In the cloud
 
-- [ ] 10.1 `pnpm infra:diff` with the owner, with no execution running. Verify it shows new images and the state machine, and no replacement of a stateful resource. Deploy once the owner confirms it.
-- [ ] 10.2 With the owner, before the exit run:
+- [x] 10.1 `pnpm infra:diff` with the owner, with no execution running. Verify it shows new images and the state machine, and no replacement of a stateful resource. Deploy once the owner confirms it.
+- [x] 10.2 With the owner, before the exit run:
   - the owner deploys `vocab`'s `master` to production by hand (`design.md`, decision 2), and `https://api.vocab.logtion.app/health` answers with `master`'s head
   - `vocab`'s leftover pull requests #40, #44 and #45 are closed, each once the owner confirms it
   - `test` is free, and no work item is open in `awaiting-acceptance`
