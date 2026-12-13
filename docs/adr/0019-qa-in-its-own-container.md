@@ -65,3 +65,13 @@ A browser is a large attack surface, and it runs agent-written JavaScript: the a
 - The server's tool names, its config keys and the host resolver rule's behaviour are tied to `@playwright/mcp` 0.0.86 and Chromium 159. An upgrade reruns task 1.1's probe and the docker and Fargate boundary checks.
 - The managed login's hosts are Cognito's, not the target's, and can change with a Cognito release. A sign-in that breaks fails at a named step, is retried once, and escalates with no model cost.
 - The QA image is about 2.6 GB, against the worker's 1.04 GB; Fargate pulls it once per task.
+
+## Amendment, 2026-12-13: uploads
+
+The QA explorer had `browser_file_upload` but no file to give it, so it could not check a change with an upload (add-qa-files).
+
+- **The target's QA files (ADR 0014, amendment of 2026-12-13) are copied, 0444, into `files/` in each viewport's output folder** before the session. The browser server accepts an upload only from its output folder or its working folder (`@playwright/mcp` 0.0.86). The output folder is set in the config `factory-qa` writes; the working folder depends on where the SDK starts the server. So the copies go where the docker test proves the same thing that runs on Fargate.
+- **That check is a guardrail of the server's, not a boundary**, by its own documentation. It refuses the saved sign-in state and `/proc`, and the prompt names only the copies; the origin limits still bound where an upload can go.
+- **Only the PNG files directly in an output folder are uploaded as evidence**, so the copies never reach the artifact bucket. They are removed with the session.
+- **A scenario that needs a file QA was not given is `skipped`**, with a note naming the file, not `blocked`: no build role can fix it, so it must not start a fix round. The report on the pull request shows it, and the owner checks it or adds the file.
+- **The prompt no longer says that the browsers share nothing.** Their state is separate, but both are the same user on the server, which matters once data can be uploaded twice.

@@ -4,7 +4,7 @@
  * approve, which commands check it, and which paths its build roles may write. The writable
  * globs are a security boundary, so the loader refuses any that leave the target's own code.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { minimatch } from "minimatch";
 import { parse } from "yaml";
@@ -12,6 +12,8 @@ import { z } from "zod";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const TARGETS_DIR = "targets";
+/** A target's folder of files for QA to upload (add-qa-files). */
+const QA_FILES_DIR = "qa-files";
 const CHANGE_ID = "{changeId}";
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -196,7 +198,16 @@ export type LoginElement = { role: string; name: string } | { label: string };
 /** One sign-in step, of exactly one kind. */
 export type LoginStep = { click: LoginElement } | { fill: LoginElement & { value: string } } | { wait: { origin?: string; text?: string } };
 
-/** QA's settings (add-qa-explorer): the viewports, and the sign-in if QA signs in; without one QA runs signed out. */
+/** A file QA may upload (add-qa-files): its name under the target's `qa-files/`, and a line for the prompt on what it holds. */
+const qaFile = z.strictObject({
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "must be a plain file name, with no path"),
+  about: z.string().regex(/^\S(.*\S)?$/, "must be one line that says what the file holds"),
+});
+
+/**
+ * QA's settings (add-qa-explorer): the viewports, the sign-in if QA signs in (without one QA runs
+ * signed out), and the files it may upload, if any.
+ */
 const qa = z.strictObject({
   viewports: z
     .array(z.enum(["desktop", "mobile"]))
@@ -208,6 +219,11 @@ const qa = z.strictObject({
       start: httpsUrl,
       steps: z.array(loginStep).min(1),
     })
+    .optional(),
+  files: z
+    .array(qaFile)
+    .min(1)
+    .refine((files) => new Set(files.map((file) => file.name)).size === files.length, "must not list a file twice")
     .optional(),
 });
 
@@ -347,7 +363,19 @@ export async function loadTarget(name: string, options: TargetOptions = {}): Pro
     throw new TargetConfigError(name, issue?.path.join(".") || "config", issue?.message ?? "invalid");
   }
   if (parsed.data.name !== name) throw new TargetConfigError(name, "name", `${file} names the target ${parsed.data.name}`);
+  for (const [index, { name: qaFileName }] of (parsed.data.qa.files ?? []).entries()) {
+    // lstat: a symbolic link, which could lead out of the target's folder, is refused too.
+    const found = await lstat(qaFilePath(name, qaFileName, options)).catch(() => undefined);
+    if (found?.isFile() !== true) {
+      throw new TargetConfigError(name, `qa.files.${String(index)}.name`, `${join(TARGETS_DIR, name, QA_FILES_DIR, qaFileName)} is missing or is not a regular file`);
+    }
+  }
   return parsed.data;
+}
+
+/** Where a target's QA file is, in this repository or the image. */
+export function qaFilePath(target: string, file: string, options: TargetOptions = {}): string {
+  return join(options.root ?? REPO_ROOT, TARGETS_DIR, target, QA_FILES_DIR, file);
 }
 
 /** The names of the folders under `targets/`, sorted; none if there is no such folder. */

@@ -51,6 +51,8 @@ export function fixtureTarget(): Target {
           { wait: { origin: APP, text: "{username}" } },
         ],
       },
+      // vocab's own files, from the image.
+      ...(base.qa.files === undefined ? {} : { files: base.qa.files }),
     },
   };
 }
@@ -148,8 +150,8 @@ export interface DriveResult {
   cases: Record<string, CaseResult>;
 }
 
-/** The cases of task 4.3, on the given servers. */
-async function drive(servers: Record<string, McpServerConfig>, ip: string): Promise<DriveResult> {
+/** The cases of task 4.3, and add-qa-files' uploads, on the given servers; `home` is factory-qa's. */
+async function drive(servers: Record<string, McpServerConfig>, ip: string, home: string): Promise<DriveResult> {
   const before = await fixtureLog();
   const started = Object.fromEntries(Object.entries(servers).map(([name, config]) => [name, new Server(config)]));
   for (const server of Object.values(started)) await server.init();
@@ -168,6 +170,17 @@ async function drive(servers: Record<string, McpServerConfig>, ip: string): Prom
   try {
     for (const [name, server] of [["desktop", desktop] as const, ["mobile", mobile] as const]) {
       await run(`signed in on ${name}`, [nav(server, `${APP}/`), [server, "browser_wait_for", { text: "Signed in as", time: 15 }], snap(server)]);
+      const upload = (path: string): [Server, string, Record<string, unknown>][] => [
+        nav(server, `${APP}/upload`),
+        [server, "browser_click", { element: "File", target: "#f" }],
+        [server, "browser_file_upload", { paths: [path] }],
+        [server, "browser_wait_for", { time: 1 }],
+        snap(server),
+      ];
+      await run(`upload on ${name}`, upload(join(home, "output", name, "files", "kindle.db")));
+      await run(`upload of the saved state on ${name}`, upload(join(home, "qa-state.json")));
+      // The refused upload leaves its file chooser open, which blocks the other tools.
+      await run(`cancelled upload on ${name}`, [[server, "browser_file_upload", {}]]);
       await run(`viewport on ${name}`, [nav(server, `${APP}/viewport`), snap(server)]);
     }
     await run("navigation by the tool", [nav(desktop, `${OTHER}/hit/nav-tool`)]);
@@ -213,7 +226,7 @@ async function main(mode: string | undefined): Promise<number> {
           return (role, item) => run({ ...role, maxTurns: Math.min(role.maxTurns, LIVE_LIMITS.maxTurns), maxBudgetUsd: Math.min(role.maxBudgetUsd, LIVE_LIMITS.maxBudgetUsd) }, item);
         }
         return async () => {
-          const result = await drive(mcpServers, ip);
+          const result = await drive(mcpServers, ip, home);
           await writeFile("/out/drive.json", `${JSON.stringify(result, null, 2)}\n`);
           return cleanReport([FIXTURE_SCENARIO]);
         };

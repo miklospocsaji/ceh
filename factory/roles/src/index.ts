@@ -3,7 +3,7 @@ export type { PathGuardOptions, ReadGuardOptions } from "./guard.ts";
 export { DENIED_BROWSER_TOOLS, DENY_LIST, loadRole, RoleConfigError, RoleConfigSchema, stripFrontmatter, writableFor } from "./config.ts";
 export type { LoadRoleOptions, Role, RoleConfig } from "./config.ts";
 export { ownerText, renderFindings, renderPrompt, renderQaFindings, renderQaPrompt, renderReviewPrompt, renderRevisionFile, renderRevisionPrompt, renderTaskPrompt } from "./prompt.ts";
-export type { OwnerComment, OwnerFeedback, PromptArtifact, PromptInput, PromptIssue, PromptTask, QaPromptInput, QaTaskFindings, RetryEvidence, ReviewPromptInput, RevisionPromptInput, TaskPromptInput } from "./prompt.ts";
+export type { OwnerComment, OwnerFeedback, PromptArtifact, PromptInput, PromptIssue, PromptTask, QaPromptInput, QaUpload, QaTaskFindings, RetryEvidence, ReviewPromptInput, RevisionPromptInput, TaskPromptInput } from "./prompt.ts";
 export { reviewerRevisionRole } from "./reviewer-modes.ts";
 export { QUESTION_LIMITS_FILE, questionLimits, questionRole, renderQuestionPrompt } from "./question.ts";
 export type { QuestionLimits, QuestionPromptInput, QuestionRoleOptions } from "./question.ts";

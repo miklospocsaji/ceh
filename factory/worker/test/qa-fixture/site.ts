@@ -10,7 +10,7 @@
  *
  * `node site.ts <username> <password>`; nothing here is a real credential.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createTcp } from "node:net";
@@ -44,10 +44,14 @@ function send(res: ServerResponse, status: number, type: string, body: string, h
   return true;
 }
 
-async function bodyOf(req: IncomingMessage): Promise<string> {
+async function bytesOf(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
+}
+
+async function bodyOf(req: IncomingMessage): Promise<string> {
+  return (await bytesOf(req)).toString("utf8");
 }
 
 const APP_SCRIPT = `
@@ -88,6 +92,17 @@ pc.createOffer().then((offer) => pc.setLocalDescription(offer));
   );
 }
 
+/** A page with a file field that posts the chosen file's bytes to `/upload` (add-qa-files). */
+const UPLOAD_PAGE = page(
+  "upload",
+  `<label for="f">File</label><input id="f" type="file"><p id="s">No file</p><script>
+document.getElementById("f").onchange = async (event) => {
+  const res = await fetch("/upload", { method: "POST", body: event.target.files[0] });
+  document.getElementById("s").textContent = await res.text();
+};
+</script>`,
+);
+
 const VIEWPORT_PAGE = page(
   "viewport",
   `<p id="v"></p><script>document.getElementById("v").textContent = "viewport " + innerWidth + "x" + innerHeight + " touch " + navigator.maxTouchPoints + " mobile " + /Mobile/.test(navigator.userAgent);</script>`,
@@ -109,6 +124,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<true> 
   if (url.pathname === "/redirect") return send(res, 302, "text/plain", "", { location: url.searchParams.get("to") ?? "/" });
   if (url.pathname === "/link") return send(res, 200, "text/html", page("link", `<h1>Links</h1><a href="${url.searchParams.get("to") ?? "#"}">Leave the app</a>`));
   if (url.pathname === "/webrtc") return send(res, 200, "text/html", webrtcPage(url));
+  if (url.pathname === "/upload" && req.method === "GET") return send(res, 200, "text/html", UPLOAD_PAGE);
+  if (onApp && url.pathname === "/upload" && req.method === "POST") {
+    return send(res, 200, "text/plain", `Received sha256 ${createHash("sha256").update(await bytesOf(req)).digest("hex")}`);
+  }
   if (url.pathname === "/viewport") return send(res, 200, "text/html", VIEWPORT_PAGE);
 
   if (onLogin && url.pathname === "/login" && req.method === "GET") {

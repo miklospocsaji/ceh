@@ -1,21 +1,24 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { cloneUrl, commandArgs, listTargets, loadTarget, NoSingleTarget, onlyTarget, repositoryParts, TargetConfigError } from "../src/index.ts";
+import { cloneUrl, commandArgs, listTargets, loadTarget, NoSingleTarget, onlyTarget, qaFilePath, repositoryParts, TargetConfigError } from "../src/index.ts";
 import { TEST_TARGET_CONFIG, testTarget } from "../src/testing.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const roots: string[] = [];
 
-/** A temp root holding `targets/<name>/target.yaml` for each given config. */
+/** A temp root holding `targets/<name>/target.yaml` for each given config, with the test target's QA files. */
 async function rootWith(targets: Record<string, unknown>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "factory-target-"));
   roots.push(root);
   for (const [name, config] of Object.entries(targets)) {
     await mkdir(join(root, "targets", name), { recursive: true });
     await writeFile(join(root, "targets", name, "target.yaml"), typeof config === "string" ? config : stringify(config));
+    await mkdir(join(root, "targets", name, "qa-files"));
+    for (const file of TEST_TARGET_CONFIG.qa.files) await writeFile(join(root, "targets", name, "qa-files", file.name), "test");
   }
   return root;
 }
@@ -454,5 +457,60 @@ describe("the production environment and the merge checks", () => {
     expect((await failure(await rootWith({ vocab: config({ merge: { checks: [] } }) }))).field).toBe("merge.checks");
     expect((await failure(await rootWith({ vocab: config({ merge: { checks: ["check", "check"] } }) }))).field).toBe("merge.checks");
     expect((await failure(await rootWith({ vocab: config({ merge: { checks: [""] } }) }))).field).toBe("merge.checks.0");
+  });
+});
+
+describe("the QA files (add-qa-files)", () => {
+  const withFiles = (files: unknown): Record<string, unknown> => config({ qa: { ...structuredClone(TEST_TARGET_CONFIG.qa), files } });
+
+  it("Scenario: vocab's QA files load", async () => {
+    const files = (await loadTarget("vocab")).qa.files ?? [];
+    expect(files.map((file) => file.name)).toEqual(["kindle-older.db", "kindle.db", "not-a-database.db"]);
+    for (const file of files) {
+      expect(file.about).not.toBe("");
+      const content = await readFile(qaFilePath("vocab", file.name));
+      expect(content.subarray(0, 15).toString("latin1") === "SQLite format 3", file.name).toBe(file.name !== "not-a-database.db");
+    }
+  });
+
+  it("holds only anonymised Kindle databases: this repository is public", () => {
+    for (const name of ["kindle-older.db", "kindle.db"]) {
+      const db = new DatabaseSync(qaFilePath("vocab", name), { readOnly: true });
+      const column = (sql: string) => db.prepare(sql).all().map((row) => Object.values(row)[0] ?? "");
+      const ids = column("SELECT id FROM BOOK_INFO UNION ALL SELECT guid FROM BOOK_INFO UNION ALL SELECT asin FROM BOOK_INFO UNION ALL SELECT id FROM DICT_INFO UNION ALL SELECT book_key FROM LOOKUPS UNION ALL SELECT profileid FROM WORDS");
+      db.close();
+      expect(ids.length).toBeGreaterThan(0);
+      expect(ids.filter((id) => id !== "" && !String(id).startsWith("fixture-")), name).toEqual([]);
+    }
+  });
+
+  it("loads a target with no QA files", async () => {
+    const { viewports, login } = structuredClone(TEST_TARGET_CONFIG.qa);
+    const qa = { viewports, login };
+    expect((await loadTarget("vocab", { root: await rootWith({ vocab: config({ qa }) }) })).qa.files).toBeUndefined();
+  });
+
+  it.each(["../target.yaml", "a/b.db", "/etc/passwd", "..", ".hidden", ""])("Scenario: QA file with a path is refused (%j)", async (name) => {
+    const error = await failure(await rootWith({ vocab: withFiles([{ name, about: "a file" }]) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("qa.files.0.name");
+  });
+
+  it("refuses a file listed twice, and one that does not say what it holds", async () => {
+    const twice = await failure(await rootWith({ vocab: withFiles([{ name: "vocab.db", about: "one" }, { name: "vocab.db", about: "two" }]) }));
+    expect(twice.field).toBe("qa.files");
+    for (const about of ["", "two\nlines"]) {
+      expect((await failure(await rootWith({ vocab: withFiles([{ name: "vocab.db", about }]) }))).field).toBe("qa.files.0.about");
+    }
+  });
+
+  it("Scenario: Missing QA file is refused", async () => {
+    const root = await rootWith({ vocab: withFiles([{ name: "kindle.db", about: "there" }, { name: "lost.db", about: "not there" }]) });
+    const missing = await failure(root);
+    expect(missing.field).toBe("qa.files.1.name");
+    expect(missing.message).toContain("targets/vocab/qa-files/lost.db");
+    // A link could lead out of the target's folder.
+    await symlink("/etc/hostname", join(root, "targets", "vocab", "qa-files", "lost.db"));
+    expect((await failure(root)).message).toContain("targets/vocab/qa-files/lost.db");
   });
 });

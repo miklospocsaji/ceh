@@ -55,4 +55,17 @@ describe("the qa-explorer role", () => {
       expect(prompt, text).toContain(text);
     }
   });
+
+  it("Scenario: Scenario without its file is skipped", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toContain("Upload only the files your prompt lists");
+    expect(prompt).toMatch(/needs a file you were not given is `skipped` too, with a note that names the missing file/);
+  });
+
+  it("Scenario: QA explorer knows its browsers share a user", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toContain("the same user");
+    expect(prompt).toMatch(/one saves on the server is there for the other/);
+    expect(prompt).not.toContain("They share nothing");
+  });
 });

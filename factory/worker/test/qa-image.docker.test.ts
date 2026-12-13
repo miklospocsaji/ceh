@@ -7,7 +7,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { QaOutcome } from "@ceh/factory-artifacts";
@@ -138,6 +138,22 @@ describe("QA browsers as factory-qa configures them", () => {
   it("Scenario: Mobile viewport has touch", () => {
     expect(caseOf("viewport on mobile").answers.join("\n")).toMatch(/viewport 390x844 touch [1-9]\d* mobile true/);
     expect(caseOf("viewport on desktop").answers.join("\n")).toContain("viewport 1280x800 touch 0 mobile false");
+  });
+
+  it("Scenario: Browser uploads a QA file", () => {
+    const sent = createHash("sha256").update(readFileSync(join(REPO_ROOT, "targets/vocab/qa-files/kindle.db"))).digest("hex");
+    for (const viewport of ["desktop", "mobile"]) {
+      expect(caseOf(`upload on ${viewport}`).answers.join("\n"), viewport).toContain(`Received sha256 ${sent}`);
+    }
+  });
+
+  it("Scenario: Browser refuses a file outside its folders", () => {
+    for (const viewport of ["desktop", "mobile"]) {
+      const refused = caseOf(`upload of the saved state on ${viewport}`);
+      expect(refused.answers.join("\n"), viewport).toContain("outside allowed roots");
+      // Control: the page with the file field loaded.
+      expect(refused.log.filter((entry) => entry.path === "/upload").map((entry) => entry.method), viewport).toEqual(["GET"]);
+    }
   });
 
   it("Scenario: Protected page opens signed in", () => {

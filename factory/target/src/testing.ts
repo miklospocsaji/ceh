@@ -58,6 +58,11 @@ export const TEST_TARGET_CONFIG = {
         { wait: { origin: "https://test.vocab.logtion.app", text: "{username}" } },
       ],
     },
+    files: [
+      { name: "kindle-older.db", about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups" },
+      { name: "kindle.db", about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more" },
+      { name: "not-a-database.db", about: "a line of text, not a SQLite database: an invalid file" },
+    ],
   },
 } as const satisfies Target;
 

@@ -90,3 +90,13 @@ qa:
       - fill: { label: Password, value: "{password}" }
       - click: { role: button, name: Sign in }
       - wait: { origin: https://test.vocab.logtion.app, text: "{username}" }
+  # Files QA may upload, in qa-files/ beside this file (add-qa-files). The two Kindle databases
+  # are copies of vocab's anonymised fixtures, app/fixtures/ (its ADR 0005). None is named
+  # vocab.db: the image tests refuse that name anywhere, to keep the owner's original out.
+  files:
+    - name: kindle-older.db
+      about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups"
+    - name: kindle.db
+      about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more"
+    - name: not-a-database.db
+      about: "a line of text, not a SQLite database: an invalid file"

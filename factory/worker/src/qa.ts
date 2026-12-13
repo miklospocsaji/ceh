@@ -7,7 +7,9 @@
  *    names the variable, never its value.
  * 2. Read the change's `next.json` and the attempt's `input.json`; check them, and load the
  *    target, which must be the image's (`FACTORY_TARGET`), and the `qa-explorer` role. Write the
- *    input folder (files 0444, folders 0555) and an empty working folder.
+ *    input folder (files 0444, folders 0555) and an empty working folder, and copy the target's QA files
+ *    (0444) into `files/` in each viewport's output folder: the browser server accepts an upload
+ *    from its output folder wherever the session starts it (add-qa-files).
  * 3. Sign in, if the target's QA signs in: a browser of the task's own, under the same origin
  *    limits as the session's, follows the target's declared steps with the QA login, saves the
  *    storage state to `<home>/qa-state.json` (0400), outside both read roots, and closes. A step
@@ -26,14 +28,14 @@
  * Exit 0 when the outcome is written, passed or failed; 1 on a crash, with no outcome; 2 on bad
  * input.
  */
-import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { QA_FAILURE_REASONS, QaInput, QaNext, QaReport, type QaFailureReason, type QaOutcome, type QaViewport } from "@ceh/factory-artifacts";
 import { redact } from "@ceh/factory-gates";
 import { qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaReportKey, qaScreenshotKey } from "@ceh/factory-orchestrator";
-import { AttemptFailed, JsonlRecorder, renderQaPrompt, RoleConfigError, type McpServerConfig, type Recorder, type Role, type RunRole } from "@ceh/factory-roles";
-import { TargetConfigError, type LoginElement, type LoginStep, type Target } from "@ceh/factory-target";
+import { AttemptFailed, JsonlRecorder, renderQaPrompt, RoleConfigError, type McpServerConfig, type QaUpload, type Recorder, type Role, type RunRole } from "@ceh/factory-roles";
+import { qaFilePath, TargetConfigError, type LoginElement, type LoginStep, type Target } from "@ceh/factory-target";
 import { z } from "zod";
 import { FACTORY_CREDENTIALS } from "./build.ts";
 import type { FileStore } from "./store.ts";
@@ -308,6 +310,7 @@ async function qa(deps: QaDeps, target: Target, role: Role, input: QaInput): Pro
     await writeInputFolder(dirs.input, input, target.environments.test.web);
     await mkdir(dirs.work, { recursive: true });
     for (const viewport of viewports) await mkdir(dirs.output[viewport], { recursive: true });
+    const uploads = await copyQaFiles(target, viewports, dirs);
 
     let statePath: string | undefined;
     const steps = target.qa.login;
@@ -336,6 +339,7 @@ async function qa(deps: QaDeps, target: Target, role: Role, input: QaInput): Pro
       viewports,
       signedIn: statePath !== undefined,
       inputDir: dirs.input,
+      files: uploads,
       ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
     });
     let report: QaReport | undefined;
@@ -466,6 +470,22 @@ async function writeServers(deps: QaDeps, dirs: Folders, viewports: readonly QaV
     };
   }
   return servers;
+}
+
+/** Copies the target's QA files from the image, read-only, for each viewport's browser; returns each copy with what it holds. */
+async function copyQaFiles(target: Target, viewports: readonly QaViewport[], dirs: Folders): Promise<QaUpload[]> {
+  const uploads: QaUpload[] = [];
+  for (const viewport of viewports) {
+    const folder = join(dirs.output[viewport], "files");
+    for (const file of target.qa.files ?? []) {
+      const path = join(folder, file.name);
+      await mkdir(folder, { recursive: true });
+      await copyFile(qaFilePath(target.name, file.name), path);
+      await chmod(path, 0o444);
+      uploads.push({ viewport, path, about: file.about });
+    }
+  }
+  return uploads;
 }
 
 /** The input folder: what the QA explorer may know, and nothing of the code (design.md, "Roles"). */

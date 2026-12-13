@@ -7,7 +7,7 @@ import type { HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import { QaOutcome, type QaInput, type QaReport } from "@ceh/factory-artifacts";
 import { qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaReportKey, qaScreenshotKey } from "@ceh/factory-orchestrator";
 import { AttemptFailed, createRunner, loadRole, type McpServerConfig, type Recorder, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
-import type { LoginElement, Target } from "@ceh/factory-target";
+import { qaFilePath, type LoginElement, type Target } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fakeQuery, success } from "../../roles/test/fake-session.ts";
@@ -435,6 +435,68 @@ describe("factory-qa: the session", () => {
       },
     });
     expect(modes).toEqual({ "README.md": 0o444, specs: 0o555, ".": 0o555 });
+  });
+});
+
+describe("factory-qa: the target's files to upload (add-qa-files)", () => {
+  const FILES = testTarget().qa.files ?? [];
+  const copyOf = (viewport: string, name: string) => join(home, "output", viewport, "files", name);
+
+  it("Scenario: QA prompt lists the files per browser", async () => {
+    await writeInput();
+    expect(FILES.length).toBeGreaterThan(0);
+    let checked = 0;
+    const run = await qa({
+      act: (session) => {
+        for (const viewport of ["desktop", "mobile"]) {
+          // In the browser server's own output folder, which it always accepts an upload from.
+          expect((session.configs[viewport] as { outputDir: string }).outputDir).toBe(join(home, "output", viewport));
+          for (const file of FILES) {
+            const copy = copyOf(viewport, file.name);
+            expect(readFileSync(copy).equals(readFileSync(qaFilePath("vocab", file.name))), copy).toBe(true);
+            expect(statSync(copy).mode & 0o777, copy).toBe(0o444);
+            expect(session.item.prompt).toContain(`\`${copy}\`: ${file.about}`);
+            checked++;
+          }
+        }
+        return report();
+      },
+    });
+    expect(run.err).toBe("");
+    expect(checked).toBe(2 * FILES.length);
+  });
+
+  it("Scenario: QA files are not kept as evidence", async () => {
+    await writeInput();
+    const run = await qa({
+      act: () => {
+        writeFileSync(join(home, "output", "desktop", "desktop.png"), "png");
+        return report();
+      },
+    });
+    expect(run.code).toBe(QA_EXIT.ok);
+    const kept = files(join(tmp, "store"));
+    // Control: the session's own screenshot was uploaded.
+    expect(kept.some((path) => path.endsWith("desktop.png"))).toBe(true);
+    for (const file of FILES) expect(kept.filter((path) => path.endsWith(file.name))).toEqual([]);
+    expect(files(home)).toEqual([]);
+  });
+
+  it("gives a viewport the target does not test no files, and a target without files no files section", async () => {
+    await writeInput();
+    const { viewports, login } = testTarget().qa;
+    const without = await qa({ target: testTarget({ qa: { viewports, login } }) });
+    expect(without.code).toBe(QA_EXIT.ok);
+    expect(without.sessions[0]?.item.prompt).not.toContain("Files to upload");
+    let copies: string[] = [];
+    await qa({
+      target: testTarget({ qa: { ...testTarget().qa, viewports: ["mobile"] } }),
+      act: () => {
+        copies = files(join(home, "output"));
+        return { ...report(), scenarios: report().scenarios.filter((entry) => entry.viewport === "mobile") };
+      },
+    });
+    expect(copies).toEqual(FILES.map((file) => `mobile/files/${file.name}`).sort());
   });
 });
 

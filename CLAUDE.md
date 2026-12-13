@@ -26,7 +26,7 @@ M4 (review, test deploy, QA and release) is settled in `docs/m4-review-preview-q
 
 - `openspec/`: specs (`specs/`), active changes (`changes/`), conventions (`config.yaml`)
 - `docs/`: brief and ADRs
-- `targets/<name>`: one folder per target repository: `target.yaml` (repository, owner, commands, unit test paths and coverage test directories as lists, writable paths per role, contracts path, work-item budget per auth mode, and `environments`: the account, the region and `test`'s branch, synth command, stacks and literal smoke and web URLs) and `build.Dockerfile` (the target's toolchain on the build base). Factory roles never write it
+- `targets/<name>`: one folder per target repository: `target.yaml` (repository, owner, commands, unit test paths and coverage test directories as lists, writable paths per role, contracts path, work-item budget per auth mode, and `environments`: the account, the region and `test`'s branch, synth command, stacks and literal smoke and web URLs), `qa-files/` (the files QA may upload, named with what they hold under `qa.files`) and `build.Dockerfile` (the target's toolchain on the build base). Factory roles never write it
 - `factory/target`: the target config's schema and loader
 - `factory/roles`: role configs (`*.yaml` + prompt, with `{target.…}` placeholders filled from the target; each role's `maxTurns` and `maxBudgetUsd` are set only there, the question sessions' in `overlays/question.yaml`) and the role runner on the Agent SDK
 - `factory/artifacts`: zod schemas for role results

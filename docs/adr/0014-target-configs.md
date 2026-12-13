@@ -140,3 +140,19 @@ environments:
 - **`merge.checks` names what a merge waits for:** check run names or commit status contexts, at least one and none twice (`vocab`: `check`, its CI job). Listing them here keeps the App off `administration: read`, which reading branch protection would need; GitHub's own protection still refuses a merge the list misses.
 - **Both are required.** A target with no production would need a schema change, which a second target can bring.
 - As with the stacks of `test`, a target's work items cannot change them: they change only through `ceh`.
+
+## Amendment, 2026-12-13: files for QA to upload
+
+`vocab`'s `vocab.db` upload is a change QA can check only with a file to upload (add-qa-files). A target may now name some:
+
+```yaml
+qa:
+  files:
+    - name: kindle.db
+      about: "what the file holds, in one line"
+```
+
+- **The files are in `targets/<name>/qa-files/`**, so a target's folder now holds data files beside its config and Dockerfile, but still no code. They are in every image that holds the config, and public with this repository, so they hold no personal data: `vocab`'s are copies of its anonymised fixtures and a line of text.
+- **The loader refuses** a name that is not a plain file name, a name listed twice, and a file that is missing or not a regular file, a symbolic link included.
+- **`about` goes into the QA explorer's prompt** outside the untrusted fences: it is the owner's text, as the rest of the config is.
+- A target's work items cannot change the files: they change only through `ceh`. A copy from the change branch would let agent-written work choose what it is tested with.
