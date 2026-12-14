@@ -53,7 +53,7 @@ describe("QA explorer, live, on the fixture site", () => {
     const outcome = QaOutcome.parse(JSON.parse(read(qaOutcomeKey(CHANGE_ID, 1))));
     expect(outcome, JSON.stringify(outcome)).toEqual({ passed: true });
     const report = QaReport.parse(JSON.parse(read(qaReportKey(CHANGE_ID, 1))));
-    console.info(`QA report: ${report.verdict}; ${report.scenarios.map((s) => `${s.viewport} ${s.status}`).join(", ")}`);
+    console.info(`QA report: ${report.verdict}; ${report.scenarios.map((s) => `${s.viewport} ${s.status} (skipReason ${String(s.skipReason)})`).join(", ")}`);
     // The one scenario, on both viewports, signed in.
     expect(report.scenarios.map((scenario) => `${scenario.scenario} ${scenario.viewport}`).sort()).toEqual([`${FIXTURE_SCENARIO} desktop`, `${FIXTURE_SCENARIO} mobile`]);
 
@@ -64,6 +64,8 @@ describe("QA explorer, live, on the fixture site", () => {
 
     // No tool input of the session holds the password, and no recorded message holds it, the code or the token.
     const messages = read(qaMessagesKey(CHANGE_ID, 1));
+    const result = messages.split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as { type: string; num_turns?: number; total_cost_usd?: number }).findLast((message) => message.type === "result");
+    console.info(`QA session: ${String(result?.num_turns)} turns, estimated $${String(result?.total_cost_usd)}`);
     expect(messages).toContain("mcp__desktop__browser_");
     expect(messages).toContain("mcp__mobile__browser_");
     for (const secret of [LOGIN.password, code, token]) expect(messages).not.toContain(secret);

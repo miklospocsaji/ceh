@@ -53,7 +53,8 @@ How it is built:
 
 - [x] 3.1 Run `pnpm gates coverage --change add-release-checks --tests factory`, `pnpm check` and `pnpm test:docker`. Verify that all three pass, and record the results here.
   - Run on 2026-12-14: coverage passed (every scenario has a test); `pnpm check` passed (1,864 tests in 100 files, 4 of 4 OpenSpec items valid); `pnpm test:docker` passed (24 tests in 4 files).
-- [ ] 3.2 Run the QA explorer's live test (`factory/worker/test/qa.live.test.ts`). Verify that its report parses and is accepted, and record its turns and cost here.
+- [x] 3.2 Run the QA explorer's live test (`factory/worker/test/qa.live.test.ts`). Verify that its report parses and is accepted, and record its turns and cost here.
+  - Run twice on 2026-12-14, since the first run's output was hidden; both passed. The second: verdict `clean`, the one scenario `pass` on `desktop` and `mobile` with `skipReason` null, 9 turns, an estimated $0.03. The test parses the report with the schema; it does not run CheckQA, whose rules (nothing `unchecked`, no one-sided skip) this report meets. One scenario does not exercise the skip reasons or the 100-turn cap; 4.3 does.
 
 ## 4. Documents and the cloud
 
