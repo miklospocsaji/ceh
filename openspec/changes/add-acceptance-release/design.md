@@ -225,6 +225,43 @@ The loader's rules for `test` apply to `prod`: plain words, `{out}` once, litera
 - **[Executions on the old definition]** An execution started before the deploy ends at Done after a clean QA run, without acceptance. → Deploy with no execution between Review and CheckQA, or accept that those end `pr-open`, where a merge now releases them (decision 5).
 - **[A second required check added in `vocab`]** Merge does not wait for it, and GitHub refuses the merge while it is pending. → That escalates with GitHub's message; add the check to `merge.checks`.
 
+## Exit run (task 10.3, 13 and 14 December 2026)
+
+On `vocab` issue #49, the upload of `vocab.db` (change `add-upload-a-kindle-vocab-db-into-a`, `large`, 6 tasks, pull request [#51](https://github.com/miklospocsaji/vocab/pull/51)), and issue #50, the deployed version on the home page (`add-show-the-deployed-version-on-the`, `small`, 1 task, pull request #52). Times are CET. At the owner's request, a local Claude Code session posted `/abort` and `/resume` on #49 and pushed the seed, all from the owner's account. The owner sent every `/approve` and `/revise` themselves.
+
+| Execution | Ran | How it ended |
+| --- | --- | --- |
+| `issue-49-026c28cc-…` | 13th 20:18 to 14th 08:06 | Proposal revised once, then approved; design approved; tasks 1.1 to 1.5 built. Task 1.6 hit a design flaw at 23:38; the revised design waited overnight for the owner. Built at 08:05, aborted in Review |
+| `issue-49-resume-7690587810` | 08:08 to 18:13 | Review, the seed's fix round, pull request, `test`, QA, the owner's revision, release. Succeeded |
+| `issue-50-3bcd35e6-…` | from 14:28 | Built and approved by 15:00, then waited for `test` until 18:13 |
+
+**Verified:**
+- **The seeded bug.** The owner's account sent `/abort` at 08:05:26, 7 s after Review started, and the execution stopped at 08:06:00 with no review finished. The seed (`d80d1b4`) made Upload do nothing at 600 px and narrower. Typecheck, lint and all 250 unit tests passed with it. Review round 1 caught it in 46 s: a blocker naming the two lines, and a major finding that the phone test passed despite the bug. The classifier labelled it `bug` and task 1.6 was reopened. The fix round (`5aecba7`, `a84d3e8`) removed the seed and made the phone test stub `matchMedia`. Round 2 approved at 08:23. QA attempt 3 was clean on both viewports.
+- **The lock.** #50 reached AcquireTest at 15:01:46, and its comment named #49 as the holder. #49's own redeploy at 15:21 kept `test`. #50 entered PrepareTest at 18:13:26, one second after #49's release comment.
+- **Owner QA.** The owner uploaded their own `vocab.db` on `test` in 2.62 s: 38 books, 2,038 words and 2,706 lookups. Their `/revise` (more space between Rename and Delete) reached Triage at 15:10:23. The reviewer mapped it to task 1.6, and `1437e45` was reviewed, deployed and checked by QA (attempt 4, clean). Acceptance was asked again at 15:29:56, 20 minutes after the comment.
+- **Released.** `/approve` at 18:03:30. The archive commit is `b4afc8b`. Merge waited once for `check` (exit 24) and merged at 18:07:46 as `bced5a7`. `VocabApp-prod` was updated, and `https://api.vocab.logtion.app/health` answered with that commit. `master`'s `openspec/specs/` has the upload's requirements. The last comment on #49 names the release, and the issue is closed. 10 minutes from `/approve` to the release comment.
+
+**What QA did, by attempt:**
+
+| QA attempt | Session | Verdict |
+| --- | --- | --- |
+| 1 | 52 turns, 71 s, $0.33 | `clean`, but CheckQA refused it as `invalid-result`: 28 statuses were missing, on one viewport or the other. Both viewports uploaded all three files with the right counts |
+| 2 | 21 turns, 56 s, $0.17 | `issues`, 17 scenarios blocked, labelled `infra`; `test` was deployed again |
+| 3 | 50 turns, 84 s, $0.29 | `clean` |
+| 4 (after the revision) | 47 turns, 82 s, $0.36 | `clean` |
+
+**Found, left for a follow-up:**
+- **A QA attempt is spoiled by an earlier one's data.** Attempt 1 left a trajectory with both files uploaded. Attempt 2 reused it, so every upload answered "Nothing new in this file." It also blamed its budget, with 21 of 60 turns and $0.17 of $1.50 used. The redeploy that `infra` brings deletes no data, so attempt 3 was clean only because the trajectory was gone by then: the session had asked the owner to delete it. The prompt covers what the other browser left, not what an earlier attempt left.
+- **The red gate does not see a contradiction between new and existing tests.** Task 1.6's new tests needed Upload disabled until a file is chosen, while an existing phone test expected every control enabled. That showed only at the implementer's green gate, and cost a design-flaw round and an approval.
+- **QA signs in as the owner,** so its published screenshots show the owner's email address on a public pull request. A QA user of its own would avoid it.
+
+**Deviations:**
+- `/resume` was posted 23 s before the seed was pushed, since the seed's commit had failed unnoticed. Adopt started 7 s after the push, and the review's `diff.patch` has the seed.
+- The reviewer caught the seed, so this run does not show QA catching one. `add-qa-explorer`'s proof run on #46 does.
+- The owner first reported 1,376 words for their upload. The same file gave 2,038 in a local run of the handler and in the owner's second upload on `test`, so the first number is unexplained.
+
+**Cost.** $7.72 for #49, from its release comment: the proposal author $0.90, the architect $1.34, the planner $0.56, the test author $1.64, the implementer $1.37, the classifier $0.01, the reviewer $0.75 and QA $1.15. It is the SDK's estimate; every session ran in `subscription` mode, so nothing was charged per token.
+
 ## Migration Plan
 
 1. The owner grants `ceh-app` `checks: read`, `statuses: read` and the `pull_request` event, and accepts them on `vocab`'s installation (task 1.1).

@@ -136,12 +136,13 @@ Scenarios carried unchanged inside MODIFIED requirements keep their existing tes
   - the owner deploys `vocab`'s `master` to production by hand (`design.md`, decision 2), and `https://api.vocab.logtion.app/health` answers with `master`'s head
   - `vocab`'s leftover pull requests #40, #44 and #45 are closed, each once the owner confirms it
   - `test` is free, and no work item is open in `awaiting-acceptance`
-- [ ] 10.3 M4's exit run (`docs/m4-review-preview-qa-release.md`, section 14), on the upload of `vocab.db` with a minimal UI: an issue the owner files and labels. Before filing it, check that the upload's schema and API fall inside the build roles' writable paths. Record the executions, times, turns and cost in `design.md`, "Exit run". Verify that:
+- [x] 10.3 M4's exit run (`docs/m4-review-preview-qa-release.md`, section 14), on the upload of `vocab.db` with a minimal UI: an issue the owner files and labels. Before filing it, check that the upload's schema and API fall inside the build roles' writable paths. Record the executions, times, turns and cost in `design.md`, "Exit run". Verify that:
   - **the seeded bug:** once the work item reaches Build, the owner `/abort`s it, pushes a commit with a deliberate UI bug, and `/resume`s it. The reviewer or QA catches it, a fix round removes it, and a later QA run is clean on both viewports
   - **the lock:** while it holds `test`, a second labelled issue that reaches AcquireTest waits, and gets `test` when the first is freed
   - **owner QA:** the owner tries the change on `test.vocab.logtion.app`, sends one `/revise`, which reopens the tasks the reviewer names and comes back for acceptance, then `/approve`s
   - **released:** the archive commit is on the branch, the factory merges once `check` passes, `VocabApp-prod` is deployed, the smoke check passes on `https://api.vocab.logtion.app/health` with the merge commit, `openspec/specs/` on `master` reflects the change, the issue's last comment names the release, and `test` is free
-- [ ] 10.4 Update `CLAUDE.md`: the M4 status, acceptance and Release under "Cloud runs" (the commands at acceptance, rejection by a closed pull request, merges by hand, the named merge checks, the production deploy's files and logs), and the App's new permissions and event. Verify every command and path it names exists.
+  - Result (13 and 14 December 2026, `vocab` #49 and #50): all four verified, in `design.md`, "Exit run", with three findings left for a follow-up.
+- [x] 10.4 Update `CLAUDE.md`: the M4 status, acceptance and Release under "Cloud runs" (the commands at acceptance, rejection by a closed pull request, merges by hand, the named merge checks, the production deploy's files and logs), and the App's new permissions and event. Verify every command and path it names exists.
 
 ## Workflow follow-up
 
