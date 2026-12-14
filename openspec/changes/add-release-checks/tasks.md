@@ -58,7 +58,7 @@ How it is built:
 
 ## 4. Documents and the cloud
 
-- [ ] 4.1 Confirm decision 9 with the owner, then update the brief (section 7: M4.5 closed and M5 after M6's workload; section 8: the auto-merge item and a dated decision), section 12 of the M4 document and `CLAUDE.md` (the target's lists, what a refused template needs, the QA statuses). Verify with `grep -rn "M4\.5" docs CLAUDE.md targets`, each hit read.
+- [x] 4.1 Confirm decision 9 with the owner, then update the brief (section 7: M4.5 closed and M5 after M6's workload; section 8: the auto-merge item and a dated decision), section 12 of the M4 document and `CLAUDE.md` (the target's lists, what a refused template needs, the QA statuses). Verify with `grep -rn "M4\.5" docs CLAUDE.md targets`, each hit read.
 - [ ] 4.2 Run `pnpm infra:diff` with the owner, with nothing running, paused or stopped in `qa`, then deploy once the owner confirms. Verify that the diff shows new images only.
 - [ ] 4.3 Prove it on the next real `vocab` issue. Verify that its test and production deploys pass the template check, that the accepted QA report has no one-sided skip but `other-viewport`, and that the acceptance comment's count matches the report. Record QA's attempts, turns and cost in `design.md`.
 

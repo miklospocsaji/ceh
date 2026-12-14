@@ -45,7 +45,7 @@ Numbers in brackets are the decisions of the change's `design.md`.
     - The issue gets one "opened a pull request" comment, when the pull request is created.
     - The reviewer marks a finding that asks for a test as `kind: test`, which starts its fix round with the test author.
 
-    QA's `num_turns` above `maxTurns` is left for M4.5.
+    QA's `num_turns` above `maxTurns` is left for M4.5 (which did not take it up; it stays open).
 
 ## Alternatives
 

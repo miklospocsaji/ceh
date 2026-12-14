@@ -20,7 +20,7 @@ coverageTestsDir: [app, infra]
 # The architect's; the design commit takes this path.
 contracts: app/contracts/src
 writable:
-  # app/e2e/** joins with M4.5's e2e gate.
+  # app/e2e/** joins with the e2e gate, after M5.
   test-author:
     - app/*/test/**
     - infra/test/**

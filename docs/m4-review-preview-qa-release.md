@@ -163,7 +163,7 @@ Settled by `add-acceptance-release` (ADR 0020).
   - **merged by hand: released, whatever the state.** At acceptance it is `/approve`, with the approval closed `merged-by-hand`. In a running state the execution and its task are stopped first; after an abort or an escalation nothing runs. Then a new execution, `issue-<n>-release-<pr>`, enters Release, waiting for `test` first. Release archives the change in a follow-up pull request (section 7).
   - the follow-up's own pull request, a work item `released` or `rejected`, or no work item at all: nothing, and no reply.
 - **A closed issue whose pull request is merged belongs to the release:** `command --closed` does nothing for it. In `releasing`, the factory's own merge closed it.
-- **Auto-merge** for small changes (brief section 8) moves to M4.5: in M4 every change waits for the owner.
+- **Auto-merge** for small changes (brief section 8) moved to M4.5, and was postponed on 14 December 2026 (section 12): every change waits for the owner.
 
 ## 7. Release
 
@@ -271,11 +271,13 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 
 Each change is archived when M4 exits, as in M3.5. Changes 2 and 3 can be built in either order after 1. Change 4 needs both.
 
-**M4.5** (proposed, settled when M4 exits):
-- the e2e gate: Playwright tests in the build container against the local Vite build, and `app/e2e/` in the coverage gate
-- a deterministic template check before every deploy: no IAM trust outside the account, no access to the other environment's secrets, only allowed resource types. This narrows the risk `vocab` accepted in its ADR 0006
-- auto-merge for `small` changes on an approving review and a clean QA report (brief section 8)
-- the target's QA login provisioned by the target itself instead of by hand
+**M4.5** (proposed on 27 November 2026, settled on 14 December 2026: it closes with one change, `add-release-checks`):
+- the e2e gate (Playwright tests in the build container against the local Vite build, and `app/e2e/` in the coverage gate): **after M5**, since its tests would cover a UI that is about to change
+- a deterministic template check before every deploy: **done in `add-release-checks`** (ADR 0018, amendment of 14 December 2026). It narrows the risk `vocab` accepted in its ADR 0006
+- auto-merge for `small` changes on an approving review and a clean QA report (brief section 8): **postponed** until QA's verdict has proved itself over several real features
+- the target's QA login provisioned by the target itself instead of by hand: **dropped**, as the owner's works. A QA user of its own, so that screenshots stop showing the owner's email address, stays open
+
+Added from the exit run's findings, in the same change: a QA report names why it skipped a scenario, has the status `unchecked`, and is refused when it leaves out what QA could have checked; QA works on data of its own; and its turn cap is 100 (ADR 0019, amendment of 14 December 2026). These replace what section 5 says of the statuses and the cap. M6 comes next, before M5.
 
 Not M4.5: a stage environment (owner, 27 November 2026: not now).
 
@@ -290,7 +292,7 @@ Settled with the owner on 27 November 2026:
 - [x] Synth runs without credentials; the deploy runs only an assembly, with ceh's pinned CDK CLI.
 - [x] Preview database (brief section 8): one cluster with one database per environment. The `test` database is rebuilt on every deploy.
 - [x] Auth is built by the factory, as M4's first `vocab` work item.
-- [x] The e2e gate waits for M4.5.
+- [x] The e2e gate waits for M4.5 (on 14 December 2026: until after M5, section 12).
 
 Then, from the open list:
 
@@ -299,7 +301,7 @@ Then, from the open list:
 - [x] **D3. Acceptance is `/approve`, and the factory merges.** The archive goes on the branch, and auto-merge later only skips the wait. A hand merge counts as `/approve`, with the archive in a follow-up pull request.
 - [x] **D4. QA in its own task**, with only the model key and the QA login.
 - [x] **D5. Screenshots** at a public, unguessable path in the artifact bucket behind CloudFront, kept 180 days.
-- [x] **D6. The QA login** is created by the owner on the target's test environment and kept in ceh's SSM. M4.5 lets the target provision it.
+- [x] **D6. The QA login** is created by the owner on the target's test environment and kept in ceh's SSM. ~~M4.5 lets the target provision it~~ (dropped on 14 December 2026, section 12).
 - [x] **D7. Local runs stop at Review** (`--until pr`, which now includes Review and opens the pull request only once Review approves; the name `pr` stays, owner, 27 November 2026, in add-reviewer's planning). Test deploy, QA and release run in the cloud only. The reason is the lock: who holds `test` is in the ledger, and a local run's ledger can't see the cloud's, so a local and a cloud run could both reset and deploy `test`. QA's browser would also run agent-written code beside the laptop's credentials. Local test deploys would need a lock both can see (a GitHub check on `test`, or a DynamoDB item); not planned.
 - [x] **D8. Four changes** in the order of section 12, with `vocab`'s auth work item after change 1.
 Settled with the owner on 3 December 2026, in `add-test-deploy`'s planning (ADR 0018):
