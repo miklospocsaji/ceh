@@ -1,6 +1,6 @@
 # 0002 Orchestration
 
-Status: accepted (2026-10-27); amended 2026-11-06 (every state a worker task), 2026-11-13 (the build loop), 2026-11-20 (owner commands), 2026-11-20 (the owner's decision at an approval) and 2026-11-26 (resuming and stopping executions)
+Status: accepted (2026-10-27); amended 2026-11-06 (every state a worker task), 2026-11-13 (the build loop), 2026-11-20 (owner commands), 2026-11-20 (the owner's decision at an approval), 2026-11-26 (resuming and stopping executions), 2026-11-28 (Review), 2026-12-06 (the test deploy) and 2026-12-07 (QA)
 
 ## Context
 
@@ -83,3 +83,44 @@ M4 (add-reviewer, ADR 0017):
 - **AdoptExit gains `review`,** which enters Review, for a work item resumed in `reviewing`. One resumed after a review escalation enters BuildTasks with the reopened tasks.
 - OpenPullRequest runs after Review only. No new task definition, IAM or image: Review runs the worker's task definition.
 - Executions started before this deploy keep the old definition and go from BuildTasks to OpenPullRequest, which now refuses a work item that was never reviewed. Deploy with no execution in the build loop, or resume those afterwards.
+
+## Amendment 2026-12-06: the test deploy after the pull request
+
+M4 (add-test-deploy, ADR 0018) deploys each reviewed change to the target's `test` environment:
+- **OpenPullRequest goes to AcquireTest,** a `waitForTaskToken` worker task (`acquire-test --issue <n>`) with no timeout. It queues the work item for `test` with its token, in the ledger; the token is answered at once if `test` is free, or later by whoever frees it. Waiting costs nothing: no task runs. Its output is `{}`, so nothing it was answered with reaches the history.
+- **PrepareTest** (`prepare-test`, a worker task) merges the reviewed head into the default branch and force-pushes `test`. It exits 0, or 3 when it escalated (the head was not the reviewed one, or the merge conflicts).
+- **SynthTest and DeployTest** are two more kinds of task, each with its own task definition: the synth task (the target's build image with the entry point `synth-main.ts`, 30-minute timeout) and the deployer task (the worker image's `deployer` stage, 90-minute timeout). Their command is `--change <id>`, and they read the rest from `deploys/<change-id>/next.json` (ADR 0003). Like a build, each exits 0 once it wrote its outcome; a crash or a timeout is retried twice after 30 and 90 seconds, then the next state follows and CheckTest records the missing outcome as `no-outcome`.
+- **CheckTest** (`check-test`, a worker task) reads both outcomes and runs the smoke check. It exits 0 (deployed: Done), 22 (`WORKER_EXIT.deployAfterWait`, an infrastructure failure: WaitDeploy, 60 seconds, then PrepareTest again with the retries unused) or 3 (escalated).
+- **Done** now means the pull request is open and the change runs on `test`. The work item is `pr-open` again and keeps `test` until its issue closes.
+- **The `escalate` task frees `test`,** so a crash past its retries in any deploy state releases the environment.
+- States still pass only pointers: the issue number, the change id, exit codes and task tokens. The deploy's number, commit and log stay in the artifact store and the ledger.
+- Executions started before this deploy keep the old definition and end at Done after OpenPullRequest, undeployed.
+
+## Amendment 2026-12-07: QA after the test deploy (add-qa-explorer)
+
+- **CheckTest's exit 0 goes to QA,** not Done. QA is one more kind of task with its own task definition: the worker image's `qa` stage (ADR 0019), a 60-minute timeout. Its command is `--change <id>`, and it reads the rest from `qa/<change-id>/next.json` (ADR 0003). Like a build, it exits 0 once it wrote its outcome; a crash or a timeout is retried twice after 30 and 90 seconds, then CheckQA records the missing outcome as `no-outcome`.
+- **CheckQA** (`check-qa --issue <n>`) is a `waitForTaskToken` worker task with a one-hour timeout, as Review is, since a fix round answers task ids: `{ exitCode, tasks }`. It routes on:
+  - 0, a clean report: Done. The work item is `pr-open` and keeps `test`.
+  - 23 (`WORKER_EXIT.qaRetry`), a failed QA attempt or a first failed sign-in: QA again, on the next attempt's input, with the retries unused.
+  - 14, a report labelled `bug`: BuildTasks on the reopened tasks, then Review, OpenPullRequest (which reuses the pull request) and AcquireTest, which the holder of `test` passes at once.
+  - 22, a report labelled `infra`, the first in its round: WaitDeploy, then PrepareTest.
+  - 3, escalated, with `test` freed: Escalated. Any other answer or a failure of the task: Escalate, with no retry.
+- **Done** now means the change passed QA on `test` as well.
+- States still pass only pointers: the issue number, the change id, task ids, exit codes and task tokens. The QA report, its findings and screenshots stay in the artifact store and the ledger; CheckQA's output keeps only `exitCode`, and its tasks only on exit 14.
+- Executions started before this deploy keep the old definition and end at Done after CheckTest, without QA.
+
+## Amendment 2026-12-12: acceptance and release (add-acceptance-release)
+
+- **CheckQA's exit 0 goes to AwaitAcceptance,** not Done, which is gone. AwaitAcceptance (`await-acceptance --issue <n>`) is a `waitForTaskToken` worker task with no timeout, like the other approvals (an approval of kind `acceptance`, ADR 0020). Its output is `{ decision }`, `approve` or `revise`, whatever the worker sent. AcceptanceDecision routes on it: `revise` to Triage with the retries unused, anything else to Archive. A merge by hand at acceptance answers `approve`.
+- **Triage** (`triage --issue <n>`) is a `waitForTaskToken` worker task with a one-hour timeout, as Review is, and answers `{ exitCode, tasks }`. 14 goes to BuildTasks on the reopened tasks, then Review, OpenPullRequest, AcquireTest (which the holder of `test` passes at once), the test deploy, QA and AwaitAcceptance again. 3 goes to Escalated. Any other answer, or a failure of the task, goes to Escalate with no retry.
+- **Release** is a chain of worker states, each with the usual crash retries and Escalate:
+  - Archive: 0 to Merge.
+  - Merge: 0 to PrepareProd, and 24 (`WORKER_EXIT.mergeAfterWait`, new) to WaitMerge, a 60-second Wait, then Merge again with the retries unused.
+  - PrepareProd: 0 to SynthProd.
+  - SynthProd and DeployProd: the synth and deployer task definitions, with the same command (`--change <id>`), timeouts and crash retries as SynthTest and DeployTest. They read `next.json`, whose deploy input names `environment: prod`.
+  - CheckProd: 0 to Released, a Succeed state.
+  - 3 from any of them goes to Escalated. CheckProd has no exit 22 route: a failed production deploy is never deployed again by the execution.
+- **AcquireRelease** is a second state on AcquireTest's worker command (`acquire-test --issue <n>`), which accepts a `releasing` work item and deploys nothing to `test`. It is a `waitForTaskToken` task with no timeout, then Archive. It is reached only from Adopt's new entry `release`. Adopt's other new entry, `acceptance`, goes to Review.
+- **A merge by hand outside acceptance** starts a resumed execution (`{ issueNumber, resume: true }`) named `issue-<n>-release-<pr>`, which the `command` task starts after stopping a running one. A pull request closed unmerged has no route: the `command` task stops the execution, as `/abort` does.
+- States still pass only pointers. The owner's acceptance comment, the reviewer's mapping, the merge commit and the production deploy's log stay in the ledger, the forge and the artifact store.
+- Executions started before this deploy keep the old definition and end at Done after CheckQA, with the work item `pr-open` and holding `test`. Merging such a pull request starts a release execution on the new definition, as any merge by hand outside acceptance does.

@@ -1,0 +1,55 @@
+# The QA explorer (docs/m4-review-preview-qa-release.md, section 5; add-qa-explorer): exercises a
+# deployed change's scenarios in a browser on the target's test environment, on two viewports, and
+# reports what a user can see. It never sees the diff or the code, and writes no file: its
+# screenshots are written by the browser servers into folders the QA task gives them.
+name: qa-explorer
+model: claude-sonnet-5-5
+# Only in the QA container (ADR 0019): the browser runs agent-written JavaScript, without its own
+# sandbox, so it runs where there is nothing to steal but the model credential and a test login.
+runsIn: qa
+# Read only, for its input folder. No Bash, Edit, Write, WebFetch or Agent.
+tools: [Read]
+# The browser servers the QA task starts, one per viewport. Their tools are named
+# mcp__<server>__<tool>.
+mcpServers: [desktop, mobile]
+# Each browser tool pre-approved by name on both servers (design.md, decision 12); under dontAsk
+# every other tool of the servers is denied. Never browser_evaluate, browser_run_code_unsafe,
+# browser_network_request(s), browser_get_config or a tool that saves the storage state: the
+# runner denies those whatever this list says, and the loader refuses them here.
+allow:
+  - Read
+  - mcp__desktop__browser_navigate
+  - mcp__desktop__browser_navigate_back
+  - mcp__desktop__browser_snapshot
+  - mcp__desktop__browser_click
+  - mcp__desktop__browser_type
+  - mcp__desktop__browser_fill_form
+  - mcp__desktop__browser_select_option
+  - mcp__desktop__browser_hover
+  - mcp__desktop__browser_press_key
+  - mcp__desktop__browser_wait_for
+  - mcp__desktop__browser_take_screenshot
+  - mcp__desktop__browser_file_upload
+  - mcp__desktop__browser_handle_dialog
+  - mcp__mobile__browser_navigate
+  - mcp__mobile__browser_navigate_back
+  - mcp__mobile__browser_snapshot
+  - mcp__mobile__browser_click
+  - mcp__mobile__browser_type
+  - mcp__mobile__browser_fill_form
+  - mcp__mobile__browser_select_option
+  - mcp__mobile__browser_hover
+  - mcp__mobile__browser_press_key
+  - mcp__mobile__browser_wait_for
+  - mcp__mobile__browser_take_screenshot
+  - mcp__mobile__browser_file_upload
+  - mcp__mobile__browser_handle_dialog
+# Read-only: no file of its own.
+writable: []
+skills: []
+# D9: the only place these limits are set. Raise a line here when an escalation names it. If two
+# viewports need more than this, the fallback is one session per viewport (design.md, D9).
+maxTurns: 60
+maxBudgetUsd: 1.5
+resultSchema: qa-report
+authMode: subscription

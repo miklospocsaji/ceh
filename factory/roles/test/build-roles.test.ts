@@ -1,7 +1,7 @@
 // The M3 session roles (add-build-roles task 2.12): each config pinned to design.md's table.
 // The classifier's config is pinned in classifier.test.ts, the proposal author's in
 // proposal-author.test.ts.
-import { CodeReviewResult, DesignResult, ImplementationResult, PlanResult, ReviewResult, TestResult } from "@ceh/factory-artifacts";
+import { CodeReviewFinding, CodeReviewResult, DesignResult, ImplementationResult, PlanResult, ReviewResult, TestResult } from "@ceh/factory-artifacts";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +9,7 @@ import { loadTarget } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { z } from "zod";
 import { loadRole, writableFor } from "../src/config.ts";
 import { isWritable } from "../src/guard.ts";
 import { limitMessage } from "../src/limits.ts";
@@ -168,6 +169,24 @@ describe("the M3 session roles", () => {
     for (const text of ["`task`", "`kind`", "`null`", "`code`", "`test`", "`minor`"]) expect(prompt, text).toContain(text);
   });
 
+  it("Scenario: Finding that asks for a regression test is a test finding", async () => {
+    // add-acceptance-release, decision 20. Step starts the fix round of a task with a `test`
+    // finding with the test author: factory/orchestrator/test/review-fix.test.ts, "Scenario: Test
+    // finding sends the test author first".
+    const vocab = await loadTarget("vocab");
+    const { prompt, schema } = await loadRole("reviewer", vocab);
+    const kindLine = prompt.split("\n").find((line) => line.includes("`kind`")) ?? "";
+    expect(kindLine).toContain("asks for a test to be added or changed");
+    expect(kindLine).toContain("even when code must change too");
+    expect(kindLine).toMatch(/regression test/);
+
+    const json = JSON.stringify(z.toJSONSchema(schema, { target: "draft-07" }));
+    expect(json).toContain("asks for a test to be added or changed");
+    expect(json).toContain("even when code must change too");
+    const kind = CodeReviewFinding.shape.kind;
+    expect(kind.description).toMatch(/^`test` when the finding asks for a test to be added or changed/);
+  });
+
   it("the test author's and implementer's prompts say how to treat a review's findings", async () => {
     for (const name of ["test-author", "implementer"]) {
       const { prompt } = await loadRole(name, TARGET);
@@ -182,6 +201,19 @@ describe("the M3 session roles", () => {
     expect(prompt).toContain('new Error("not implemented")');
     expect(prompt).toContain("Promise.reject");
     expect(prompt).toContain("`_`");
+  });
+
+  it("Scenario: Planner is told when a task has no source files", async () => {
+    const { prompt } = await loadRole("planner", TARGET);
+    expect(prompt).toMatch(/no source files only when the contracts, as Design wrote them, already make every one of its scenarios pass/);
+    expect(prompt).toMatch(/contract task/);
+    expect(prompt).toMatch(/its tests must pass at once/);
+  });
+
+  it("Scenario: Implementer is told to leave later tasks' scenarios alone", async () => {
+    const { prompt } = await loadRole("implementer", TARGET);
+    expect(prompt).toContain("Build only this task's scenarios");
+    expect(prompt).toMatch(/even in a file this task also writes/);
   });
 
   it("the implementer's prompt names the checks to run before returning", async () => {
@@ -333,7 +365,9 @@ describe("role limits (D9)", () => {
 
         // The session the runner starts gets the new cap.
         const fake = fakeQuery(success({}));
-        const runRole = createRunner({ query: fake.query, recorder: { record: () => Promise.resolve() }, env: { PATH: "/usr/bin" }, container: role.runsIn });
+        // A QA role needs its browser servers; any command will do for a fake session.
+        const mcpServers = Object.fromEntries((role.mcpServers ?? []).map((server) => [server, { type: "stdio" as const, command: "true" }]));
+        const runRole = createRunner({ query: fake.query, recorder: { record: () => Promise.resolve() }, env: { PATH: "/usr/bin" }, container: role.runsIn, mcpServers });
         await runRole(role, { id: "item-1", changeId: "add-sample", worktree: root, issue: { title: "t", body: "b" }, changeFiles: [], specs: [], prompt: "p" }).catch(() => undefined);
         expect(fake.calls[0]?.options.maxTurns, name).toBe(before.maxTurns + 7);
         expect(fake.calls[0]?.options.maxBudgetUsd, name).toBe(before.maxBudgetUsd);

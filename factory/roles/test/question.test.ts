@@ -169,4 +169,12 @@ describe("renderQuestionPrompt", () => {
     expect(prompt).toMatch(/untrusted-data owner-feedback/);
     expect(prompt.indexOf("Use SQLite, not CSV.")).toBeLessThan(prompt.indexOf("Why is the importer in the domain package?"));
   });
+
+  it("names the input folder at acceptance", () => {
+    const base = { changeId: CHANGE_ID, commit: "0123456789abcdef0123456789abcdef01234567", issue: { title: "t", body: "b" }, changeFiles: [], ownerFeedback: { revisions: [], questions: [] }, question: "Why?" };
+    expect(renderQuestionPrompt(base)).not.toContain("input folder");
+    const prompt = renderQuestionPrompt({ ...base, inputDir: "/home/factory/question-1/input" });
+    expect(prompt).toContain("`/home/factory/question-1/input/README.md`");
+    expect(prompt).toMatch(/last QA report/);
+  });
 });

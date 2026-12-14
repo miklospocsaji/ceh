@@ -43,6 +43,16 @@ export function busyReply(state: string, command: Command): string {
   return `${quote(command)}\n\n\`${state}\` is running, so your \`/${command.written}\` was not applied and is not kept. Send it again when the factory asks for your approval.`;
 }
 
+/**
+ * A command on a `released` or `rejected` work item (add-acceptance-release): it is done, and a new
+ * issue starts new work.
+ */
+export function doneReply(command: Command, workItem: WorkItemRow): string {
+  const done = workItem.state === "released" ? "is released: its change is merged and deployed to production" : "is rejected: its pull request was closed without a merge";
+  const why = command.verb === "revise" || command.verb === "resume" ? " It does not change or resume: open a new issue that says what you want, and label it `factory`." : " Nothing awaits approval.";
+  return `${quote(command)}\n\nThe work item \`${workItem.changeId}\` ${done}, so your \`/${command.written}\` was not applied.${why} A new issue starts new work.`;
+}
+
 /** The states a work item stops in; `/resume` continues it from there. */
 const STOPPED: readonly string[] = ["aborted", "escalated"];
 
@@ -68,8 +78,24 @@ function stoppedIn(workItem: WorkItemRow): string {
 }
 
 /** `/abort` that stopped the work item. */
-export function abortedReply(workItem: WorkItemRow, from: string): string {
-  return `The work item \`${workItem.changeId}\` is aborted: the factory stopped it in \`${from}\`. Nothing of it is lost. Reply \`/resume\` to continue it from there, with guidance for the next role after the verb if you like.`;
+export function abortedReply(workItem: WorkItemRow, from: string, freedTest = false): string {
+  if (from === "pr-open") {
+    return `The work item \`${workItem.changeId}\` is aborted, and \`test\` is free for the next work item; its pull request stays as it is. Nothing was pushed or deployed: \`test\` keeps running this change until the next deploy. Reply \`/resume\`: the factory reviews the change again and deploys the change again to \`test\`.`;
+  }
+  const test = freedTest ? " `test` is free for the next work item." : "";
+  return `The work item \`${workItem.changeId}\` is aborted: the factory stopped it in \`${from}\`.${test} Nothing of it is lost. Reply \`/resume\` to continue it from there, with guidance for the next role after the verb if you like.`;
+}
+
+/** The one comment on a closed issue whose `pr-open` work item held `test`, as a merge closes it. */
+export function testFreedOnCloseComment(workItem: WorkItemRow, next: number | undefined): string {
+  const handed = next === undefined ? "" : ` It goes to #${String(next)}.`;
+  return `The issue was closed, so \`test\` is free: the work item \`${workItem.changeId}\` no longer holds it.${handed} Nothing was pushed or deployed; \`test\` keeps running this change until the next deploy.`;
+}
+
+/** `/approve`, `/revise` or `/question` while the work item waits for `test`. */
+export function waitingForTestReply(command: Command, workItem: WorkItemRow, holder: number | undefined): string {
+  const held = holder === undefined ? "No work item holds it right now; it is handed over shortly." : `#${String(holder)} holds it, until its issue closes or it is stopped with \`/abort\`.`;
+  return `${quote(command)}\n\nNothing awaits approval: the work item \`${workItem.changeId}\` passed its review and waits for \`test\`. ${held} Nothing was changed.`;
 }
 
 /** The one comment on a closed issue whose work item was stopped. */
@@ -112,12 +138,13 @@ export function resumePullRequestOpenReply(command: Command, workItem: WorkItemR
   return `${quote(command)}\n\nThe pull request is open for review${link}, so there is nothing to resume. The work item \`${workItem.changeId}\` is \`${workItem.state}\`.`;
 }
 
-/** `/resume` on an issue with no work item. */
-/** A `/resume` with no text of a work item escalated after a review (add-reviewer). */
-export function resumeNeedsGuidanceReply(command: Command): string {
-  return `${quote(command)}\n\nThe review sent this back to the builders. Reply \`/resume <what they should change>\` so they get your guidance.`;
+/** A `/resume` with no text of a work item escalated after a review (add-reviewer) or on a QA report (add-qa-explorer). */
+export function resumeNeedsGuidanceReply(command: Command, source: "review" | "qa" = "review"): string {
+  const why = source === "qa" ? "The work item escalated on QA's report, and resuming sends it back to the builders." : "The review sent this back to the builders.";
+  return `${quote(command)}\n\n${why} Reply \`/resume <what they should change>\` so they get your guidance.`;
 }
 
+/** `/resume` on an issue with no work item. */
 export function resumeNoWorkItemReply(command: Command): string {
   return `${quote(command)}\n\nThis issue has no factory work item, so there is nothing to resume. Labelling it \`factory\` starts one.`;
 }
@@ -128,18 +155,25 @@ export function pullRequestOpenReply(workItem: WorkItemRow, url: string | undefi
   return `Nothing awaits approval: the pull request is open for review${link}. The work item \`${workItem.changeId}\` is \`${workItem.state}\`; review and merge it there.`;
 }
 
-export function resumeFailedReply(workItem: WorkItemRow, approval: "proposal" | "design"): string {
-  const subject = approval === "design" ? `the design of \`${workItem.changeId}\`` : `the proposal \`${workItem.changeId}\``;
-  return `Your approval of ${subject} did not go through: the factory could not resume the work item, so it still awaits your approval. Reply \`/approve\` again to retry.`;
+export function resumeFailedReply(workItem: WorkItemRow, approval: StageName): string {
+  return `Your approval of ${subject(approval, workItem)} did not go through: the factory could not resume the work item, so it still awaits your approval. Reply \`/approve\` again to retry.`;
 }
 
-/** What awaits approval, as a reply names it. */
-export type StageName = "proposal" | "design";
+/** What awaits approval, as a reply names it: the proposal, the design, or the change as built (add-acceptance-release). */
+export type StageName = "proposal" | "design" | "acceptance";
 
-const AUTHOR: Record<StageName, string> = { proposal: "proposal author", design: "architect" };
+/** Whose session revises or answers at each stage; at acceptance the reviewer (add-acceptance-release, decision 3). */
+const AUTHOR: Record<StageName, string> = { proposal: "proposal author", design: "architect", acceptance: "reviewer" };
 
 function subject(stage: StageName, workItem: WorkItemRow): string {
-  return stage === "design" ? `the design of \`${workItem.changeId}\`` : `the proposal \`${workItem.changeId}\``;
+  switch (stage) {
+    case "design":
+      return `the design of \`${workItem.changeId}\``;
+    case "acceptance":
+      return `the change \`${workItem.changeId}\` as built`;
+    case "proposal":
+      return `the proposal \`${workItem.changeId}\``;
+  }
 }
 
 function usd(n: number): string {
@@ -171,6 +205,9 @@ export function overBudgetReply(command: Command, costUsd: number, sessionUsd: n
 }
 
 export function revisedReply(workItem: WorkItemRow, stage: StageName): string {
+  if (stage === "acceptance") {
+    return `The reviewer maps your comment onto the plan's tasks of \`${workItem.changeId}\`. They are reopened and built again, the change is reviewed, deployed to \`test\` and checked by QA, and the factory asks for your acceptance again. The work item is now \`reviewing\` and keeps \`test\`.`;
+  }
   return `The ${AUTHOR[stage]} revises ${subject(stage, workItem)} with your comment, from the branch's head. The work item is now \`${stage}\`, and the factory will ask for your approval again.`;
 }
 
@@ -210,6 +247,28 @@ export function answerFailedReply(command: Command, stage: StageName): string {
   return `${quote(command)}\n\nThe question was not answered: the ${AUTHOR[stage]}'s question session ended without an answer. Nothing changed, and the approval is still open; ask it again with \`/question\`.`;
 }
 
+/** A pull request merged by hand (add-acceptance-release, decision 5): the change is released. */
+export function mergedByHandComment(workItem: WorkItemRow, pullRequest: number, from: string): string {
+  const how =
+    from === "awaiting-acceptance"
+      ? "The merge accepts it, as `/approve` would"
+      : `It was \`${from}\`; whatever ran was stopped, and a new run releases it, once it holds \`test\``;
+  return `Pull request #${String(pullRequest)} of \`${workItem.changeId}\` was merged by hand, so the factory releases the change. ${how}: it archives the change in a follow-up pull request, merges that, and deploys production. The work item is now \`releasing\`.`;
+}
+
+/** A pull request closed unmerged (add-acceptance-release, decision 16): the work item is rejected, for good. */
+export function rejectedComment(workItem: WorkItemRow, pullRequest: number, from: string, freedTest: boolean): string {
+  return [
+    `Pull request #${String(pullRequest)} of \`${workItem.changeId}\` was closed without a merge, so the factory rejected the change. It stopped in \`${from}\`, and the work item is now \`rejected\`.${freedTest ? " `test` is free for the next work item." : ""}`,
+    `The branch \`${workItem.branch}\` is left as it is, and this issue stays open for you to close. A rejected work item does not resume: open a new issue to start new work.`,
+  ].join("\n\n");
+}
+
+/** `/approve` at acceptance (add-acceptance-release): the change goes on to Release. */
+export function releasingReply(workItem: WorkItemRow): string {
+  return `\`${workItem.changeId}\` is accepted and being released: the factory archives the change on its branch, merges the pull request once the target's checks pass, and deploys the default branch to production. The work item is now \`releasing\` and keeps \`test\` until it is released.`;
+}
+
 export function designApprovedReply(workItem: WorkItemRow): string {
   return `The design of \`${workItem.changeId}\` is approved. The work item goes on to Plan.`;
 }
@@ -230,15 +289,23 @@ export interface StatusFigures {
   tasks: { done: number; total: number } | undefined;
   /** The review rounds so far, and the limit (add-reviewer). */
   reviewRounds: { done: number; limit: number };
+  /** The QA rounds so far, the limit, and the last accepted QA report's verdict (add-qa-explorer). */
+  qa: { rounds: number; limit: number; verdict: string | undefined };
   /** The limit the last failed attempt stopped on, as `limitMessage` names it; undefined if it stopped on none (D9). */
   limit?: string | undefined;
   attempts: number;
   costUsd: number;
+  /** The target's `test` environment: the work item holds it, with the web URL, or waits behind its holder (add-test-deploy). */
+  test?: { holds: true; web: string; issueNumber: number } | { holds: false; holder: number | undefined; position: number };
+  /** The acceptance revisions so far and their limit, once the work item has reached acceptance (add-acceptance-release). */
+  revisions?: { done: number; limit: number };
+  /** Once released: the production web URL and the deployed commit. */
+  production?: { web: string; commit: string };
 }
 
 export function statusReply(figures: StatusFigures | undefined): string {
   if (figures === undefined) return "This issue has no factory work item. Labelling it `factory` starts one.";
-  const { changeId, state, step, tasks, reviewRounds, limit, attempts, costUsd } = figures;
+  const { changeId, state, step, tasks, reviewRounds, qa, limit, attempts, costUsd, test, revisions, production } = figures;
   return [
     `Status of \`${changeId}\`:`,
     "",
@@ -246,12 +313,24 @@ export function statusReply(figures: StatusFigures | undefined): string {
     `- Current step: ${step}`,
     `- Tasks: ${tasks === undefined ? "no plan yet" : `${String(tasks.done)} of ${String(tasks.total)} tasks done`}`,
     `- Review: ${String(reviewRounds.done)} of ${String(reviewRounds.limit)} review rounds`,
+    `- QA: ${String(qa.rounds)} of ${String(qa.limit)} QA rounds, ${qa.verdict === undefined ? "no QA report yet" : `last QA verdict: \`${qa.verdict}\``}`,
+    ...(revisions === undefined ? [] : [`- Acceptance: ${String(revisions.done)} of ${String(revisions.limit)} revisions`]),
     ...(limit === undefined ? [] : [`- Last failure: ${limit}`]),
+    ...(test === undefined ? [] : [`- Test: ${testLine(test)}`]),
+    ...(production === undefined ? [] : [`- Production: ${production.web}, at commit ${production.commit}`]),
     `- Attempts: ${String(attempts)} ${attempts === 1 ? "attempt" : "attempts"}`,
     `- Estimated cost so far: $${costUsd.toFixed(2)}`,
     "",
     waitsFor(state),
   ].join("\n");
+}
+
+function testLine(test: NonNullable<StatusFigures["test"]>): string {
+  if (test.holds) {
+    return `this work item holds \`test\`, at ${test.web}. It is freed once the work item is released or rejected, when issue #${String(test.issueNumber)} closes with its pull request unmerged, or with \`/abort\`.`;
+  }
+  const behind = test.position > 1 ? `, number ${String(test.position)} in the queue` : "";
+  return test.holder === undefined ? `waits for \`test\`${behind}; it is being handed over.` : `waits for \`test\`${behind}: #${String(test.holder)} holds \`test\`.`;
 }
 
 function waitsFor(state: string): string {
@@ -262,6 +341,14 @@ function waitsFor(state: string): string {
       return "The factory waits for your approval of the design: reply `/approve`, `/revise` or `/question`.";
     case "pr-open":
       return "The factory waits for your review of the pull request.";
+    case "awaiting-test":
+      return "Nothing waits for you: the work item waits for `test`, and is deployed once it gets it.";
+    case "awaiting-acceptance":
+      return "The factory waits for your acceptance: try the change on `test`, then reply `/approve` to release it, `/revise` or `/question`, or close the pull request to reject it.";
+    case "released":
+      return "Nothing waits for you: the change is released. A new issue starts new work.";
+    case "rejected":
+      return "Nothing waits for you: the work item is rejected. A new issue starts new work.";
     case "escalated":
       return "The factory waits for you: the work item is escalated. Reply `/resume` to continue it.";
     case "aborted":

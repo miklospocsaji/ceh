@@ -125,6 +125,16 @@ describe("renderTaskPrompt", () => {
     changeFiles: [{ path: "openspec/changes/add-sample/design.md", content: "# Design\n" }],
   };
 
+  it("Scenario: Test author is told its contract tests must pass", () => {
+    const prompt = renderTaskPrompt({ ...task, task: { ...task.task, files: [] } });
+    expect(prompt).toMatch(/^## A contract task$/m);
+    expect(prompt).toContain("The contracts already make this task's scenarios pass");
+    expect(prompt).toContain("must pass now, not fail first");
+    expect(prompt).toContain("Write no stub");
+    // Only for a task with no source files.
+    expect(renderTaskPrompt(task)).not.toContain("## A contract task");
+  });
+
   it("names the change and the task, with its scenarios, files and tests, and holds the change folder", () => {
     const prompt = renderTaskPrompt(task);
     for (const text of ["add-sample", "1.2", "Count the words", "Words are counted", "app/domain/src/count.ts", "app/domain/test/count.test.ts", "openspec/changes/add-sample/design.md", "# Design"]) {
@@ -149,6 +159,24 @@ describe("renderTaskPrompt", () => {
     expect(retry).toMatch(/^## Findings of a review of the change as built$/m);
     expect(retry).toMatch(/^## Retry evidence$/m);
     expect(renderTaskPrompt(task)).not.toContain("Findings of a review");
+  });
+
+  it("Scenario: QA findings reach the implementer", () => {
+    // Step gives the build input this task's failed scenarios and findings only; the prompt shows them fenced.
+    const qaFindings = {
+      scenarios: [{ scenario: "Words are counted", viewport: "mobile", status: "fail", note: `Tapping Count does nothing. ${INJECTION}` }],
+      findings: [{ severity: "major", location: "/count, the Count button", summary: "No tap handler on mobile.", scenario: "Words are counted" }],
+    } as const;
+    const prompt = renderTaskPrompt({ ...task, qaFindings });
+    const { fences, outside } = parse(prompt);
+    expect(prompt).toMatch(/^## Findings of a QA run of the change as deployed$/m);
+    expect(outside).toMatch(/agent-written code/);
+    expect(outside).not.toContain(INJECTION);
+    expect(outside).not.toContain("Tapping Count does nothing.");
+    const holding = untrusted(fences).filter((fence) => fence.content.includes("Tapping Count does nothing."));
+    expect(holding).toHaveLength(1);
+    for (const text of ["Words are counted", "mobile", "fail", "No tap handler on mobile.", "/count, the Count button"]) expect(holding[0]?.content).toContain(text);
+    expect(renderTaskPrompt(task)).not.toContain("Findings of a QA run");
   });
 
   it("fences the retry evidence as untrusted data, on retries only", () => {

@@ -47,15 +47,28 @@ The Proposal state SHALL run the proposal-author role on the work item's branch,
 - **THEN** the work item is not escalated, and attempt 5 runs with the validation errors
 
 ### Requirement: Run stops at the requested state
-A local run SHALL stop at the requested point: `--until proposal` after a valid proposal is pushed, `--until design` after the design is accepted, `--until plan` after the plan is stored, `--until pr` after the pull request opens. It SHALL stop at any open approval, which `pnpm factory approve --issue <n>` closes. After Proposal, it SHALL post a summary comment (why, what changes, affected capabilities, complexity, open questions) and leave the work item `awaiting-proposal-approval`.
+A local run SHALL stop at the requested point:
+- `--until proposal` after a valid proposal is pushed
+- `--until design` after the design is accepted
+- `--until plan` after the plan is stored
+- `--until pr` after the build loop, Review and its fix rounds, once Review approved and the pull request opened
+
+A local run SHALL never go past that point. It SHALL stop at any open approval, which `pnpm factory approve --issue <n>` closes.
+
+#### Scenario: Local run reaches the pull request
+- **WHEN** the owner runs `pnpm factory approve --issue 12` for a `small` work item awaiting proposal approval, then `pnpm factory run --issue 12 --until pr`
+- **THEN** the plan's tasks are built in order, each is ticked in `tasks.md`, the reviewer runs, a pull request is open from the change branch with the review posted on it, and the work item is `pr-open`
+
+#### Scenario: Local run fixes what the review sends back
+- **WHEN** a local run with `--until pr` gets a first review that requests changes for task 1.1, labelled `bug`, and a second that approves
+- **THEN** task 1.1 is rebuilt once, the reviewer runs twice, and the run ends with the pull request open
+
+### Requirement: Proposal posts a summary and awaits approval
+After Proposal, a local run SHALL post a summary comment (why, what changes, affected capabilities, complexity, open questions) and leave the work item `awaiting-proposal-approval`.
 
 #### Scenario: Summary comment is posted
 - **WHEN** a run with `--until proposal` completes
 - **THEN** the issue has a comment listing the change id, affected capabilities, complexity and open questions, and the work item state is `awaiting-proposal-approval`
-
-#### Scenario: Local run reaches the pull request
-- **WHEN** the owner runs `pnpm factory approve --issue 12` for a `small` work item awaiting proposal approval, then `pnpm factory run --issue 12 --until pr`
-- **THEN** the plan's tasks are built in order, each is ticked in `tasks.md`, a pull request is open from the change branch, and the work item is `pr-open`
 
 ### Requirement: Runs are resumable
 Running the factory again for an issue that already has a work item SHALL continue that work item and SHALL NOT create a second one. If the work item is already at or past the requested state, no agent SHALL run.
@@ -171,7 +184,7 @@ After a valid proposal is pushed, the execution SHALL pause in Proposal approval
 
 #### Scenario: Summary shows the cost
 - **WHEN** the summary comment is posted for a cloud run
-- **THEN** it shows the proposal's token count, estimated cost in USD and the auth mode `api-key`, and ends with "Reply `/approve`, `/revise` with your answers or the changes you want, or `/question` to ask about it."
+- **THEN** it shows the proposal's token count, estimated cost in USD and the auth mode its attempts ran in, and ends with "Reply `/approve`, `/revise` with your answers or the changes you want, or `/question` to ask about it."
 
 ### Requirement: `/approve` resumes the execution
 An owner's `/approve` command SHALL be applied by the `command` worker task, which resumes the execution with the open approval's token, for a proposal or a design approval; the confirming comment SHALL name the approval it closed. `/approve` from anyone else, or on a pull request, SHALL start nothing. With no open approval, it SHALL be answered with a comment and change nothing. If resuming fails, the approval SHALL be reopened and the issue SHALL get a comment saying so.
@@ -212,7 +225,7 @@ A role's validated result SHALL be stored in the ledger on its attempt, and a bu
 
 #### Scenario: Execution history holds no artifacts or secrets
 - **WHEN** an execution has opened its pull request
-- **THEN** no event in its history contains the proposal, design or task text, the issue body, a patch, gate output, the Anthropic API key, a GitHub token, the App's private key, the webhook secret or the ledger password
+- **THEN** no event in its history contains the proposal, design or task text, the issue body, a patch, gate output, the Anthropic API key, the Claude subscription token, a GitHub token, the App's private key, the webhook secret or the ledger password
 
 ### Requirement: The ledger accepts connections only from the worker
 The ledger SHALL have no public address and SHALL accept connections only from the worker's security group, over TLS.
@@ -265,6 +278,28 @@ For each task, in order, the build loop SHALL run the test author in the build c
 - **WHEN** the test author's tests fail to load
 - **THEN** the next test author attempt has the red gate's result in its prompt
 
+### Requirement: A contract task is built by its test author alone
+A task with no source files is a contract task: the architect's contracts already satisfy its scenarios. The build loop SHALL run only its test author, whose gates SHALL be green, covering the scenarios of the tasks done so far and its own. A failed attempt SHALL retry the test author with the gates' result, up to 3 attempts, and then escalate. No implementer SHALL run for a contract task, including when a review or a QA report reopens it.
+
+#### Scenario: Contract task is built by the test author alone
+- **WHEN** a task with no source files is built and its test author's tests pass
+- **THEN** its gates ran in green mode, no implementer attempt is opened for it, and the task is done
+
+#### Scenario: Failed contract task retries the test author
+- **WHEN** a contract task's test author fails its green gates
+- **THEN** the next attempt is the test author's, with the gates' result in its input, and the third failed attempt escalates the work item
+
+#### Scenario: Reopened contract task is rebuilt by the test author
+- **WHEN** a review reopens a contract task
+- **THEN** its next build is the test author's, with the review's findings, and no implementer runs for it
+
+### Requirement: A task an earlier task built is done with its tests
+When the test author's gates find every test of the task passing and ran the green checks (see the gates' "A task built already passes on the green gates"), its passed attempt SHALL finish the task, and no implementer SHALL run for it. Every build's input SHALL name the scenarios of the tasks done so far, the test author's included.
+
+#### Scenario: Task built already is done with its tests
+- **WHEN** a task's test author passes with gates that ran green, because an earlier task built its code
+- **THEN** no implementer attempt is opened for it, one commit holds its tests and its tick, and the task is done
+
 ### Requirement: Build outputs are re-checked before commit
 The worker SHALL apply a build's patch only if every path in it is inside the role's writable globs. A patch that fails this check SHALL fail the attempt with reason `diff-check`, and nothing from it SHALL be committed.
 
@@ -306,26 +341,41 @@ On `design-flaw`, the work item SHALL return to Design with the classifier's evi
 - **THEN** the architect runs with the evidence, the reviewer runs, the planner re-plans, tasks 1.1 and 1.2 stay ticked and are not rebuilt, and the build loop continues with the new plan's unfinished tasks
 
 ### Requirement: Passed tasks are ticked and committed
-When a task's green gate passes, the worker SHALL tick that task's line in `tasks.md` and commit it with the implementer's patch, as the App's bot, and push. A task that is already ticked SHALL be skipped by the build loop.
+When a task's green gate passes, the worker SHALL tick that task's line in `tasks.md` and commit it with the implementer's patch, as the App's bot, and push. For a contract task, or a task an earlier task built, the worker SHALL commit the tick with the test author's patch. A task that is already ticked SHALL be skipped by the build loop.
 
 #### Scenario: Task is ticked with its code
 - **WHEN** task 1.2's green gate passes
 - **THEN** one new commit on the branch holds the implementer's changes and `- [x] 1.2`, and the ledger marks task 1.2 done with that commit
 
+#### Scenario: Contract task is ticked with its tests
+- **WHEN** a contract task 1.1's test author passes its green gates
+- **THEN** one new commit on the branch holds its tests and `- [x] 1.1`, and the ledger marks task 1.1 done with that commit
+
 #### Scenario: Ticked task is not rebuilt
 - **WHEN** the build loop reaches a task that is already ticked
 - **THEN** no role runs for it, and the loop moves on
 
-### Requirement: A pull request opens when every task is done
-When every task of the plan is ticked, the worker SHALL open one pull request from the change branch to the target's default branch, or reuse the open one. Its body SHALL list the tasks, each role's tokens and estimated cost, and the issue. The issue SHALL get a comment linking it, and the work item SHALL become `pr-open`.
-
-#### Scenario: Pull request is opened once
-- **WHEN** the open-PR state runs twice for a work item whose tasks are all ticked
-- **THEN** exactly one pull request exists for the branch, its body lists the tasks and the cost, and the issue has one comment linking it
+### Requirement: A pull request opens when Review approves
+When Review has approved the change as it stands, the worker SHALL open one pull request from the change branch to the target's default branch, or reuse the open one, and the work item SHALL become `pr-open`. A work item whose latest review did not approve SHALL be refused.
 
 #### Scenario: Pull request targets the default branch
 - **WHEN** the open-PR state runs for a target whose default branch is `main`
 - **THEN** the pull request's base is `main`
+
+#### Scenario: No pull request before Review approves
+- **WHEN** the open-PR state runs for a work item whose tasks are all done but whose latest review requested changes
+- **THEN** it is refused, and no pull request is opened
+
+### Requirement: The pull request's body is kept current
+Whenever the worker opens or reuses the pull request, it SHALL write its body as the work item now stands. The body SHALL list the tasks, the review rounds, each role's tokens and estimated cost, and the issue. The issue SHALL get a comment linking the pull request only when it is created.
+
+#### Scenario: Pull request is opened once
+- **WHEN** the open-PR state runs twice for a work item whose review approved
+- **THEN** exactly one pull request exists for the branch, its body lists the tasks, the review rounds and the cost, and the issue has one comment linking it
+
+#### Scenario: Reused pull request is not announced again
+- **WHEN** a resumed work item, or one after a fix round, passes the open-PR state with its pull request open
+- **THEN** no new comment links the pull request on the issue, and the pull request's body is rewritten
 
 ### Requirement: Build sessions are recorded in the ledger
 The worker SHALL record each build attempt's SDK messages, tokens, estimated cost and auth mode from its `messages.jsonl`, exactly as a session in the worker is recorded. An attempt whose build task produced no outcome SHALL be recorded as failed with reason `no-outcome`.
@@ -335,11 +385,11 @@ The worker SHALL record each build attempt's SDK messages, tokens, estimated cos
 - **THEN** the ledger holds its messages with token counts, its estimated cost and its auth mode, and the work item's total cost includes it
 
 ### Requirement: Build tasks hold only the model credential
-The build task SHALL receive only the API key as a secret, SHALL have a task role that can only read and write `work-items/*` in the artifact bucket, and SHALL have a security group with no ingress that the ledger does not admit. The artifact bucket SHALL block public access and refuse requests without TLS.
+The build task SHALL receive only the model credential of the deployment's auth mode as a secret, SHALL have a task role that can only read and write `work-items/*` in the artifact bucket, and SHALL have a security group with no ingress that the ledger does not admit. The artifact bucket SHALL block public access and refuse requests without TLS.
 
 #### Scenario: Build task cannot reach the factory's secrets
 - **WHEN** the factory stack is synthesised
-- **THEN** the build task definition's only secret is the API key, its task role allows only `s3:GetObject` and `s3:PutObject` on `work-items/*` in the artifact bucket, and the ledger's security group has no rule for the build task's security group
+- **THEN** the build task definition's only secret is the model credential of the deployment's auth mode, its task role allows only `s3:GetObject` and `s3:PutObject` on `work-items/*` in the artifact bucket, and the ledger's security group has no rule for the build task's security group
 
 ### Requirement: Build tasks have room for their checks
 The build task SHALL have 8 GB of memory, SHALL run Node with a 4 GB heap (`NODE_OPTIONS=--max-old-space-size=4096`) so the heap does not depend on Node's estimate, and SHALL write no core dumps (a core ulimit of 0), so an aborted process cannot leave gigabytes in the clone.
@@ -445,11 +495,27 @@ Every owner command SHALL get exactly one reply comment on its issue, saying wha
 - **THEN** the issue gets one comment saying `/aprove` is an unknown command and listing the commands, and the approval stays open
 
 ### Requirement: Commands that arrive while a role runs are not kept
-An `/approve`, `/revise` or `/question` that arrives while the work item is in `intake`, `proposal`, `proposal-approved`, `design`, `design-review` or `plan` SHALL get the busy reply: "`<state>` is running, so your `/<verb>` was not applied and is not kept. Send it again when the factory asks for your approval.", quoting the command's first line. It SHALL NOT be applied later.
+An `/approve`, `/revise` or `/question` that arrives while the work item is in `intake`, `proposal`, `proposal-approved`, `design`, `design-review`, `plan`, `reviewing`, `deploying-test`, `qa` or `releasing` SHALL get the busy reply: "`<state>` is running, so your `/<verb>` was not applied and is not kept. Send it again when the factory asks for your approval.", quoting the command's first line. It SHALL NOT be applied later.
 
 #### Scenario: Command while a role runs gets the busy reply
 - **WHEN** the owner comments `/approve` while the work item is in `proposal`, and the proposal later comes to await approval
 - **THEN** the issue gets one comment saying `proposal` is running and the `/approve` was not applied and is not kept, quoting `/approve`, and the work item stays `awaiting-proposal-approval` with its approval open
+
+#### Scenario: Command while reviewing gets the busy reply
+- **WHEN** the owner comments `/revise use a cookie` while the work item is `reviewing`
+- **THEN** the issue gets one comment saying `reviewing` is running and the `/revise` was not applied and is not kept, and the review goes on unchanged
+
+#### Scenario: Command while deploying gets the busy reply
+- **WHEN** the owner comments `/approve` while the work item is `deploying-test`
+- **THEN** the issue gets one comment saying `deploying-test` is running and the `/approve` was not applied and is not kept, and the deploy goes on unchanged
+
+#### Scenario: Command during QA gets the busy reply
+- **WHEN** the owner comments `/question does it work on mobile?` while the work item is `qa`
+- **THEN** the issue gets one comment saying `qa` is running and the `/question` was not applied and is not kept, and the QA run goes on unchanged
+
+#### Scenario: Command while releasing gets the busy reply
+- **WHEN** the owner comments `/revise rename the button` while the work item is `releasing`
+- **THEN** the issue gets one comment saying `releasing` is running and the `/revise` was not applied and is not kept, and the release goes on unchanged
 
 ### Requirement: `/approve` outside an approval is answered
 `/approve` with no work item, during `build`, or for an escalated work item SHALL be answered that nothing awaits approval, naming the state, and the reply MAY add the command that applies there; with the pull request open, that the pull request is open for review, with its link. No execution SHALL change.
@@ -463,7 +529,14 @@ An `/approve`, `/revise` or `/question` that arrives while the work item is in `
 - **THEN** no execution changes, and the issue gets one comment saying the pull request is open for review, with its link
 
 ### Requirement: `/status` says where the work item stands
-`/status` SHALL reply with the work item's change id and state, its current step (for `build`, the task being built), the tasks done out of the plan's, the number of attempts, the estimated cost so far, and what the factory waits for. With no work item, it SHALL say so and that labelling the issue `factory` starts one. It SHALL change nothing but the ledger's record of the command.
+`/status` SHALL reply with:
+- the work item's change id and state
+- its current step (for `build`, the task being built; for `releasing`, the release step)
+- the tasks done out of the plan's
+- the number of attempts and the estimated cost so far
+- what the factory waits for
+
+With no work item, it SHALL say so and that labelling the issue `factory` starts one. It SHALL change nothing but the ledger's record of the command.
 
 #### Scenario: Status while awaiting approval
 - **WHEN** the owner comments `/status` while the work item awaits proposal approval after one proposal attempt that cost $0.80
@@ -476,6 +549,37 @@ An `/approve`, `/revise` or `/question` that arrives while the work item is in `
 #### Scenario: Status with no work item
 - **WHEN** the owner comments `/status` on an issue of the target that has no work item
 - **THEN** the reply says the issue has no work item and that labelling it `factory` starts one
+
+### Requirement: `/status` names the rounds, `test` and the release
+`/status` SHALL also reply with:
+- the review rounds and the QA rounds so far, each out of its limit, and the acceptance revisions out of 5
+- the verdict of the last QA report, if there is one
+- whether the work item holds `test`, with the web URL, or waits for it, with the issue that holds it
+- once released, the production web URL and commit
+
+#### Scenario: Status during review
+- **WHEN** the owner comments `/status` while the second review of a work item runs, after one fix round
+- **THEN** the reply names the state `reviewing`, 1 of 2 review rounds, and that nothing waits for the owner
+
+#### Scenario: Status while waiting for test
+- **WHEN** the owner comments `/status` on issue #41 while it waits for `test`, which #40 holds
+- **THEN** the reply names the state `awaiting-test` and that #40 holds `test`
+
+#### Scenario: Status while holding test
+- **WHEN** the owner comments `/status` on an issue whose work item is `pr-open` and holds `test`
+- **THEN** the reply names the state `pr-open`, that the work item holds `test`, the web URL, and how `test` is freed
+
+#### Scenario: Status during QA
+- **WHEN** the owner comments `/status` while the second QA run of a work item runs, after one QA fix round
+- **THEN** the reply names the state `qa`, 1 of 2 QA rounds, the last QA verdict `issues`, that the work item holds `test` with the web URL, and that nothing waits for the owner
+
+#### Scenario: Status at acceptance
+- **WHEN** the owner comments `/status` while the work item awaits acceptance after one acceptance revision
+- **THEN** the reply names the state `awaiting-acceptance`, 1 of 5 revisions, the last QA verdict `clean`, the web URL, and that the factory waits for the owner's acceptance
+
+#### Scenario: Status while releasing
+- **WHEN** the owner comments `/status` while the release waits for the archive commit's checks
+- **THEN** the reply names the state `releasing`, the step waiting for `check`, and that nothing waits for the owner
 
 ### Requirement: `/help` lists the commands
 `/help` SHALL reply with each command, when it applies and what it does, in one short table, in every state.
@@ -554,22 +658,30 @@ A `/revise` without text SHALL be refused with a reply. A stage SHALL take at mo
 - **THEN** the issue gets a reply saying the limit of 5 revisions is reached and suggesting a new issue, and the approval stays open
 
 #### Scenario: Revision over the budget is refused
-- **WHEN** the work item's estimated cost is $4.00, the proposal author's per-attempt budget is $1.50 and the target's budget is $5
-- **THEN** a `/revise` gets a reply naming the cost so far and the budget, and the approval stays open
+- **WHEN** the command runs in `api-key` mode, the work item's estimated cost is $4.00, the proposal author's per-attempt budget is $3.00 and the target's `api-key` budget is $5
+- **THEN** a `/revise` gets a reply naming the cost so far, the budget and `api-key`, and the approval stays open
 
 ### Requirement: Approval waits route on the owner's decision
-AwaitApproval and AwaitDesignApproval SHALL be followed by a Choice on the decision the task token was resumed with: `revise` SHALL go back to Proposal (Design), and `approve` SHALL go on to Approved (Plan). The execution history SHALL carry only the decision, never the comment's text.
+AwaitApproval, AwaitDesignApproval and AwaitAcceptance SHALL be followed by a Choice on the decision the task token was resumed with. For AwaitApproval (AwaitDesignApproval), `revise` SHALL go back to Proposal (Design), and `approve` SHALL go on to Approved (Plan). For AwaitAcceptance, `revise` SHALL go to the reviewer's mapping of the revision, and `approve`, also sent for a merge by hand, SHALL go on to Release. The execution history SHALL carry only the decision, never the comment's text.
 
 #### Scenario: Approval decision routes the execution
 - **WHEN** AwaitApproval is resumed with `{ "decision": "revise" }`, and later with `{ "decision": "approve" }`
 - **THEN** the execution enters Proposal the first time and Approved the second, and no event in its history holds the `/revise` comment's text
 
+#### Scenario: Acceptance decision routes the execution
+- **WHEN** AwaitAcceptance is resumed with `{ "decision": "revise" }`, and in the next acceptance round with `{ "decision": "approve" }`
+- **THEN** the execution enters the reviewer's mapping of the revision the first time and Release the second, and no event in its history holds the `/revise` comment's text
+
 ### Requirement: Approvals record how they were closed
-A closed approval SHALL record its outcome: `approved` for `/approve`, `revise` for `/revise`. Approvals closed before this change SHALL read as `approved`.
+A closed approval SHALL record its outcome: `approved` for `/approve`, `revise` for `/revise`, `aborted` for `/abort` or a closed issue, and, for an acceptance, `rejected` for a pull request closed unmerged and `merged-by-hand` for a merge by hand. Approvals closed before outcomes were recorded SHALL read as `approved`.
 
 #### Scenario: Closed approval records its outcome
 - **WHEN** a proposal is revised once and then approved
 - **THEN** the work item's first approval is closed with the outcome `revise` and the second with `approved`, both by the owner's login
+
+#### Scenario: Acceptance closed by a merge records it
+- **WHEN** the owner merges the pull request while its work item awaits acceptance
+- **THEN** the acceptance approval is closed with the outcome `merged-by-hand`
 
 ### Requirement: `/question` is answered while the approval stays open
 An owner's `/question <text>` while a proposal or design awaits approval SHALL be answered by a read-only session of that stage's author in the `command` task, on a fresh clone of the branch head. The execution and the approval SHALL be left as they are. The reply SHALL hold the answer and name the commit it read.
@@ -587,7 +699,7 @@ An owner's `/question <text>` while a proposal or design awaits approval SHALL b
 - **THEN** the branch is unchanged, nothing is committed or pushed, and the answer points to `/revise`
 
 ### Requirement: Questions are limited and one at a time
-A `/question` without text SHALL be refused. A work item SHALL answer one question at a time: a `/question` while another is being answered SHALL get the busy reply. A stage SHALL take at most 10 questions, and a `/question` SHALL be refused when the work item's cost so far plus $0.30 exceeds the target's budget. A failed answer SHALL be a failed attempt with a reply to ask again.
+A `/question` without text SHALL be refused. A work item SHALL answer one question at a time: a `/question` while another is being answered SHALL get the busy reply. A stage SHALL take at most 10 questions, and a `/question` SHALL be refused when the work item's cost so far plus the question session's budget exceeds the target's. A failed answer SHALL be a failed attempt with a reply to ask again.
 
 #### Scenario: Question without text is refused
 - **WHEN** the owner comments `/question` with nothing after the verb
@@ -642,7 +754,7 @@ A revised author's attempt SHALL record the ids of the comments it was given. A 
 - **THEN** the proposal author runs again with the comment, and the run stops at the proposal approval again
 
 ### Requirement: `/abort` stops a running work item
-An owner's `/abort` while the work item is between `intake` and `build` SHALL stop its execution and the ECS task it runs, close its open attempts with the outcome `aborted` and its open approval with the outcome `aborted`, record the state it was in as `stopped_in`, and make it `aborted`. If the execution had already ended, the work item SHALL become `aborted` the same way. The reply SHALL say how to resume.
+An owner's `/abort` while the work item is between `intake` and `releasing`, `awaiting-acceptance` included, SHALL stop its execution and the ECS task it runs, close its open attempts with the outcome `aborted` and its open approval with the outcome `aborted`, record the state it was in as `stopped_in`, and make it `aborted`. If the execution had already ended, the work item SHALL become `aborted` the same way. The reply SHALL say how to resume.
 
 #### Scenario: Abort during the build stops the execution
 - **WHEN** the owner comments `/abort` while task 1.2 is being built
@@ -657,8 +769,27 @@ An owner's `/abort` while the work item is between `intake` and `build` SHALL st
 - **THEN** the execution is stopped, Plan's ECS task is stopped, the planner attempt is closed `aborted`, and the work item is `aborted` with `stopped_in` = `plan`
 
 #### Scenario: Abort with nothing running is answered
-- **WHEN** the owner comments `/abort` on an issue whose work item is `aborted`, `escalated` or `pr-open`, or that has no work item
+- **WHEN** the owner comments `/abort` on an issue whose work item is `aborted`, `escalated`, `released`, `rejected` or `pr-open` and does not hold `test`, or that has no work item
 - **THEN** nothing changes, and the issue gets one reply saying nothing runs
+
+### Requirement: `/abort` frees `test`
+An owner's `/abort` SHALL make a work item in any state that holds `test` `aborted`, the same way. Aborting SHALL free `test`, or take the work item out of its queue.
+
+#### Scenario: Abort during a deploy frees test
+- **WHEN** the owner comments `/abort` while the deployer task of issue #40 runs and #41 waits for `test`
+- **THEN** the execution and the deployer task are stopped, the deploy attempt is closed `aborted`, work item #40 is `aborted` with `stopped_in` = `deploying-test`, and #41 holds `test`
+
+#### Scenario: Abort with the pull request open frees test
+- **WHEN** the owner comments `/abort` on an issue whose work item is `pr-open` and holds `test`
+- **THEN** `test` is free, the work item is `aborted` with `stopped_in` = `pr-open`, the pull request stays as it is, and the reply says `test` is free and `/resume` deploys the change again
+
+#### Scenario: Abort during QA stops the QA task
+- **WHEN** the owner comments `/abort` while the QA task of issue #40 runs and #41 waits for `test`
+- **THEN** the execution and the QA task are stopped, the QA attempt is closed `aborted`, work item #40 is `aborted` with `stopped_in` = `qa`, and #41 holds `test`
+
+#### Scenario: Abort at acceptance frees test
+- **WHEN** the owner comments `/abort` while issue #40 awaits acceptance and #41 waits for `test`
+- **THEN** the execution is stopped, the acceptance approval is closed `aborted`, work item #40 is `aborted` with `stopped_in` = `awaiting-acceptance`, and #41 holds `test`
 
 ### Requirement: Aborting stops the running task
 Aborting a work item SHALL stop the worker or build task its execution is running. Step Functions stops a `.sync` task with the execution. It does not stop a `waitForTaskToken` task (Plan, Adopt), so the abort SHALL stop the execution's latest submitted ECS task itself, when no later event of the execution closed it. A task that writes after the stop SHALL NOT change the work item's state: every state update SHALL apply only from the state its writer expects.
@@ -672,18 +803,30 @@ Aborting a work item SHALL stop the worker or build task its execution is runnin
 - **THEN** the work item stays `aborted`, and the worker's state update is refused
 
 ### Requirement: `/resume` continues a stopped work item
-An owner's `/resume [guidance]` SHALL start a new execution named `issue-<n>-resume-<comment id>` with input `{ issueNumber, resume: true }`, when the work item's execution has ended, its issue is open and its pull request is not open. Otherwise it SHALL be answered and change nothing: "running" while the execution runs, refused on a closed issue, "the PR is open", or "no work item; label the issue `factory`".
+An owner's `/resume [guidance]` SHALL start a new execution named `issue-<n>-resume-<comment id>` with input `{ issueNumber, resume: true }`, when the work item's execution has ended, its issue is open or its pull request is merged, and its pull request is not open with the work item `pr-open`.
 
 #### Scenario: Resume starts a new execution
 - **WHEN** the owner comments `/resume` on an open issue whose work item is `aborted`
 - **THEN** one execution named `issue-<n>-resume-<comment id>` starts with input `{ issueNumber, resume: true }`, and the issue gets one reply saying the work item resumes
+
+#### Scenario: Resume of a merged escalated release starts it
+- **WHEN** the owner comments `/resume` on the closed issue of a work item escalated in `releasing` after its merge
+- **THEN** one execution starts and enters Release
+
+### Requirement: `/resume` that cannot continue is answered
+A `/resume` that does not start an execution SHALL be answered and change nothing:
+- "running" while the execution runs
+- refused on a closed issue whose pull request is not merged
+- "the PR is open"
+- "no work item; label the issue `factory`"
+- "done; open a new issue" for a `released` or `rejected` work item
 
 #### Scenario: Resume while running is answered
 - **WHEN** the owner comments `/resume` while the work item's execution is running
 - **THEN** no execution starts, and the issue gets a reply saying the work item is running
 
 #### Scenario: Resume on a closed issue is refused
-- **WHEN** the owner comments `/resume` on a closed issue whose work item is `aborted`
+- **WHEN** the owner comments `/resume` on a closed issue whose work item is `aborted` and whose pull request is not merged
 - **THEN** no execution starts, and the reply says to reopen the issue first
 
 #### Scenario: Resume with the pull request open is answered
@@ -694,8 +837,33 @@ An owner's `/resume [guidance]` SHALL start a new execution named `issue-<n>-res
 - **WHEN** the owner comments `/resume` on an issue of the target with no work item
 - **THEN** no execution starts, and the reply says there is no work item and that labelling the issue `factory` starts one
 
+#### Scenario: Resume after release is answered
+- **WHEN** the owner comments `/resume` on an issue whose work item is `released`
+- **THEN** no execution starts, and the reply says the work item is released and a new issue starts new work
+
+### Requirement: `/resume` into a fix round needs guidance
+For a work item escalated after a `changes-requested` review, or after a QA report that starts a fix round on resume, a `/resume` with no text SHALL be refused, changing nothing, with a reply that asks what the builders should change.
+
+#### Scenario: Resume after a review escalation needs guidance
+- **WHEN** the owner comments `/resume` with no text on a work item escalated after its review was labelled `spec-ambiguity`
+- **THEN** no execution starts, and the reply asks for the guidance the builders should get, after `/resume` on the same comment
+
+#### Scenario: Resume after a QA escalation needs guidance
+- **WHEN** the owner comments `/resume` with no text on a work item escalated after its QA report was labelled `spec-ambiguity`
+- **THEN** no execution starts, and the reply asks for the guidance the builders should get
+
 ### Requirement: A resumed execution enters where the work item stopped
-On resume, Intake SHALL adopt the work item, storing the new execution's ARN, and the execution SHALL enter the state for the work item's state, or `stopped_in`: Proposal for `intake` and `proposal`, AwaitApproval, Approved, Design for `design` and `design-review`, AwaitDesignApproval, Plan, or BuildTasks with the unfinished tasks. Every entry state SHALL accept a work item in its own state.
+On resume, Intake SHALL adopt the work item, storing the new execution's ARN. The execution SHALL enter the state for the work item's state, or `stopped_in`. Up to the build, that is:
+
+| State | Entry |
+| --- | --- |
+| `intake`, `proposal` | Proposal |
+| `awaiting-proposal-approval` | AwaitApproval |
+| `proposal-approved` | Approved |
+| `design`, `design-review` | Design |
+| `awaiting-design-approval` | AwaitDesignApproval |
+| `plan` | Plan |
+| `build` | BuildTasks, with the unfinished tasks |
 
 #### Scenario: Resume during the build skips finished tasks
 - **WHEN** a work item aborted in `build` with tasks 1.1 and 1.2 done is resumed
@@ -712,6 +880,43 @@ On resume, Intake SHALL adopt the work item, storing the new execution's ARN, an
 #### Scenario: Resume after an execution failed outside the factory
 - **WHEN** a work item is in `plan` and its execution was stopped in the AWS console, and the owner comments `/resume`
 - **THEN** a new execution starts and enters Plan, and the planner runs
+
+### Requirement: A work item stopped after its build resumes at Review
+A resumed work item whose state, or `stopped_in`, is `reviewing`, `awaiting-test`, `deploying-test`, `qa`, `awaiting-acceptance` or, as `stopped_in` only, `pr-open` SHALL enter Review. Every entry state SHALL accept a work item in its own state. A work item that stopped at or after its test deploy and before Release SHALL go through Review, reuse its open pull request, and queue for `test` like any other.
+
+#### Scenario: Resume during review runs the reviewer again
+- **WHEN** a work item aborted while `reviewing` is resumed
+- **THEN** the new execution enters Review, the open reviewer attempt is closed `aborted`, a new reviewer attempt runs, and no task is rebuilt
+
+#### Scenario: Resume after a failed deploy reviews the fix
+- **WHEN** a work item escalated in `deploying-test`, the owner pushes a fix to the change branch and comments `/resume`, and #42 holds `test` by then
+- **THEN** the new execution enters Review, the reviewer reads the new head, the open pull request is reused, and the work item waits for `test`
+
+#### Scenario: Resume after an abort in QA deploys again
+- **WHEN** a work item aborted while `qa` is resumed, with its branch head unchanged and `test` free
+- **THEN** the new execution enters Review, which reuses the approval of that head, the change is deployed to `test` again, and QA runs
+
+#### Scenario: Resume after an abort at acceptance deploys and asks again
+- **WHEN** a work item aborted while awaiting acceptance is resumed, with its branch head unchanged and `test` free
+- **THEN** the new execution enters Review, which reuses the approval of that head, the change is deployed to `test`, QA runs, and a new acceptance approval is open after a clean QA run
+
+### Requirement: An escalated review or QA report resumes as a fix round
+When the work item escalated after a `changes-requested` review, or on a QA report labelled `design-flaw` or `spec-ambiguity` or over the QA round limit, Adopt SHALL, instead of the entry for its state, start a fix round on that review's or report's findings, reopening its tasks, and enter BuildTasks with them. The `/resume` text then SHALL go to the first build role.
+
+#### Scenario: Resume after a review escalation starts a fix round
+- **WHEN** a work item escalated on its third `changes-requested` review, with findings for task 2.1, is resumed with `/resume keep the old error message`
+- **THEN** the new execution enters BuildTasks with task 2.1 reopened, the first build role for task 2.1 gets "keep the old error message" as the owner's guidance, its `review_rounds` starts again from 0, and Review runs once task 2.1 is done
+
+#### Scenario: Resume after a QA escalation starts a fix round
+- **WHEN** a work item escalated on its third QA report labelled `bug`, whose failed scenario belongs to task 1.2, is resumed with `/resume the button must also work by keyboard`
+- **THEN** the new execution enters BuildTasks with task 1.2 reopened, the first build role for task 1.2 gets the guidance and the report's findings for it, and its `qa_rounds` starts again from 0
+
+### Requirement: A release resumes where it stopped
+A resumed work item in `releasing`, or in any state with its pull request merged, SHALL enter Release, after waiting for `test`. The exception is one stopped in `releasing` with an unmerged pull request whose head is neither the accepted commit nor its archive commit: Adopt SHALL enter Review. Each Release step SHALL skip what is done already. A `released` or `rejected` work item SHALL have no entry.
+
+#### Scenario: Resume in release skips what is done
+- **WHEN** a work item escalated after its merge, at the production smoke check, is resumed
+- **THEN** the new execution waits for `test`, adds no archive commit and merges nothing, and deploys production again
 
 ### Requirement: Aborted attempts and resumes reset retry counts
 An attempt closed `aborted` SHALL NOT count toward any retry limit. Resuming an escalated work item SHALL give its escalated state a fresh set of retries, counted from the resume.
@@ -732,7 +937,7 @@ An escalation SHALL record the state the work item was in as `stopped_in`, as an
 - **THEN** the work item is `escalated` with `stopped_in` = `plan`
 
 ### Requirement: Closing the issue is the final stop
-When a work item's issue is closed, the factory SHALL stop a running execution as `/abort` does and comment once that the work item stopped. `/resume` SHALL be refused while the issue is closed, and SHALL work again once the issue is reopened.
+When a work item's issue is closed and its pull request is not merged, the factory SHALL stop a running execution as `/abort` does and comment once that the work item stopped. If the work item is `pr-open` and holds `test`, closing the issue SHALL only free `test`, with one comment. `/resume` SHALL be refused while the issue is closed and its pull request is not merged, and SHALL work again once the issue is reopened.
 
 #### Scenario: Closing the issue stops the work item
 - **WHEN** the owner closes an issue whose work item's execution is in Design
@@ -741,6 +946,17 @@ When a work item's issue is closed, the factory SHALL stop a running execution a
 #### Scenario: Reopened issue can be resumed
 - **WHEN** the owner reopens that issue and comments `/resume`
 - **THEN** a new execution starts and enters Design
+
+#### Scenario: Closing the issue while waiting for test leaves the queue
+- **WHEN** the owner closes issue #41 while its work item waits for `test`
+- **THEN** its execution is stopped, the work item is `aborted` with `stopped_in` = `awaiting-test`, and it is no longer in the queue
+
+### Requirement: Closing the issue of a merged change stops nothing
+When a work item's issue is closed, the factory SHALL first read the work item's pull request. If it is merged, closing the issue SHALL do nothing and post nothing, since the merge releases the change.
+
+#### Scenario: Issue closed by the factory's merge changes nothing
+- **WHEN** the factory's merge of #40's pull request closes issue #40 while the work item is `releasing`
+- **THEN** the `command --closed` task stops nothing, frees nothing and posts nothing, and the release goes on
 
 ### Requirement: Replies on a stopped work item point to `/resume`
 For an `aborted` or `escalated` work item, `/approve`, `/revise` and `/question` SHALL be answered that nothing awaits and that `/resume` continues the work item. During `build`, `/revise` and `/question` SHALL be answered that nothing awaits and that `/abort` or a new issue are the ways on.
@@ -777,3 +993,690 @@ A `command` task that fails before its handler runs, for example while it sets u
 #### Scenario: Command that cannot reach GitHub is logged
 - **WHEN** every request of the `command` task to GitHub fails with a network error
 - **THEN** nothing is recorded, no comment is posted, the log names the issue, the comment id and that the command was neither recorded nor answered, and the task exits 1
+
+### Requirement: Review checks the built change
+Once every task of the plan is done, the work item SHALL become `reviewing` and the reviewer SHALL run once on the change as built. Its result SHALL be recorded as an attempt in state `review`, with the review as its result and its input folder in the artifact store under `work-items/<change-id>/review/<n>/`. An approving review SHALL go on to OpenPullRequest.
+
+#### Scenario: Review runs after the last task
+- **WHEN** the last task of a plan of three is done
+- **THEN** the work item is `reviewing`, one reviewer attempt in state `review` is recorded with its review as its result, and the artifact store holds that review's input folder
+
+#### Scenario: Approving review goes on to the pull request
+- **WHEN** the reviewer approves
+- **THEN** no task is reopened, the classifier does not run, and the pull request opens
+
+### Requirement: A review counts only for the head it read
+Each reviewer attempt SHALL record the branch head it read, as `commit.txt` beside its `review.json`. A repeated or resumed Review SHALL reuse a finished review only when its commit is the branch head, or when its tasks are reopened already. Any other finished review is stale, one with no `commit.txt` included, and the reviewer SHALL run again on the head. A stale review SHALL NOT count as a failed reviewer attempt, nor as a review round unless it was routed.
+
+#### Scenario: Review of an older head is not reused
+- **WHEN** a review approved, then the owner pushes a commit to the change branch and the work item is resumed in `reviewing`
+- **THEN** the reviewer runs again on the new head, and the pull request opens only on that review's approval
+
+### Requirement: A pull request opens only on an approval of the head
+OpenPullRequest SHALL refuse an approving review whose `commit.txt` is missing or is not the branch head, and open no pull request.
+
+#### Scenario: Pull request refuses an approval of another head
+- **WHEN** the open-PR state runs for a work item whose latest review approved, but the branch head is not the commit that review read
+- **THEN** it is refused, and no pull request is opened
+
+### Requirement: Review attempts are retried with evidence
+A reviewer attempt that fails with an invalid result or an error SHALL be retried with its failure as evidence, up to 3 attempts per review, and the work item SHALL escalate after the third. A reviewer attempt stopped on its turn cap or budget SHALL escalate at once, with no retry.
+
+#### Scenario: Invalid review is retried
+- **WHEN** the reviewer's first attempt returns a finding naming task 9.9, which is not in the plan
+- **THEN** a second attempt runs with evidence naming the unknown task, and the work item stays `reviewing`
+
+#### Scenario: Reviewer stopped on a limit escalates at once
+- **WHEN** the reviewer's attempt stops on its turn cap
+- **THEN** no second attempt runs, and the work item is `escalated` with `stopped_in` `reviewing`
+
+### Requirement: Changes requested start a fix round
+On `changes-requested`, the failure classifier SHALL label the review. On `bug`, the tasks the findings name SHALL be reopened, and a finding with no task SHALL reopen the plan's last task. Each reopened task's line SHALL be unticked in `tasks.md`, in one commit by the App's bot for the round, and pushed. In the ledger the task SHALL become pending, naming the review attempt that reopened it. The issue SHALL get one comment for the round with its findings, its label and the reopened tasks.
+
+#### Scenario: Finding without a task reopens the last task
+- **WHEN** a `bug` review's only blocker finding has the task `null`, in a plan whose last task is 2.1
+- **THEN** task 2.1 is reopened, and no other task is
+
+#### Scenario: Fix round is announced on the issue
+- **WHEN** a review requests changes and is labelled `bug`
+- **THEN** the issue gets one comment listing the findings with their severity, task and kind, the label `bug`, and the reopened tasks
+
+### Requirement: Reopened tasks are rebuilt with the findings
+The build loop SHALL rebuild the reopened tasks in plan order, with the findings as evidence. A reopened task SHALL start with the test author if a finding for it is `kind: test`, and with the implementer otherwise, and its retry limits SHALL count from the reopening. No task SHALL be added to the plan. Once the reopened tasks are done, Review SHALL run again.
+
+#### Scenario: Bug finding reopens its task
+- **WHEN** a review of a plan with tasks 1.1, 1.2 and 2.1 requests changes with one major `code` finding for task 1.2, and the classifier labels it `bug`
+- **THEN** one commit unticks task 1.2 in `tasks.md`, task 1.2 is pending in the ledger, the implementer runs for it with the finding in its input, tasks 1.1 and 2.1 are not rebuilt, and Review runs again once task 1.2 is done
+
+#### Scenario: Test finding sends the test author first
+- **WHEN** a `bug` review has one `test` finding and one `code` finding for task 1.1
+- **THEN** the test author runs for task 1.1 before the implementer, and both get the findings in their input
+
+#### Scenario: Fix round adds no task
+- **WHEN** a fix round reopens tasks 1.2 and 2.1
+- **THEN** the plan in the ledger and in `tasks.md` holds the same task ids as before the review
+
+### Requirement: A review's design flaw sends the change back to Design
+On a `changes-requested` review labelled `design-flaw`, the named tasks SHALL be reopened as in a fix round, and the work item SHALL go back to Design, with the findings as the architect's evidence. It SHALL then go through its design route and Plan, which re-plans the unfinished tasks. A re-planned task that was reopened SHALL start with the test author. The flaw SHALL count toward the work item's design-flaw limit.
+
+#### Scenario: Review design flaw re-plans the reopened tasks
+- **WHEN** a `medium` change's review requests changes for task 1.2, labelled `design-flaw`, while tasks 1.1 and 1.2 are done
+- **THEN** task 1.2 is unticked, the architect runs with the findings as evidence, the design reviewer and the planner run, task 1.1 stays done and is not rebuilt, the re-planned task 1.2 starts with the test author, and Review runs once it is done
+
+#### Scenario: Review design flaw counts toward the design-flaw limit
+- **WHEN** a work item that has gone back to Design twice gets a review labelled `design-flaw`
+- **THEN** the work item escalates, and it does not go back to Design
+
+### Requirement: A review's spec ambiguity escalates
+A `changes-requested` review labelled `spec-ambiguity` SHALL escalate the work item, with `stopped_in` `reviewing`. The escalation comment SHALL hold the findings and the classifier's evidence. No task SHALL be reopened.
+
+#### Scenario: Spec ambiguity from review escalates
+- **WHEN** a review requests changes and the classifier labels it `spec-ambiguity`
+- **THEN** the work item is `escalated` with `stopped_in` `reviewing`, no task is reopened, and the issue has one comment with the findings and the classifier's evidence
+
+### Requirement: Review rounds are limited
+A work item SHALL have at most 2 review rounds, counted as `changes-requested` reviews since its start or since the last `/resume` that met it escalated, whatever their label. The count SHALL be stored as `work_items.review_rounds`. A third `changes-requested` SHALL escalate the work item with the findings, and no task SHALL be reopened.
+
+#### Scenario: Third changes-requested escalates
+- **WHEN** the reviewer requests changes a third time in one work item
+- **THEN** the work item is `escalated` with `stopped_in` `reviewing`, its `review_rounds` is 3, no task is reopened, and the escalation comment holds the third review's findings and says the round limit was reached
+
+### Requirement: The pull request carries the review
+When the pull request is opened after Review approved, the approving review SHALL be posted on it once, as one pull request review with the event `COMMENT`, whose body holds the verdict and every finding with its severity, location, task and kind, or says there are none. The pull request's body SHALL hold a review section that names the round in which Review approved, and the verdict and number of findings of each round.
+
+#### Scenario: Review is posted as a comment review
+- **WHEN** the pull request opens after an approving review with two minor findings, and OpenPullRequest runs a second time
+- **THEN** the pull request has exactly one review by the App's bot, with the event `COMMENT`, listing both findings
+
+#### Scenario: Approving review with no findings is posted
+- **WHEN** the pull request opens after an approving review with no findings
+- **THEN** the pull request has one `COMMENT` review that says the reviewer approved with no findings
+
+#### Scenario: Pull request body summarises the review rounds
+- **WHEN** the pull request opens after a first review that requested changes with three findings and a second that approved
+- **THEN** its body's review section says Review approved in round 2, and lists round 1 as `changes-requested` with 3 findings and round 2 as `approve`
+
+### Requirement: Sessions stopped on a limit name the limit
+When an escalation follows a role attempt that stopped on its turn cap or its budget, the escalation comment SHALL name the role, the limit (`maxTurns` or `maxBudgetUsd`), its value and the role's YAML file. Values SHALL be read from the loaded role. `/status` SHALL say the same for the work item's last failed attempt when it stopped on a limit.
+
+#### Scenario: Escalation names the reviewer's turn cap
+- **WHEN** the reviewer stops on its turn cap, with `maxTurns` set in `factory/roles/reviewer.yaml`
+- **THEN** the escalation comment names the role `reviewer`, the limit `maxTurns`, the value from that file and the path `factory/roles/reviewer.yaml`
+
+#### Scenario: Build escalation names the implementer's budget
+- **WHEN** a task escalates after its third implementer attempt, which stopped on its budget
+- **THEN** the escalation comment names the role `implementer`, the limit `maxBudgetUsd`, its value from `factory/roles/implementer.yaml` and the file
+
+#### Scenario: Status names the limit of the last failure
+- **WHEN** the owner comments `/status` on a work item escalated after the reviewer stopped on its budget
+- **THEN** the reply names the role `reviewer`, the limit `maxBudgetUsd` and its value
+
+### Requirement: One work item holds the test environment at a time
+Once its pull request is open, a cloud work item SHALL become `awaiting-test` and take the target's `test` environment if it is free. Otherwise it SHALL wait in a queue, in the order work items arrived, with its execution paused and no task running. At most one work item SHALL hold `test`. Work items in every earlier state SHALL go on in parallel.
+
+#### Scenario: Free test environment is taken at once
+- **WHEN** the pull request of issue #40 opens while no work item holds `test`
+- **THEN** work item #40 holds `test`, and its test deploy starts
+
+#### Scenario: Second work item waits for test
+- **WHEN** the pull request of issue #41 opens while work item #40 holds `test`
+- **THEN** work item #41 is `awaiting-test`, its execution is paused with no task running, and nothing is pushed or deployed for it
+
+#### Scenario: Two work items that arrive together do not both get test
+- **WHEN** two work items ask for the free `test` environment at the same time
+- **THEN** exactly one of them holds it, and the other is in the queue
+
+### Requirement: Waiting for test is announced
+A work item that has to wait for `test` SHALL get one comment on its issue, naming the issue that holds `test` and how it is freed.
+
+#### Scenario: Waiting work item names the holder
+- **WHEN** work item #41 starts to wait while #40 holds `test`
+- **THEN** issue #41 gets one comment that names #40 and says `test` is freed when issue #40 closes or is aborted
+
+### Requirement: The test branch is the default branch plus the change
+Before each test deploy, the worker SHALL set the target's `test` branch to the head of the default branch, merge the change branch's reviewed head into it with a merge commit by the App's bot, and force-push it. Only a work item that holds `test` SHALL push it.
+
+#### Scenario: Test branch holds only the change
+- **WHEN** work item #41 is deployed after `test` held #40's change, which was never merged
+- **THEN** the head of `test` is a merge commit whose parents are the default branch's head and #41's reviewed head, and it contains no commit of #40's change
+
+#### Scenario: Work item without test pushes nothing
+- **WHEN** the deploy preparation runs for a work item that does not hold `test`
+- **THEN** it is refused, and the `test` branch is unchanged
+
+### Requirement: Only a reviewed head is deployed
+A test deploy SHALL use the commit that the work item's approving review read. If the change branch has another head, the work item SHALL escalate, and nothing SHALL be pushed or deployed. The comment SHALL say that `/resume` has the new head reviewed.
+
+#### Scenario: Head pushed while waiting is not deployed
+- **WHEN** the owner pushes a commit to #41's change branch while #41 waits for `test`, and #41 then gets `test`
+- **THEN** the work item escalates with a comment saying the head is not reviewed, the `test` branch is unchanged, and `test` is free
+
+### Requirement: A merge conflict escalates
+When the change does not merge into the default branch, the work item SHALL escalate with the conflicting paths, and `test` SHALL stay as it was. The comment SHALL ask the owner to resolve the conflict on the change branch and reply `/resume`.
+
+#### Scenario: Conflicting paths are named
+- **WHEN** the change and the default branch both changed the same lines of `infra/src/app-stack.ts`
+- **THEN** the work item escalates with a comment that names `infra/src/app-stack.ts`, and the `test` branch is unchanged
+
+### Requirement: Synth runs with no secrets
+The target's synth command SHALL run in the target's build image, on the exact commit pushed to `test`, in a task with no model key, no GitHub token, no ledger access and no deploy credentials. The task SHALL refuse to start if its environment holds any of these. Its AWS access SHALL be limited to the files of test deploys.
+
+#### Scenario: Synth task holds no secrets
+- **WHEN** the factory stack is synthesised
+- **THEN** the synth task definition has no secret, its role can only read deploy inputs and write synth outputs in the artifact bucket and can assume no role, and the ledger does not admit its security group
+
+#### Scenario: Synth refuses a credential in its environment
+- **WHEN** the synth task starts with `ANTHROPIC_API_KEY` in its environment
+- **THEN** it exits with invalid input before it clones anything, and its error names the variable and not its value
+
+#### Scenario: Assembly comes from the pushed commit
+- **WHEN** the `test` branch moves on after a deploy was prepared for commit A
+- **THEN** the synth task synthesises commit A
+
+### Requirement: The deployer runs no repository code
+A separate task SHALL deploy the assembly with ceh's pinned CDK CLI. It SHALL have no clone, no GitHub token, no ledger access and no model key. Besides the files of test deploys, its role SHALL only be able to assume the CDK deploy role and the CDK file-publishing role of the target's account and region.
+
+#### Scenario: Deployer holds only the deploy roles
+- **WHEN** the factory stack is synthesised
+- **THEN** the deployer task definition has no secret, its role can assume exactly the two CDK roles of the target's account and region, and the ledger does not admit its security group
+
+#### Scenario: Deployer image has the pinned CDK CLI
+- **WHEN** the deployer image is built
+- **THEN** its `cdk` is the version that `infra` pins, and it holds no secret
+
+### Requirement: The deployer checks the assembly first
+Before it runs the CDK CLI, the deployer SHALL refuse an assembly with an asset made by a command, a Docker image asset, a path that leaves the assembly, a link, missing context, a nested assembly or an artifact of an unknown type. A refused assembly SHALL deploy nothing, and the deploy fails with the rule it broke.
+
+#### Scenario: Asset command is refused
+- **WHEN** an assembly's asset manifest has a file asset whose source is an `executable` command
+- **THEN** the command is not run, the CDK CLI is not started, and the deploy fails naming the asset
+
+#### Scenario: Asset outside the assembly is refused
+- **WHEN** an asset's path is `../../proc/self/environ`, or is a symbolic link to a file outside the assembly
+- **THEN** the CDK CLI is not started, and the deploy fails naming the path
+
+#### Scenario: Docker image asset is refused
+- **WHEN** an assembly's asset manifest lists a Docker image
+- **THEN** the CDK CLI is not started, and the deploy fails naming the asset
+
+#### Scenario: Assembly with missing context is refused
+- **WHEN** an assembly reports missing context
+- **THEN** the CDK CLI is not started, and the deploy fails naming the missing key
+
+### Requirement: Only the environment's listed stacks are deployed
+The assembly's stacks SHALL be exactly those the target lists for the environment the deploy's input names, `test` or `prod`, all in the target's account and region. The deployer SHALL refuse any other assembly. Only the worker SHALL write the deploy's input, so no other task can choose the environment.
+
+#### Scenario: Extra stack is refused
+- **WHEN** vocab's assembly holds `VocabApp-test` and a stack named `VocabApp-prod`
+- **THEN** nothing is deployed, and the deploy fails naming `VocabApp-prod`
+
+#### Scenario: Stack for another region is refused
+- **WHEN** vocab's assembly holds `VocabApp-test` in `us-east-1`
+- **THEN** nothing is deployed, and the deploy fails naming the region
+
+#### Scenario: Test stack in a production deploy is refused
+- **WHEN** a production deploy's assembly holds `VocabApp-test`
+- **THEN** nothing is deployed, and the deploy fails naming `VocabApp-test`
+
+### Requirement: A deploy waits for one still running
+Before it deploys, the deployer SHALL wait until none of the target's test stacks has an operation in progress, since an aborted deploy goes on in CloudFormation. If one is still in progress after 30 minutes, the deploy SHALL fail naming the stack.
+
+#### Scenario: Deploy after an abort waits for the stack
+- **WHEN** a deploy starts while `VocabApp-test` is `UPDATE_IN_PROGRESS` from an aborted one, and the stack then settles
+- **THEN** the CDK CLI starts only after the stack has settled
+
+### Requirement: The smoke check proves the deployed commit
+After a deploy, the target's smoke URL SHALL answer 200 with a JSON body whose `commit` is the commit pushed to `test`, within 2 minutes. Until then the worker SHALL keep asking. It SHALL follow no redirect, and the answer's body SHALL NOT reach a comment.
+
+#### Scenario: Smoke check passes once the new commit answers
+- **WHEN** the smoke URL answers 500 while the database wakes, then 200 with the deployed commit
+- **THEN** the smoke check passes
+
+#### Scenario: Old commit fails the smoke check
+- **WHEN** the smoke URL answers 200 with an older commit for 2 minutes
+- **THEN** the deploy fails at the smoke check, naming the expected commit
+
+### Requirement: A deployed work item keeps test until it is released or stops
+After the smoke check passes, the work item SHALL keep `test` and go to QA. After a clean QA report, the work item SHALL await the owner's acceptance and keep `test`. It SHALL keep `test` through Release until it is `released`, and SHALL free it earlier only when it is rejected, aborted or escalated. A work item that is `pr-open` and holds `test`, as one finished before acceptance existed, SHALL keep it until its issue closes or it is aborted.
+
+#### Scenario: Clean QA run keeps test for acceptance
+- **WHEN** QA of issue #40's deployed commit reports `clean`
+- **THEN** the work item is `awaiting-acceptance` and holds `test`, and the issue has the acceptance comment, with the web URL, the commit and the clean verdict
+
+#### Scenario: Factory merge keeps test until released
+- **WHEN** the factory merges the pull request of issue #40, and the merge closes the issue
+- **THEN** #40 still holds `test` while its production deploy runs
+
+### Requirement: An infrastructure failure is deployed once more
+When the synth, the deploy or the smoke check fails, the failure classifier SHALL label the failure. On `infra`, or when a task left no outcome after its crash retries, the deploy SHALL run once more from the start after a wait, and the work item keeps `test`. A second such failure SHALL escalate.
+
+#### Scenario: Infra failure deploys again after a wait
+- **WHEN** a deploy fails, the classifier labels it `infra`, and the second deploy passes
+- **THEN** the work item kept `test` throughout, it is `pr-open`, and nothing was escalated
+
+#### Scenario: Second infra failure escalates
+- **WHEN** the deploy after the wait fails again, labelled `infra`
+- **THEN** the work item escalates, and no third deploy starts
+
+### Requirement: Any other failed deploy escalates
+A failed test deploy with any other label, and a refused assembly, which is not classified, SHALL escalate the work item and reopen no task. The comment SHALL name the step that failed, the commit, the label if there is one and the end of the log, fenced. It SHALL say to push a fix to the change branch and reply `/resume`.
+
+#### Scenario: Failed deploy goes to the owner
+- **WHEN** CloudFormation refuses a change of issue #40 and the classifier labels the failure `bug`
+- **THEN** the work item is `escalated` with `stopped_in` `deploying-test`, no task is reopened, and the issue has one comment with the failed step `deploy`, the commit and the end of the log
+
+#### Scenario: Refused assembly is not deployed again
+- **WHEN** the deployer refuses an assembly
+- **THEN** the classifier does not run, the work item escalates, and the comment names the rule the assembly broke
+
+### Requirement: Test is freed without a deploy
+`test` SHALL be freed when its holder is released or rejected, when its holder is aborted, and when its holder escalates, in any state, a QA fix round's Build and Review and Release included. A holder whose issue closes SHALL free it only if its pull request is not merged; a merged one is released. A work item that stops while it waits SHALL leave the queue. Freeing `test` SHALL push and deploy nothing: the environment keeps running the last deployed change until the next deploy.
+
+#### Scenario: Merged pull request frees test
+- **WHEN** the owner merges the pull request of issue #40, whose work item is `pr-open` and holds `test`, and the merge closes the issue
+- **THEN** the change is released, and `test` is free once the work item is `released`, with nothing pushed to `test` or deployed to it
+
+#### Scenario: Escalation frees test
+- **WHEN** the work item that holds `test` escalates after a failed deploy or a crashed task
+- **THEN** `test` is free
+
+#### Scenario: Escalation in a QA fix round frees test
+- **WHEN** a task reopened by QA escalates after its third failed build while its work item holds `test`, and #41 waits
+- **THEN** the work item is `escalated` with `stopped_in` `build`, and #41 holds `test`
+
+#### Scenario: Aborted waiting work item leaves the queue
+- **WHEN** the owner aborts #41 while it waits for `test`, and `test` is freed later
+- **THEN** #41 does not get `test`, and the next work item in the queue does
+
+### Requirement: Freed test goes to the next in the queue
+When `test` is freed, the first waiting work item SHALL get it and its execution SHALL go on. A waiting work item whose execution has ended SHALL be dropped from the queue, and the next one SHALL get `test`.
+
+#### Scenario: Next work item deploys
+- **WHEN** #41 and then #42 wait for `test`, and #40 frees it
+- **THEN** #41 holds `test` and its deploy starts, and #42 still waits
+
+#### Scenario: Dead waiting execution is skipped
+- **WHEN** #41 and then #42 wait for `test`, #41's execution was stopped in the AWS console, and #40 frees `test`
+- **THEN** #42 holds `test`, and #41 is no longer in the queue
+
+### Requirement: Test deploys are recorded
+Each test deploy SHALL be recorded as one attempt in state `deploying-test`, with its files in the artifact store, the commit it deployed if it succeeded, and the step that failed if it did not. The execution's history SHALL hold no log and no assembly.
+
+#### Scenario: Failed and retried deploys are both recorded
+- **WHEN** a work item's first deploy fails at the smoke check and its second passes
+- **THEN** the ledger has two attempts in state `deploying-test`, one failed at the smoke check and one succeeded with its commit, each with its own files in the artifact store
+
+### Requirement: Commands while waiting for test are answered
+While a work item is `awaiting-test`, `/approve`, `/revise` and `/question` SHALL be answered that nothing awaits the owner and that the work item waits for `test`, naming the issue that holds it. They SHALL change nothing.
+
+#### Scenario: Approve while waiting for test is answered
+- **WHEN** the owner comments `/approve` on issue #41 while it waits for `test`, which #40 holds
+- **THEN** nothing changes, and the issue gets one reply saying nothing awaits approval and that the work item waits for `test`, held by #40
+
+### Requirement: QA runs after a good deploy
+Once the smoke check of a test deploy passes, the work item SHALL become `qa` and keep `test`, and a QA run SHALL start on the deployed commit in a QA task. The QA run SHALL get the issue, `proposal.md` and the delta specs at the reviewed head, the target's web URL, its allowed origins and its viewports. It SHALL get no diff and no code.
+
+#### Scenario: Deployed change goes to QA
+- **WHEN** the smoke check of issue #40's deploy passes
+- **THEN** the work item is `qa` and holds `test`, a QA task starts for the deployed commit, and its input holds the change's scenarios and the web URL and no diff
+
+### Requirement: QA runs in its own task with no factory credential
+The QA task SHALL hold only the model credential of the deployment's auth mode and the target's QA login. It SHALL have no GitHub token, no ledger access and no deploy credentials, and SHALL refuse to start with any of them in its environment. Its AWS access SHALL be limited to reading its QA input and writing its QA output, and the ledger SHALL NOT admit its security group.
+
+#### Scenario: QA task holds only the model credential and the QA login
+- **WHEN** the factory stack is synthesised
+- **THEN** the QA task definition's secrets are exactly the auth mode's model credential and the target's QA login, its role can only read QA inputs and write QA outputs in the artifact bucket and can assume no role, and the ledger does not admit its security group
+
+#### Scenario: QA task refuses a factory credential
+- **WHEN** the QA entry point starts with `FACTORY_GITHUB_APP_PRIVATE_KEY` or `FACTORY_DATABASE_URL` in its environment
+- **THEN** it exits with invalid input before any browser or session starts, and its output names the variable and not its value
+
+### Requirement: QA files cannot be forged by other tasks
+A QA run's input and output SHALL live under a prefix of the artifact bucket that build, synth and deployer tasks cannot write. The QA task SHALL NOT be able to write build or deploy files.
+
+#### Scenario: Build task cannot forge a QA report
+- **WHEN** the factory stack is synthesised
+- **THEN** no policy of the build, synth or deployer task allows writing under the QA prefix, and the QA task's policies allow writing only under it
+
+### Requirement: QA reports are checked before they count
+The worker SHALL accept a QA report only if it names every scenario of the change's delta specs on every viewport of the target exactly once, every screenshot it names was uploaded and is a PNG image, and its verdict matches its statuses and findings. Any other report SHALL be a failed attempt with the reason `invalid-result`.
+
+#### Scenario: Report missing a viewport is refused
+- **WHEN** a QA report lists every scenario on `desktop` and none on `mobile`
+- **THEN** the QA attempt fails with `invalid-result`, and the evidence names the missing scenarios and viewport
+
+#### Scenario: Screenshot that is not an image is refused
+- **WHEN** a QA report names a screenshot whose uploaded file is not a PNG image
+- **THEN** the QA attempt fails with `invalid-result`, and nothing of that run is published
+
+### Requirement: QA attempts are retried with evidence
+A QA attempt that fails, including one whose task left no output after the state machine's crash retries, SHALL be retried with its evidence, up to 3 attempts per QA run. A third failure, or an attempt stopped on its turn cap or budget, SHALL escalate the work item and free `test`.
+
+#### Scenario: Third failed QA attempt escalates
+- **WHEN** three QA attempts of one QA run end with an invalid report
+- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the escalation comment names the last failure
+
+#### Scenario: QA stopped on its turn cap escalates at once
+- **WHEN** the QA explorer stops on its turn cap
+- **THEN** the work item escalates without another QA attempt, and the comment names the role `qa-explorer`, the limit `maxTurns`, its value and `factory/roles/qa-explorer.yaml`
+
+### Requirement: A failed sign-in runs no session
+When the QA task's scripted sign-in fails, no QA explorer session SHALL start. The outcome SHALL be `login-failed`, naming the step that failed, with a screenshot of the page kept in the artifact store and not published. It SHALL count toward no QA attempt. It SHALL be retried once, and a second failed sign-in in the same QA run SHALL escalate the work item, naming the step, and free `test`.
+
+#### Scenario: Failed sign-in names its step
+- **WHEN** the sign-in step that fills `{password}` finds no field labelled `Password`
+- **THEN** no session starts and no model cost is recorded, and the QA outcome is `login-failed` naming that step
+
+#### Scenario: Second failed sign-in escalates
+- **WHEN** the retried sign-in fails at the same step
+- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the escalation comment names the step and says to check the QA login and the target's sign-in steps
+
+### Requirement: QA issues are classified once per report
+On a report with the verdict `issues`, the failure classifier SHALL run once, with the failed and blocked scenarios and the findings as untrusted data, and SHALL return one label for the report. `flaky` SHALL count as `infra`, and a classifier attempt that fails SHALL count as `bug`.
+
+#### Scenario: QA report is classified with one label
+- **WHEN** the classifier runs on a QA report with two failed scenarios
+- **THEN** one classifier attempt is recorded in state `qa`, and the QA attempt carries its one label and evidence
+
+### Requirement: A QA bug starts a fix round
+On a report labelled `bug`, the tasks whose scenarios failed SHALL be reopened, and a failed scenario or finding no task names SHALL reopen the plan's last task. Their lines SHALL be unticked in `tasks.md` in one bot commit, and the tasks SHALL become pending, naming the QA attempt. The work item SHALL keep `test`, then rebuild them, and go through Review, the test deploy and QA again.
+
+#### Scenario: Failed scenario reopens its task
+- **WHEN** a plan's task 1.2 names the scenario "Upload button imports the file", QA fails that scenario on `mobile`, and the classifier labels the report `bug`
+- **THEN** one commit unticks task 1.2, task 1.2 is pending in the ledger naming the QA attempt, no other task is reopened, and the issue gets one comment with the failed scenarios, the label and the reopened task
+
+#### Scenario: QA fix round keeps test
+- **WHEN** a QA fix round of issue #40 rebuilds task 1.2 while #41 waits for `test`
+- **THEN** #40 holds `test` throughout the build and Review, its next deploy starts without waiting, and #41 still waits
+
+#### Scenario: QA fix round is reviewed and deployed again
+- **WHEN** the reopened task 1.2 is done again
+- **THEN** Review runs on the new head, the open pull request is reused, the new head is deployed to `test`, and QA runs again
+
+### Requirement: An infrastructure failure in QA deploys once more
+On a report labelled `infra`, the change SHALL be deployed to `test` again from the start after a wait, and QA SHALL run again, once per QA round. A second `infra` label in the same round SHALL escalate. No task SHALL be reopened.
+
+#### Scenario: QA infra failure deploys again
+- **WHEN** QA reports every scenario `blocked` because the web URL did not answer, and the classifier labels it `infra`
+- **THEN** the change is deployed again after a wait, QA runs again, the work item keeps `test`, and no task is reopened
+
+#### Scenario: Second QA infra failure escalates
+- **WHEN** the QA run after that redeploy is labelled `infra` again
+- **THEN** the work item escalates, `test` is free, and no third deploy starts
+
+### Requirement: A QA design flaw or spec ambiguity escalates
+A report labelled `design-flaw` or `spec-ambiguity` SHALL escalate the work item with `stopped_in` `qa`, the failed scenarios, the findings and the classifier's evidence, and free `test`. No task SHALL be reopened.
+
+#### Scenario: QA spec ambiguity escalates
+- **WHEN** the classifier labels a QA report `spec-ambiguity`
+- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, no task is reopened, and the issue has one comment with the failed scenarios and the classifier's evidence
+
+### Requirement: QA rounds are limited
+A work item SHALL have at most 2 QA fix rounds, counted as QA reports labelled `bug` since its start or since the last `/resume` that met it escalated. The count SHALL be stored as `work_items.qa_rounds`. A third such report SHALL escalate the work item, free `test` and reopen no task.
+
+#### Scenario: Third QA bug escalates
+- **WHEN** QA reports issues labelled `bug` a third time in one work item
+- **THEN** the work item is `escalated` with `stopped_in` `qa`, its `qa_rounds` is 3, `test` is free, no task is reopened, and the comment says the QA round limit was reached
+
+### Requirement: Each QA report is posted on the pull request
+Every accepted QA report SHALL be posted once on the pull request, as one comment with a table of scenarios by viewport and their statuses, the findings with their severity, and the report's screenshots as images. Findings and notes SHALL be fenced as untrusted data.
+
+#### Scenario: QA report is posted on the pull request
+- **WHEN** QA reports two scenarios that pass on both viewports and one that fails on `mobile`, with three screenshots
+- **THEN** the pull request has one comment with a row per scenario, a column per viewport, the failed cell marked as failed, the findings, and three images
+
+#### Scenario: Repeated QA check posts the report once
+- **WHEN** the worker task that records a QA report runs twice for the same report
+- **THEN** the pull request has one comment for that report
+
+### Requirement: Screenshots are published only from the QA evidence prefix
+The worker SHALL publish only the screenshots an accepted report names, as PNG files under the artifact bucket's QA evidence prefix, at a path holding at least 128 random bits. A CloudFront distribution SHALL serve that prefix and nothing else of the bucket, and the bucket SHALL keep blocking public access.
+
+#### Scenario: Distribution serves only QA evidence
+- **WHEN** the factory stack is synthesised
+- **THEN** the distribution's origin is the artifact bucket through origin access control, it can read only objects under the QA evidence prefix, and the bucket blocks all public access
+
+#### Scenario: Only the report's screenshots are published
+- **WHEN** the QA task uploaded four PNG files and the accepted report names three of them
+- **THEN** exactly those three are copied under the QA evidence prefix, at a path not derived from the change id, the issue or the commit
+
+### Requirement: QA runs are recorded
+Each QA attempt SHALL be recorded in state `qa`, role `qa-explorer`, with its report as its result, its messages with tokens and estimated cost, and its files in the artifact store. The execution's history SHALL hold no report, finding or screenshot.
+
+#### Scenario: QA attempt is recorded with its cost
+- **WHEN** a QA attempt ends with a clean report
+- **THEN** the ledger has one `qa-explorer` attempt in state `qa` with the report as its result and the session's tokens and estimated cost, and the execution's history holds only the issue number, the change id, exit codes and task tokens
+
+### Requirement: The deployment selects the cloud's auth mode
+The stack SHALL take its auth mode, `subscription` or `api-key`, from one deployment setting, and SHALL refuse to synthesise when it is missing or has any other value. The worker and build tasks SHALL run every role in that mode, and SHALL receive that mode's model credential and not the other's: the Claude subscription token in `subscription` mode, the Anthropic API key in `api-key` mode.
+
+#### Scenario: Subscription deployment holds no API key
+- **WHEN** the factory stack is synthesised with the auth mode `subscription`
+- **THEN** the worker and build tasks set `FACTORY_AUTH_MODE` to `subscription` and receive `CLAUDE_CODE_OAUTH_TOKEN` as a secret, neither receives `ANTHROPIC_API_KEY`, and their execution roles cannot read the API key's parameter
+
+#### Scenario: API key deployment holds no subscription token
+- **WHEN** the factory stack is synthesised with the auth mode `api-key`
+- **THEN** the worker and build tasks set `FACTORY_AUTH_MODE` to `api-key` and receive `ANTHROPIC_API_KEY` as a secret, neither receives `CLAUDE_CODE_OAUTH_TOKEN`, and their execution roles cannot read the subscription token's parameter
+
+#### Scenario: Unknown auth mode is refused at synthesis
+- **WHEN** the stack's settings are read with the auth mode missing or set to `oauth`
+- **THEN** synthesis fails with an error that names the setting and the two allowed values
+
+### Requirement: The work-item budget follows the auth mode
+The budget check of `/revise` and `/question` SHALL use the target's per-work-item budget for the auth mode the command's session would run in, and SHALL count the estimated cost of all the work item's attempts, whatever mode they ran in. A refusal SHALL name the cost so far, the budget and its mode.
+
+#### Scenario: Subscription budget lets a revision through
+- **WHEN** the owner comments `/revise` with text in `subscription` mode, the work item's estimated cost is $4.00, the author's per-attempt budget is $3.00, and the target's budgets are $20 for `subscription` and $5 for `api-key`
+- **THEN** the revision is applied
+
+#### Scenario: Question over the subscription budget is refused
+- **WHEN** the owner comments `/question` with text in `subscription` mode, the work item's estimated cost is $19.80, the question session's budget is $0.60, and the target's `subscription` budget is $20
+- **THEN** the issue gets a reply naming $19.80, $20.00 and `subscription`, and no session runs
+
+### Requirement: A clean QA run awaits the owner's acceptance
+After a clean QA report, the execution SHALL pause in AwaitAcceptance with a task token, which the worker SHALL store in the ledger as an open approval of kind `acceptance` before it comments. The work item SHALL be `awaiting-acceptance` and keep `test`. The issue and the pull request SHALL each get one acceptance comment per acceptance round.
+
+#### Scenario: Clean QA run asks for acceptance
+- **WHEN** QA of issue #40's deployed commit reports `clean`
+- **THEN** the execution is paused in AwaitAcceptance, the work item is `awaiting-acceptance` and holds `test`, the ledger holds an open `acceptance` approval stored before the comments, and the issue and the pull request each have one comment with the web URL, the commit, the review and QA rounds, the QA verdict, the cost and the commands
+
+### Requirement: The acceptance comment says what to try and how to answer
+The acceptance comment SHALL hold:
+- the web URL and the deployed commit
+- the review rounds and the last review's verdict
+- the QA rounds, the last QA verdict and a link to the QA report
+- the cost so far, with the auth mode
+- "Try it on `<web URL>`. Reply `/approve` to release it, `/revise` with what to change, `/question` to ask about it, or close the pull request to reject it."
+
+#### Scenario: Repeated acceptance comment is posted once
+- **WHEN** the worker task that opens the acceptance runs twice for the same approval
+- **THEN** the issue and the pull request each have one acceptance comment for it
+
+### Requirement: `/approve` at acceptance releases the change
+An owner's `/approve` while the work item is `awaiting-acceptance` SHALL close the acceptance approval with the outcome `approved` and resume the execution with the decision `approve`, which SHALL go on to Release. The work item SHALL be `releasing`, and the reply SHALL say the change is being released.
+
+#### Scenario: Owner accepts the change
+- **WHEN** the owner comments `/approve` on issue #40 while it awaits acceptance
+- **THEN** the acceptance approval is closed `approved` by the owner's login, the execution enters Release, the work item is `releasing` and still holds `test`, and the issue gets one reply saying the change is being released
+
+### Requirement: `/revise` at acceptance starts a fix round
+An owner's `/revise <text>` while the work item is `awaiting-acceptance` SHALL close the acceptance approval `revise` and resume the execution with the decision `revise`. A reviewer session SHALL turn the comment into findings that name plan tasks, which SHALL be reopened as in a review fix round, with the findings and the comment's text as their build input. No classifier SHALL run. The work item SHALL keep `test`, go through Build, Review, the test deploy and QA, and await acceptance again.
+
+#### Scenario: Owner revision reopens the tasks the reviewer names
+- **WHEN** the owner comments `/revise the upload button should say Import` at acceptance, and the reviewer's findings for it name task 1.3
+- **THEN** one commit unticks task 1.3, task 1.3 is pending naming the reviewer attempt, its first build role gets the finding and "the upload button should say Import", the work item keeps `test`, and the issue gets one comment with the findings and the reopened task
+
+#### Scenario: Revised change is accepted again
+- **WHEN** the reopened task 1.3 is done again
+- **THEN** Review runs on the new head, the change is deployed to `test` without waiting, QA runs, and after a clean QA run a new acceptance approval is open and announced
+
+#### Scenario: Owner revision is never classified
+- **WHEN** the reviewer's findings for an acceptance `/revise` read like a spec question
+- **THEN** no classifier attempt is recorded, and the tasks are reopened
+
+### Requirement: Acceptance revisions start the round counts again
+An acceptance `/revise` SHALL set the work item's review and QA round counts to 0 before the reopened tasks are built. The refusals of `/revise` (no text, more than 5 revisions in a stage, over the budget) SHALL apply to the acceptance stage, with the reviewer's per-attempt budget.
+
+#### Scenario: Owner revision resets the round counts
+- **WHEN** a work item with 2 review rounds and 1 QA round is revised at acceptance
+- **THEN** its `review_rounds` and `qa_rounds` are 0 before the reopened tasks are built
+
+#### Scenario: Sixth acceptance revision is refused
+- **WHEN** the owner comments `/revise …` at acceptance after 5 applied acceptance revisions
+- **THEN** the issue gets a reply saying the limit of 5 revisions is reached and suggesting a new issue, and the acceptance approval stays open
+
+### Requirement: An owner revision that maps to no task is retried, then escalated
+The reviewer's answer to an acceptance `/revise` SHALL be `changes-requested`, with findings that name plan tasks or none. A finding with no task SHALL reopen the plan's last task. An `approve`, or a result that fails the review schema, SHALL be a failed attempt, retried with its evidence up to 3 attempts. A third failure SHALL escalate the work item and free `test`.
+
+#### Scenario: Reviewer approving an owner revision is refused
+- **WHEN** the reviewer answers an acceptance `/revise` three times with `approve`
+- **THEN** three reviewer attempts are failed as invalid results, the work item is `escalated` with `stopped_in` `reviewing`, `test` is free, and no task is reopened
+
+### Requirement: `/question` at acceptance is answered by the reviewer
+An owner's `/question <text>` while the work item is `awaiting-acceptance` SHALL be answered by a read-only reviewer session in the `command` task. The session SHALL see the change branch's head, Review's input folder and the last QA report. The acceptance approval SHALL stay open, and the limits of `/question` SHALL apply to the acceptance stage.
+
+#### Scenario: Reviewer answers a question at acceptance
+- **WHEN** the owner comments `/question what happens to an empty file?` while the work item awaits acceptance
+- **THEN** a question session of the reviewer runs with Read, Grep and Glob only, the issue gets its answer, and the acceptance approval stays open
+
+### Requirement: Closing the pull request unmerged rejects the work item
+When a factory pull request is closed without a merge, the factory SHALL stop the work item's execution and its running task if one runs, as `/abort` does. It SHALL close its open approval with the outcome `rejected`, free `test` or take the work item out of the queue, and make the work item `rejected`. The issue SHALL get one comment and stay open. Nothing SHALL be pushed, merged or deployed.
+
+#### Scenario: Pull request closed at acceptance rejects
+- **WHEN** the owner closes the pull request of issue #40 unmerged while it awaits acceptance, and #41 waits for `test`
+- **THEN** the execution is stopped, the acceptance approval is closed `rejected`, work item #40 is `rejected`, #41 holds `test`, and issue #40 is open with one comment saying the change was rejected
+
+#### Scenario: Pull request closed during QA rejects
+- **WHEN** the owner closes the pull request unmerged while the QA task runs
+- **THEN** the execution and the QA task are stopped, the QA attempt is closed `aborted`, the work item is `rejected`, and `test` is free
+
+### Requirement: A merged pull request is released
+When a factory pull request is merged by hand, the change SHALL be released, whatever state its work item is in, unless it is `released` or `rejected`. At acceptance, the approval SHALL be closed `merged-by-hand` and the execution SHALL go on to Release. Otherwise a running execution and its task SHALL be stopped as `/abort` stops them, and a new execution SHALL enter Release. A work item that does not hold `test` SHALL wait for it first, and deploy nothing to `test`.
+
+#### Scenario: Hand merge at acceptance releases
+- **WHEN** the owner merges the pull request of issue #40 while it awaits acceptance
+- **THEN** the acceptance approval is closed `merged-by-hand`, the work item is `releasing`, and the execution enters Release
+
+#### Scenario: Hand merge while a role runs releases
+- **WHEN** the owner merges the pull request of issue #40 while its QA task runs
+- **THEN** the execution and the QA task are stopped, the QA attempt is closed `aborted`, and a new execution enters Release for #40
+
+#### Scenario: Hand merge without test waits for it
+- **WHEN** the owner merges the pull request of escalated issue #42 while #40 holds `test`
+- **THEN** a new execution starts for #42, #42 waits for `test` as `releasing`, and its release starts only once #40 frees `test`
+
+### Requirement: Release archives the change on the branch
+Release SHALL first check that the change branch's head is the commit QA tested, the one the approving review read, and escalate if it is not. It SHALL then run `openspec archive <change-id> --yes` on that head with the factory's pinned OpenSpec, commit `chore(<change-id>): archive the change` as the App's bot, and push it to the change branch. It SHALL refuse to archive when the target pins another OpenSpec version. A branch whose change is archived already SHALL not be archived again.
+
+#### Scenario: Accepted change is archived on its branch
+- **WHEN** Release starts for an accepted change whose branch head is the tested commit
+- **THEN** the change branch has one new commit, `chore(<change-id>): archive the change`, on top of the tested commit, in which the change folder is under `openspec/changes/archive/` and its deltas are merged into `openspec/specs/`
+
+#### Scenario: Branch moved after acceptance escalates
+- **WHEN** the owner pushes a commit to the change branch after `/approve` and before the archive
+- **THEN** nothing is archived or merged, the work item escalates with `stopped_in` `releasing`, `test` is free, and the comment says `/resume` reviews the new head
+
+#### Scenario: Repeated archive adds no commit
+- **WHEN** the archive step runs twice for the same change
+- **THEN** the change branch has one archive commit
+
+### Requirement: Release archives only a change OpenSpec accepts
+Release SHALL refuse to archive a change whose `tasks.md` has an unticked task, since `openspec archive --yes` archives it anyway. When `openspec archive` exits non-zero, Release SHALL push nothing and escalate the work item, quoting the end of its error output, and free `test`. The archive folder's date SHALL be the UTC date.
+
+#### Scenario: Unfinished tasks are not archived
+- **WHEN** Release starts for a change whose `tasks.md` has an unticked task
+- **THEN** nothing is archived or pushed, and the work item escalates naming the unticked tasks, with `test` free
+
+#### Scenario: Archive refused by OpenSpec escalates
+- **WHEN** `openspec archive` exits 1 because a delta does not apply
+- **THEN** the change branch is unchanged, and the escalation comment quotes OpenSpec's message, with `test` free
+
+### Requirement: The factory merges once the target's checks pass
+Release SHALL merge the change's pull request with a merge commit, guarded by the archive commit's SHA, once every check the target names has succeeded on that commit. While a named check is pending or missing, it SHALL check again every 60 seconds, for up to 60 minutes from the archive commit. A failed check, the 60 minutes passing, a pull request head that is not the archive commit, or a merge the forge refuses SHALL escalate the work item, naming the cause, and free `test`.
+
+#### Scenario: Merge waits for the target's checks
+- **WHEN** the archive commit's `check` is pending, and succeeds two minutes later
+- **THEN** the pull request is not merged while `check` is pending, and is merged with a merge commit once it succeeds
+
+#### Scenario: Failed check after the archive escalates
+- **WHEN** the archive commit's `check` fails
+- **THEN** nothing is merged, the work item escalates with `stopped_in` `releasing`, `test` is free, and the comment names `check` and links its run
+
+#### Scenario: Owner push after the archive escalates
+- **WHEN** the pull request's head is a commit the owner pushed after the archive commit
+- **THEN** nothing is merged, and the escalation says that a merge by hand releases the change
+
+### Requirement: A hand-merged change is archived in a follow-up pull request
+When the change's pull request was merged by hand, Release SHALL archive the change on a branch `archive-<change-id>` from the default branch's head and open a pull request for it, or reuse the open one. It SHALL merge that pull request as it merges a change's, and deploy production only after that merge. If the default branch holds no active folder for the change, nothing SHALL be archived.
+
+#### Scenario: Hand merge gets an archive pull request
+- **WHEN** Release runs for a change whose pull request was merged by hand and whose folder is active on the default branch
+- **THEN** a pull request from `archive-<change-id>` holds one archive commit, it is merged once the target's checks pass, and the production deploy starts after that merge
+
+#### Scenario: Change archived by hand needs no follow-up
+- **WHEN** Release runs for a hand-merged change whose folder the default branch has already archived
+- **THEN** no archive branch or pull request is created, and the production deploy starts
+
+### Requirement: Release deploys production from the default branch
+After the merge, Release SHALL deploy the default branch's head, which must contain the merge commit, to the target's `prod` environment: the synth task SHALL synthesise it with the `prod` synth command and no secret, and the deployer SHALL check the assembly against the `prod` stacks, wait for a stack still busy, and deploy it. The worker SHALL then poll the `prod` smoke URL until it answers 200 with that commit. Each production deploy SHALL be recorded as one attempt in state `releasing`.
+
+#### Scenario: Merged change is deployed to production
+- **WHEN** the factory merges the pull request of issue #40 and the default branch's head is the merge commit
+- **THEN** the synth task synthesises that commit for `prod`, the deployer deploys `VocabApp-prod` only, the smoke check passes on `https://api.vocab.logtion.app/health` with that commit, and the ledger has one deploy attempt in state `releasing` with the commit as its result
+
+#### Scenario: Production deploy carries a later merge
+- **WHEN** another pull request was merged after the factory's merge, and before the production deploy started
+- **THEN** the default branch's head, which contains both merges, is deployed, and the smoke check expects that head
+
+### Requirement: A failed production deploy escalates at once
+A production deploy whose synth, assembly check, deploy or smoke check fails, or whose task left no outcome after the state machine's crash retries, SHALL escalate the work item at once, with no classifier and no second deploy. The escalation comment SHALL name the step, the commit and the end of the log, and say that `/resume` deploys again. `test` SHALL be freed.
+
+#### Scenario: Failed production deploy escalates
+- **WHEN** the deployer's `cdk deploy` of `VocabApp-prod` fails
+- **THEN** no classifier runs and no second deploy starts, the work item is `escalated` with `stopped_in` `releasing`, `test` is free, and the issue has one comment naming the deploy step, the commit and the end of the log
+
+#### Scenario: Resume after a failed production deploy deploys again
+- **WHEN** a work item escalated on a failed production deploy is resumed with `/resume`
+- **THEN** the new execution waits for `test`, archives and merges nothing again, and deploys the default branch's head to production
+
+### Requirement: A released work item reports its release
+Once the production smoke check passes, the work item SHALL be `released`, `test` SHALL be freed, and the execution SHALL succeed. The issue SHALL get one comment with the production web URL, the deployed commit and the final cost per role, and the pull request's body SHALL show the release.
+
+#### Scenario: Release is reported
+- **WHEN** the production smoke check of issue #40's release passes, while #41 waits for `test`
+- **THEN** the work item is `released`, #41 holds `test`, the execution succeeds, and issue #40 has one comment with `https://vocab.logtion.app`, the commit and the cost per role
+
+### Requirement: Releases are one at a time
+A work item SHALL hold `test` from the time it gets it until it is `released`, `rejected`, aborted or escalated, Release included. So no two releases of one target SHALL run at once.
+
+#### Scenario: Second release waits for the first
+- **WHEN** #42's pull request is merged by hand while #40's production deploy runs
+- **THEN** #42 waits for `test`, and its production deploy starts only after #40 is `released` or stops
+
+### Requirement: Pull request closes reach the command task
+The webhook SHALL route `pull_request.closed` on the target's repository to one `command --pull-request <number>` worker task, whoever closed it, and SHALL start nothing for any other `pull_request` action.
+
+#### Scenario: Closed pull request starts one command task
+- **WHEN** the webhook receives a signed `pull_request.closed` for pull request #47 of `miklospocsaji/vocab`
+- **THEN** one worker task `command --pull-request 47` starts, and no execution starts
+
+### Requirement: Pull request closes act only on factory branches
+The `command` task SHALL read a closed pull request from the forge, not from the delivery. It SHALL act only when the head branch is a work item's change branch or its `archive-` branch, and the work item is neither `released` nor `rejected`. Otherwise it SHALL change nothing and post nothing.
+
+#### Scenario: Pull request of no work item is ignored
+- **WHEN** a pull request whose branch is not a work item's is closed
+- **THEN** the `command` task changes nothing and posts nothing
+
+### Requirement: Commands on a released or rejected work item are answered
+For a work item that is `released` or `rejected`, `/approve` and `/question` SHALL be answered that the work item is done, naming its state. `/revise` and `/resume` SHALL be answered that it is done and that a new issue starts new work. `/abort` SHALL be answered that nothing runs. None of them SHALL change anything.
+
+#### Scenario: Revise after release is answered
+- **WHEN** the owner comments `/revise make it blue` on an issue whose work item is `released`
+- **THEN** nothing changes, and the issue gets one reply saying the work item is released and a new issue starts new work
+
+### Requirement: The pull request's body follows the work item
+The pull request's body SHALL be written from the ledger each time OpenPullRequest runs, when acceptance is asked, and when the work item is released. It SHALL list the tasks, the review rounds, the QA rounds, the acceptance revisions, each role's tokens and estimated cost, and, once released, the production commit.
+
+#### Scenario: Pull request body shows the latest cost
+- **WHEN** a QA fix round rebuilds a task, and OpenPullRequest runs again for the open pull request
+- **THEN** the pull request's body lists the new commit's task as done, 1 QA round, and the cost including the fix round

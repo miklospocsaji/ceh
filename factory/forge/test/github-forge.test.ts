@@ -133,6 +133,37 @@ describe("GitHubForge", () => {
     expect(reviews).toEqual([{ id: expect.any(Number) as unknown, author: "ceh-app[bot]", body: "Review body", state: "COMMENTED" }]);
   });
 
+  it("reads, rewrites and merges a pull request through the pulls endpoints, merging with a merge commit guarded by the head (add-acceptance-release)", async () => {
+    const { api, forge } = setup();
+    api.branches.set("add-x", "3333333333333333333333333333333333333333");
+    const pr = await forge.openPullRequest({ head: "add-x", base: DEFAULT_BRANCH, title: "add-x", body: "" });
+    api.requests.length = 0;
+
+    await forge.getPullRequest(pr.number);
+    await forge.updatePullRequest(pr.number, { body: "new body" });
+    const merged = await forge.mergePullRequest(pr.number, { sha: "3333333333333333333333333333333333333333", title: "Merge #12" });
+
+    const path = `/repos/${OWNER}/${REPO}/pulls/${String(pr.number)}`;
+    expect(api.requests.map((r) => `${r.method} ${r.path}`)).toEqual([`GET ${path}`, `PATCH ${path}`, `PUT ${path}/merge`]);
+    expect(api.requests[1]?.body).toEqual({ body: "new body" });
+    expect(api.requests[2]?.body).toEqual({ sha: "3333333333333333333333333333333333333333", merge_method: "merge", commit_title: "Merge #12" });
+    expect(merged.sha).toBe(api.branches.get(DEFAULT_BRANCH));
+  });
+
+  it("rejects a merge GitHub refuses, such as for a protection rule, with its message and status", async () => {
+    const { api, forge } = setup();
+    api.branches.set("add-x", "3333333333333333333333333333333333333333");
+    const pr = await forge.openPullRequest({ head: "add-x", base: DEFAULT_BRANCH, title: "add-x", body: "" });
+    api.intercept = (request) =>
+      request.method === "PUT" ? new Response(JSON.stringify({ message: "Required status check \"check\" is expected." }), { status: 405, headers: { "content-type": "application/json" } }) : undefined;
+
+    const error = await forge.mergePullRequest(pr.number, { sha: "3333333333333333333333333333333333333333", title: "Merge" }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ForgeError);
+    expect(error).toMatchObject({ kind: "failed", status: 405 });
+    expect((error as Error).message).toContain('Required status check "check" is expected.');
+  });
+
   it("finds no pull request once the open one is closed", async () => {
     const { api, forge } = setup();
     api.branches.set("add-x", "3333333333333333333333333333333333333333");
@@ -310,6 +341,101 @@ describe("GitHubForge.pushBranch", () => {
       await forge.pushBranch({ worktree, branch: "add-x" });
 
       expect(run(remote, "rev-parse", "refs/heads/add-x")).toBe(sha);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("GitHubForge.pushCommit (add-test-deploy task 4.2)", () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+  function recordingGit() {
+    const calls: { args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];
+    const git: RunGit = (args, options) => {
+      calls.push({ args, ...options });
+      return Promise.resolve();
+    };
+    return { calls, git };
+  }
+
+  beforeEach(() => {
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("forces one commit onto the one branch it is given, and nothing else", async () => {
+    const { calls, git } = recordingGit();
+    const { forge } = setup({ git });
+
+    await forge.pushCommit({ worktree: "/work/test", commit: SHA, branch: "test" });
+
+    expect(calls).toHaveLength(1);
+    const args = calls[0]?.args ?? [];
+    // The force is the refspec's `+`, which applies to that ref alone: no flag that forces every ref.
+    expect(args.slice(args.indexOf("push"))).toEqual(["push", "--no-verify", `https://github.com/${OWNER}/${REPO}.git`, `+${SHA}:refs/heads/test`]);
+    for (const flag of ["--force", "-f", "--mirror", "--all", "--tags", "--prune", "--delete"]) expect(args).not.toContain(flag);
+    for (const arg of args) expect(arg).not.toContain(TOKEN);
+    expect(calls[0]?.cwd).toBe("/work/test");
+  });
+
+  it.each([
+    ["a branch that is a refspec", SHA, "master:refs/heads/test"],
+    ["a branch with a glob", SHA, "refs/heads/*"],
+    ["a branch with a leading +", SHA, "+test"],
+    ["a branch with ..", SHA, "a..b"],
+    ["a commit that is not a full sha", "HEAD", "test"],
+    ["a commit with a refspec", `${SHA}:refs/heads/master`, "test"],
+  ])("refuses %s, running no git", async (_what, commit, branch) => {
+    const { calls, git } = recordingGit();
+    const { forge } = setup({ git });
+
+    await expect(forge.pushCommit({ worktree: "/work/test", commit, branch })).rejects.toBeInstanceOf(ForgeError);
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects a failed push with a failed ForgeError that does not contain the token", async () => {
+    const git: RunGit = () => Promise.reject(new Error(`remote: Permission denied to x-access-token:${TOKEN}\nfatal: unable to access`));
+    const { forge } = setup({ git });
+
+    const error = await forge.pushCommit({ worktree: "/work/test", commit: SHA, branch: "test" }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ForgeError);
+    expect(error).toMatchObject({ kind: "failed" });
+    expect(inspect(error, { depth: Infinity, showHidden: true })).not.toContain(TOKEN);
+  });
+
+  it("really replaces the branch's history on a local file remote, leaving every other branch as it was", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-forge-")));
+    try {
+      const run = (cwd: string, ...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+      const remote = join(root, "hosts", OWNER, `${REPO}.git`);
+      mkdirSync(remote, { recursive: true });
+      run(remote, "init", "--bare", "-b", DEFAULT_BRANCH);
+      const worktree = join(root, "work");
+      run(root, "init", "-b", DEFAULT_BRANCH, worktree);
+      writeFileSync(join(worktree, "README.md"), "# vocab\n");
+      run(worktree, "add", "-A");
+      run(worktree, "commit", "-m", "initial");
+      const base = run(worktree, "rev-parse", "HEAD");
+      run(worktree, "push", remote, `${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}`, `${DEFAULT_BRANCH}:refs/heads/test`);
+      // test moves on with an old change, then gets a commit that does not descend from it.
+      run(worktree, "commit", "--allow-empty", "-m", "old change");
+      run(worktree, "push", remote, `${DEFAULT_BRANCH}:refs/heads/test`);
+      run(worktree, "checkout", "--detach", base);
+      run(worktree, "commit", "--allow-empty", "-m", "new change");
+      const fresh = run(worktree, "rev-parse", "HEAD");
+      const { forge } = setup({ gitBaseUrl: `file://${join(root, "hosts")}` });
+
+      await forge.pushCommit({ worktree, commit: fresh, branch: "test" });
+
+      expect(run(remote, "rev-parse", "refs/heads/test")).toBe(fresh);
+      expect(run(remote, "rev-parse", `refs/heads/${DEFAULT_BRANCH}`)).toBe(base);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

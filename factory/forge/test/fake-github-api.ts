@@ -46,6 +46,27 @@ export interface ApiPullRequest {
   title: string;
   body: string;
   state: "open" | "closed";
+  /** Set once it is merged: the merge commit. */
+  mergeCommitSha?: string;
+}
+
+/** A check run, as `GET /commits/{ref}/check-runs` returns it (add-acceptance-release task 1.1). */
+export interface ApiCheckRun {
+  id: number;
+  name: string;
+  status: "queued" | "in_progress" | "completed";
+  conclusion: "success" | "failure" | "neutral" | "cancelled" | "skipped" | "timed_out" | "action_required" | null;
+  html_url: string;
+  started_at: string;
+}
+
+/** A commit status, as `GET /commits/{ref}/statuses` returns it. */
+export interface ApiStatus {
+  id: number;
+  context: string;
+  state: "error" | "failure" | "pending" | "success";
+  target_url: string | null;
+  created_at: string;
 }
 
 export interface FakeGitHubApp {
@@ -96,6 +117,12 @@ export class FakeGitHubApi {
   /** Reviews by pull request number, in order. */
   readonly reviews = new Map<number, { id: number; body: string; event: string }[]>();
   #nextReviewId = 7_000_001;
+  /** Check runs by commit, in any order; served as GitHub does, which promises none. */
+  readonly checkRuns = new Map<string, ApiCheckRun[]>();
+  /** Commit statuses by commit, newest first, as GitHub serves them. */
+  readonly statuses = new Map<string, ApiStatus[]>();
+  /** The combined status's state, which GitHub reports as `pending` for a commit with no statuses. */
+  combinedState: "pending" | "success" | "failure" = "pending";
   /** The installation tokens issued so far, in order. */
   readonly issuedTokens: IssuedToken[] = [];
   intercept: Intercept | undefined;
@@ -124,7 +151,10 @@ export class FakeGitHubApi {
       body: text === "" ? undefined : (JSON.parse(text) as unknown),
     };
     this.requests.push(recorded);
-    return this.intercept?.(recorded) ?? this.#handle(recorded);
+    const response = this.intercept?.(recorded) ?? this.#handle(recorded);
+    // As a real fetch's: Octokit's paginate reads the response's URL for some list endpoints.
+    Object.defineProperty(response, "url", { value: request.url });
+    return response;
   };
 
   #handle(request: RecordedRequest): Response {
@@ -176,6 +206,13 @@ export class FakeGitHubApi {
       const id = this.#nextCommentId++;
       this.issueComments.set(id, { id, issueNumber, author: FAKE_BOT_LOGIN, body, createdAt: new Date().toISOString() });
       return json(201, this.#commentJson(this.issueComments.get(id) as ApiComment));
+    }
+
+    const list = /^GET \/issues\/(\d+)\/comments$/.exec(route);
+    if (list) {
+      const issueNumber = Number(list[1]);
+      if (!this.issues.has(issueNumber)) return notFound();
+      return json(200, [...this.issueComments.values()].filter((c) => c.issueNumber === issueNumber).map((c) => this.#commentJson(c)));
     }
 
     const byId = /^GET \/issues\/comments\/(\d+)$/.exec(route);
@@ -237,6 +274,44 @@ export class FakeGitHubApi {
       return json(200, reviewJson(review));
     }
 
+    const pull = /^(GET|PATCH) \/pulls\/(\d+)$/.exec(route);
+    if (pull) {
+      const found = this.pullRequests.find((pr) => pr.number === Number(pull[2]));
+      if (found === undefined) return notFound();
+      if (pull[1] === "PATCH") {
+        const { body } = request.body as { body?: unknown };
+        if (typeof body === "string") found.body = body;
+      }
+      return json(200, this.#pullJson(found));
+    }
+
+    const merge = /^PUT \/pulls\/(\d+)\/merge$/.exec(route);
+    if (merge) {
+      const found = this.pullRequests.find((pr) => pr.number === Number(merge[1]));
+      if (found === undefined) return notFound();
+      if (found.state !== "open") return json(405, { message: "Pull Request is not mergeable" });
+      const { sha, merge_method: method } = request.body as { sha?: unknown; merge_method?: unknown };
+      if (typeof sha === "string" && sha !== this.branches.get(found.head)) return json(409, { message: "Head branch was modified. Review and try the merge again." });
+      if (method !== "merge") return json(422, { message: "Validation Failed" });
+      const mergeSha = `${String(found.number).padStart(4, "0")}${"ab".repeat(18)}`;
+      found.state = "closed";
+      found.mergeCommitSha = mergeSha;
+      this.branches.set(found.base, mergeSha);
+      return json(200, { sha: mergeSha, merged: true, message: "Pull Request successfully merged" });
+    }
+
+    const runs = /^GET \/commits\/([0-9a-f]+)\/check-runs$/.exec(route);
+    if (runs) {
+      const list = this.checkRuns.get(runs[1] ?? "") ?? [];
+      return json(200, { total_count: list.length, check_runs: list.map((r) => ({ ...r, head_sha: runs[1], app: { id: 15368, slug: "github-actions" } })) });
+    }
+
+    const statuses = /^GET \/commits\/([0-9a-f]+)\/statuses$/.exec(route);
+    if (statuses) return json(200, this.statuses.get(statuses[1] ?? "") ?? []);
+
+    const combined = /^GET \/commits\/([0-9a-f]+)\/status$/.exec(route);
+    if (combined) return json(200, { state: this.combinedState, total_count: (this.statuses.get(combined[1] ?? "") ?? []).length, statuses: this.statuses.get(combined[1] ?? "") ?? [] });
+
     if (route === "GET /pulls") {
       const head = request.query["head"];
       const state = request.query["state"] ?? "open";
@@ -268,9 +343,11 @@ export class FakeGitHubApi {
       number: pr.number,
       html_url: `https://github.com/${owner}/${repo}/pull/${String(pr.number)}`,
       state: pr.state,
+      merged: pr.mergeCommitSha !== undefined,
+      merge_commit_sha: pr.mergeCommitSha ?? null,
       title: pr.title,
       body: pr.body === "" ? null : pr.body,
-      head: { ref: pr.head, label: `${owner}:${pr.head}` },
+      head: { ref: pr.head, label: `${owner}:${pr.head}`, sha: this.branches.get(pr.head) ?? "" },
       base: { ref: pr.base, label: `${owner}:${pr.base}` },
     };
   }

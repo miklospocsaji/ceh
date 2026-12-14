@@ -5,9 +5,11 @@
  * reply. The execution and the approval are never touched here.
  */
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { QuestionAnswer } from "@ceh/factory-artifacts";
 import { closeAttempt, findOpenApproval, findWorkItemByIssue, type AttemptRow, type Stage, type WorkItemRow } from "@ceh/factory-ledger";
 import { AttemptFailed, questionRole, renderQuestionPrompt, type Role } from "@ceh/factory-roles";
+import { acceptanceQuestionSession, type AcceptanceQuestionSession } from "../acceptance-question.ts";
 import { changeFiles, changeFolder, exists } from "../change-files.ts";
 import { stageFeedback } from "../feedback.ts";
 import { freshCheckout } from "../git.ts";
@@ -56,6 +58,8 @@ export async function answerQuestion(ctx: CommandContext, pending: PendingQuesti
 async function runSession(ctx: CommandContext, pending: PendingQuestion): Promise<{ answer: string; commit: string }> {
   const { command, workItem, stage, author, attempt } = pending;
   const checkout = await freshCheckout(ctx.forge, workItem.branch, ctx.question.home ?? tmpdir());
+  // At acceptance, the reviewer also reads Review's input folder and the last QA report (add-acceptance-release).
+  const session = stage === "acceptance" ? await acceptanceSession(ctx, workItem, author, checkout.worktree) : undefined;
   try {
     const issue = await ctx.forge.getIssue(workItem.issueNumber);
     const files = (await exists(`${checkout.worktree}/${changeFolder(workItem.changeId)}`)) ? await changeFiles(checkout.worktree, workItem.changeId) : [];
@@ -67,8 +71,9 @@ async function runSession(ctx: CommandContext, pending: PendingQuestion): Promis
       changeFiles: files,
       ownerFeedback: feedback,
       question: command.text,
+      ...(session === undefined ? {} : { inputDir: session.inputDir }),
     });
-    const result = await ctx.question.runRole(questionRole(author), {
+    const result = await ctx.question.runRole(session?.role ?? questionRole(author), {
       id: workItem.id,
       changeId: workItem.changeId,
       worktree: checkout.worktree,
@@ -77,11 +82,20 @@ async function runSession(ctx: CommandContext, pending: PendingQuestion): Promis
       specs: [],
       prompt,
       attemptId: attempt.id,
+      ...(session === undefined ? {} : { inputDir: session.inputDir }),
     });
     const parsed = QuestionAnswer.safeParse(result);
     if (!parsed.success) throw new AttemptFailed("invalid-result", "the answer is not { answer }");
     return { answer: parsed.data.answer, commit: checkout.commit };
   } finally {
+    await session?.dispose();
     await checkout.dispose();
   }
+}
+
+/** The reviewer's question session at acceptance: Review's input folder beside the fresh clone. */
+async function acceptanceSession(ctx: CommandContext, workItem: WorkItemRow, reviewer: Role, worktree: string): Promise<AcceptanceQuestionSession> {
+  const { store } = ctx.question;
+  if (store === undefined) throw new Error("no artifact store configured for a question at acceptance");
+  return acceptanceQuestionSession({ db: ctx.db, forge: ctx.forge, target: ctx.target, store }, workItem, reviewer, worktree, join(dirname(worktree), "input"));
 }

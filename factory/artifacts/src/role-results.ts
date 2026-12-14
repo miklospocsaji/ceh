@@ -51,7 +51,12 @@ export type ReviewResult = z.infer<typeof ReviewResult>;
  */
 export const CodeReviewFinding = Finding.extend({
   task: TaskId.nullable(),
-  kind: z.enum(["code", "test"]),
+  /** add-acceptance-release, decision 20: Step starts a fix round with the test author when a task's finding is `test`. */
+  kind: z
+    .enum(["code", "test"])
+    .describe(
+      "`test` when the finding asks for a test to be added or changed, even when code must change too, such as a missing regression test; `code` otherwise. A fix round for a task with a `test` finding starts with the test author.",
+    ),
 });
 export type CodeReviewFinding = z.infer<typeof CodeReviewFinding>;
 
@@ -67,6 +72,17 @@ export const CodeReviewResult = z
     if (review.verdict === "approve" && serious) ctx.addIssue({ code: "custom", path: ["findings"], message: "approve allows minor findings only" });
   });
 export type CodeReviewResult = z.infer<typeof CodeReviewResult>;
+
+/**
+ * The reviewer's mapping of an owner's `/revise` at acceptance (add-acceptance-release, decisions 3
+ * and 10): a code review whose verdict must be `changes-requested`, since the owner's comment is
+ * what must change. An `approve` fails the attempt as an invalid result.
+ */
+export const CodeReviewRevisionResult = CodeReviewResult.refine((review) => review.verdict === "changes-requested", {
+  message: "an owner revision is what must change: the verdict must be changes-requested, with findings that name the tasks to reopen",
+  path: ["verdict"],
+});
+export type CodeReviewRevisionResult = z.infer<typeof CodeReviewRevisionResult>;
 
 
 const PlanTask = z.strictObject({

@@ -44,6 +44,8 @@ const PROPOSAL: WorkItemState = "proposal";
 const AWAITING: WorkItemState = "awaiting-proposal-approval";
 const AWAITING_DESIGN: WorkItemState = "awaiting-design-approval";
 const APPROVED: WorkItemState = "proposal-approved";
+const AWAITING_ACCEPTANCE: WorkItemState = "awaiting-acceptance";
+const RELEASING: WorkItemState = "releasing";
 const ESCALATED: WorkItemState = "escalated";
 
 /** A state's input that does not fit the work item; the worker exits 2. */
@@ -130,25 +132,30 @@ export const APPROVAL_OUTPUT = JSON.stringify({ decision: "approve" });
 
 /**
  * The effect of the owner's `/approve` in the cloud, for the command handler: closes the open
- * approval, of either kind, and resumes the execution with its token. If resuming fails, the
- * approval is reopened, so the owner can send `/approve` again. The handler checks the state and
- * posts the reply; only a design's confirmation is posted here.
+ * approval, of any kind, and resumes the execution with its token. An accepted change becomes
+ * `releasing` first (add-acceptance-release). If resuming fails, the approval is reopened and the
+ * state restored, so the owner can send `/approve` again. The handler checks the state and posts
+ * the reply; only a design's confirmation is posted here.
  */
-export async function approve(ctx: ApproveContext, workItem: WorkItemRow, by: string): Promise<ApproveOutcome> {
+export async function approve(ctx: ApproveContext, workItem: WorkItemRow, by: string, outcome: "approved" | "merged-by-hand" = "approved"): Promise<ApproveOutcome> {
   // A work item no longer awaiting (escalated, say) may still hold an approval whose token is dead.
-  if (workItem.state !== AWAITING && workItem.state !== AWAITING_DESIGN) {
+  if (workItem.state !== AWAITING && workItem.state !== AWAITING_DESIGN && workItem.state !== AWAITING_ACCEPTANCE) {
     throw new NotApplicable(`work item ${workItem.changeId} is ${workItem.state}, not awaiting approval`);
   }
-  const approval = await closeApproval(ctx.db, workItem.id, by, "approved");
+  if (outcome === "merged-by-hand" && workItem.state !== AWAITING_ACCEPTANCE) throw new NotApplicable(`only an acceptance is closed by a merge by hand, not ${workItem.state}`);
+  const approval = await closeApproval(ctx.db, workItem.id, by, outcome);
   if (approval === undefined) return { kind: "nothing-awaits", workItem };
+  const accepted = approval.kind === "acceptance";
+  const moved = accepted ? await setWorkItemState(ctx.db, workItem.id, RELEASING, { from: AWAITING_ACCEPTANCE }) : workItem;
 
   try {
     await ctx.taskTokens.succeed(approval.taskToken, APPROVAL_OUTPUT);
   } catch (error) {
     await reopenApproval(ctx.db, approval.id);
+    if (accepted) await setWorkItemState(ctx.db, workItem.id, AWAITING_ACCEPTANCE, { from: RELEASING });
     return { kind: "resume-failed", workItem, approval: approval.kind, error };
   }
-  if (approval.kind !== "design") return { kind: "resumed", workItem, approval: approval.kind };
+  if (approval.kind !== "design") return { kind: "resumed", workItem: moved, approval: approval.kind };
   try {
     await ctx.forge.comment(workItem.issueNumber, designApprovedReply(workItem));
   } catch (commentError) {
@@ -249,9 +256,9 @@ export async function proposalCost(ctx: HandlerContext, workItem: WorkItemRow): 
   return stateCost(ctx, workItem, [PROPOSAL]);
 }
 
-/** Tokens, estimated cost and auth modes over the work item's attempts in the given states. */
-export async function stateCost(ctx: HandlerContext, workItem: WorkItemRow, states: readonly string[]): Promise<ProposalCost> {
-  const attempts = (await listAttempts(ctx.db, workItem.id)).filter((attempt) => states.includes(attempt.state));
+/** Tokens, estimated cost and auth modes over the work item's attempts in the given states; in every state when none are given. */
+export async function stateCost(ctx: Pick<HandlerContext, "db">, workItem: WorkItemRow, states?: readonly string[]): Promise<ProposalCost> {
+  const attempts = (await listAttempts(ctx.db, workItem.id)).filter((attempt) => states === undefined || states.includes(attempt.state));
   const ids = new Set(attempts.map((attempt) => attempt.id));
   const usage = (await listAttemptUsage(ctx.db, workItem.id)).filter((row) => ids.has(row.attemptId));
   const sum = (key: "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheCreationTokens") => usage.reduce((total, row) => total + row[key], 0);
@@ -287,12 +294,12 @@ export type Reviser = (workItem: WorkItemRow, by: string, db: Db) => Promise<Rev
 export const REVISE_OUTPUT = JSON.stringify({ decision: "revise" });
 
 /** Where a `/revise` sends the work item back to, by the state it awaits approval in. */
-const REVISED_STATE: Record<string, WorkItemState> = { [AWAITING]: PROPOSAL, [AWAITING_DESIGN]: "design" };
+const REVISED_STATE: Record<string, WorkItemState> = { [AWAITING]: PROPOSAL, [AWAITING_DESIGN]: "design", [AWAITING_ACCEPTANCE]: "reviewing" };
 
 /**
  * The effect of the owner's `/revise` in the cloud: closes the open approval as `revise`, puts the
- * work item back in `proposal` (or `design`), and resumes the execution with the decision
- * `revise`, which runs Proposal (or Design) again. If resuming fails, the approval is reopened and
+ * work item back in `proposal` (or `design`, or, at acceptance, `reviewing` for Triage), and
+ * resumes the execution with the decision `revise`, which runs Proposal (Design, Triage) again. If resuming fails, the approval is reopened and
  * the state restored, so the owner can send `/revise` again.
  */
 export async function revise(ctx: ApproveContext, workItem: WorkItemRow, by: string): Promise<ReviseOutcome> {

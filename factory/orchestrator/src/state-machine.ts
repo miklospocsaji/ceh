@@ -4,8 +4,8 @@
  * CDK or AWS.
  *
  * Each worker state routes on its task's exit code (`WORKER_EXIT`); an arrow's number is that
- * code, and an unnumbered arrow out of a worker state means 0. AwaitApproval and
- * AwaitDesignApproval route on the owner's decision, `approve` or `revise`.
+ * code, and an unnumbered arrow out of a worker state means 0. AwaitApproval,
+ * AwaitDesignApproval and AwaitAcceptance route on the owner's decision, `approve` or `revise`.
  *
  *   Start
  *     |
@@ -51,19 +51,74 @@
  *     |   13: a design flaw in the review --> Design
  *     |    3: escalated --> Escalated
  *     v 0: approved
- *   OpenPullRequest -- 0 --> Done
+ *   OpenPullRequest
+ *     | 0
+ *     v
+ *   AcquireTest (waitForTaskToken, no timeout: answered once the work item holds `test`)
+ *     |
+ *     v
+ *   PrepareTest <------------------------------------------+
+ *     |   3: escalated (not the reviewed head, a merge     |
+ *     |      conflict) --> Escalated                       |
+ *     v 0: the merge commit is pushed to `test`            |
+ *   SynthTest (the synth task)                             |
+ *     |                                                    |
+ *     v                                                    |
+ *   DeployTest (the deployer task)                         |
+ *     |                                                    |
+ *     v                                                    |
+ *   CheckTest -- 22: an infrastructure failure --> WaitDeploy
+ *     |   3: escalated (any other failure) --> Escalated
+ *     v 0: deployed and smoke-checked; the first QA attempt's input is written
+ *   QA (the QA task, 60 minutes) <-----------------------+
+ *     |                                                  |
+ *     v                                                  |
+ *   CheckQA (waitForTaskToken: { exitCode, tasks }) --> CheckQAExit
+ *     |   23: an attempt or the first sign-in failed ----+
+ *     |   14: a QA report labelled bug: a fix round on the reopened tasks --> BuildTasks
+ *     |       (then Review, OpenPullRequest and AcquireTest, which the holder passes at once)
+ *     |   22: a report labelled infra, the first in its round --> WaitDeploy
+ *     |    3: escalated (test is freed) --> Escalated
+ *     v 0: clean; the work item holds `test`
+ *   AwaitAcceptance (waitForTaskToken, no timeout) --> AcceptanceDecision
+ *     |   revise: Triage (waitForTaskToken, 1 h: { exitCode, tasks }) --> TriageExit
+ *     |             14: a fix round on the reopened tasks --> BuildTasks
+ *     |                 (then Review, ..., CheckQA and AwaitAcceptance again)
+ *     |              3: escalated --> Escalated
+ *     v approve (or a merge by hand at acceptance)
+ *   Archive <----------- AcquireRelease (waitForTaskToken, no timeout: `test`, the release lock) <-- Adopt (release)
+ *     |   3: escalated --> Escalated
+ *     v 0: the archive commit on the branch, or the follow-up pull request after a merge by hand
+ *   Merge <-- WaitMerge (60 s) <-- 24: a named check is pending or missing
+ *     |   3: escalated (a failed check, 60 minutes passed, a moved head, a refused merge) --> Escalated
+ *     v 0: merged
+ *   PrepareProd -- 3 --> Escalated
+ *     v 0: the default branch's head, which contains the merge
+ *   SynthProd (the synth task) --> DeployProd (the deployer task)
+ *     v
+ *   CheckProd -- 3: any failure, with no retry (test is freed) --> Escalated
+ *     v 0: smoke-checked; the work item is released and test is freed
+ *   Released
  *
- * Exit codes: 0 ok; 3 the work item escalated (from Proposal, Approved, Design, Plan, a Step or
- * Review) --> Escalated, which fails the execution; 4 nothing to do, the run ends (Intake: a
+ * Exit codes: 0 ok; 3 the work item escalated (from Proposal, Approved, Design, Plan, a Step,
+ * Review, PrepareTest, CheckTest, CheckQA, Triage, Archive, Merge, PrepareProd or CheckProd) --> Escalated, which fails the execution; 4 nothing to do, the run ends (Intake: a
  * rejected or relabelled issue); 10 Approved: a `small` change skips Design; 11 Design: a `large`
  * change's design waits for the owner; 13 Step or Review: a design flaw; 14 Review: a fix round on
  * the tasks it answers; 20 Step: build next; 21 Step: build after an infrastructure failure, once
- * WaitInfra's 60 s have passed.
+ * WaitInfra's 60 s have passed; 22 CheckTest or CheckQA: deploy again from PrepareTest after an
+ * infrastructure failure, once WaitDeploy's 60 s have passed (add-test-deploy); 23 CheckQA: run the
+ * QA task again on the next attempt's input (add-qa-explorer); 24 Merge: merge again once
+ * WaitMerge's 60 s have passed (add-acceptance-release). CheckQA and Triage also answer 14, a fix
+ * round, as Review does.
+ *
+ * SynthTest and DeployTest exit 0 whenever they wrote an outcome, as a build does: a crash or a
+ * timeout (30 and 90 minutes) is retried twice, then CheckTest records the missing outcome as
+ * `no-outcome`. SynthProd and DeployProd are the same tasks, and CheckProd records it. The QA task does the same, with a 60-minute timeout, and CheckQA records it.
  *
  * Failures: any worker state's exit 2 (refused input) goes to Escalate at once, and a crash (any
  * other exit, or a task that never ran) is retried after 30 s and 90 s, then goes to Escalate. A
- * failed waitForTaskToken task (AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt) goes to
- * Escalate with no retry. Escalate is a worker task that marks the work item and comments; then Escalated.
+ * failed waitForTaskToken task (AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt,
+ * AcquireTest, CheckQA, AwaitAcceptance, Triage, AcquireRelease) goes to Escalate with no retry. Escalate is a worker task that marks the work item and comments; then Escalated.
  *
  * A resumed execution (input `{ issueNumber, resume: true }`, add-work-item-resume):
  *
@@ -80,12 +135,20 @@
  *                                       +-- plan ------------> Plan
  *                                       +-- build -----------> BuildTasks, on Adopt's change id and tasks
  *                                       +-- review ----------> Review
+ *                                       +-- acceptance ------> Review (then the test deploy, QA and AwaitAcceptance)
+ *                                       +-- release ---------> AcquireRelease
  *                                       +-- anything else ---> Escalate
  *
- * Every state but Build is a `factory-worker` task; Build runs the build task definition. States
+ * A merge by hand outside acceptance starts a resumed execution too, named
+ * `issue-<n>-release-<pr>`, whose Adopt answers `release`. A pull request closed unmerged has no
+ * route: the `command` task stops the execution, as `/abort` does.
+ *
+ * Every state but Build, SynthTest, DeployTest, SynthProd, DeployProd and QA is a `factory-worker`
+ * task; Build runs the build task definition, SynthTest and SynthProd the synth one, DeployTest and
+ * DeployProd the deployer's and QA the QA task's. States
  * pass only pointers: the issue number, the change id, task ids, exit codes and task tokens.
- * AwaitApproval, AwaitDesignApproval, Plan, Review and Adopt pass their task token to the worker
- * in the environment.
+ * AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt, AcquireTest, CheckQA, AwaitAcceptance,
+ * Triage and AcquireRelease pass their task token to the worker in the environment.
  *
  * Where the exit code is read from follows the spike of task 3.1 (add-cloud-proposal-run
  * design.md): exit 0 completes the state with the ECS task description as its result; any other
@@ -109,6 +172,12 @@ export interface WorkerTaskConfig {
    * requires it; the webhook, which runs only the worker's `approve` task, has none.
    */
   build?: BuildTaskConfig;
+  /** The synth task, which SynthTest runs (add-test-deploy); `definition()` requires it. */
+  synth?: BuildTaskConfig;
+  /** The deployer task, which DeployTest runs (add-test-deploy); `definition()` requires it. */
+  deployer?: BuildTaskConfig;
+  /** The QA task, which QA runs (add-qa-explorer); `definition()` requires it. */
+  qa?: BuildTaskConfig;
 }
 
 /** Where the state machine runs build tasks: the build family, its security group and container. */
@@ -139,6 +208,20 @@ export const INFRA_WAIT_SECONDS = 60;
 export const PLAN_TIMEOUT_SECONDS = 2 * 60 * 60;
 /** How long Review may take before the execution escalates (add-reviewer design, "State machine"). */
 export const REVIEW_TIMEOUT_SECONDS = 60 * 60;
+/** The wait before a deploy that follows an infrastructure failure (add-test-deploy). */
+export const DEPLOY_WAIT_SECONDS = 60;
+/** How long the synth task may run before it counts as a crash. */
+export const SYNTH_TIMEOUT_SECONDS = 30 * 60;
+/** How long the deployer task may run: up to 30 minutes waiting for a busy stack, then the deploy. */
+export const DEPLOY_TIMEOUT_SECONDS = 90 * 60;
+/** How long the QA task may run before it counts as a crash (add-qa-explorer design, "Flow"). */
+export const QA_TIMEOUT_SECONDS = 60 * 60;
+/** How long CheckQA may take before the execution escalates: it may run the classifier and reopen tasks. */
+export const CHECK_QA_TIMEOUT_SECONDS = 60 * 60;
+/** How long Triage may take before the execution escalates: one reviewer session, then reopening (add-acceptance-release). */
+export const TRIAGE_TIMEOUT_SECONDS = 60 * 60;
+/** The wait before Merge reads the target's checks again (add-acceptance-release, decision 12). */
+export const MERGE_WAIT_SECONDS = 60;
 
 const RUN_TASK_SYNC = "arn:aws:states:::ecs:runTask.sync";
 const RUN_TASK_WAIT_FOR_TOKEN = "arn:aws:states:::ecs:runTask.waitForTaskToken";
@@ -162,6 +245,10 @@ const ENTRY_STATES: Record<Entry, string> = {
   plan: "Plan",
   build: "BuildTasks",
   review: "Review",
+  // A work item stopped at acceptance goes through Review, the test deploy and QA again (add-acceptance-release).
+  acceptance: "Review",
+  // In Release: AcquireRelease, then each Release state skips what is done.
+  release: "AcquireRelease",
 };
 
 /** Adopt's entry, as one of the fixed words or null, so the history never holds anything else. */
@@ -201,8 +288,10 @@ function decisionChoice(revised: string, approved: string): Record<string, Json>
 }
 
 export function definition(config: WorkerTaskConfig): StateMachineDefinition {
-  const { build } = config;
+  const { build, synth, deployer, qa } = config;
   if (build === undefined) throw new Error("the state machine needs the build task's configuration");
+  if (synth === undefined || deployer === undefined) throw new Error("the state machine needs the synth and deployer tasks' configuration");
+  if (qa === undefined) throw new Error("the state machine needs the QA task's configuration");
   const runTask = (
     command: string[],
     options: { environment?: { Name: string; Value: string }[]; task?: { taskDefinition: string; securityGroup: string; container: string } } = {},
@@ -279,6 +368,34 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
     ...fields,
   });
 
+  /**
+   * A task that writes an outcome to the store (synth, deployer or QA), run to completion with a
+   * timeout. It exits 0 whenever it wrote an outcome, and 2 on input a retry cannot fix; a crash or
+   * a timeout is retried twice. Either way the next state follows, and CheckTest or CheckQA reads
+   * what is missing as `no-outcome`.
+   */
+  const deployTask = (name: string, task: BuildTaskConfig, timeoutSeconds: number, next: string): Record<string, Record<string, Json>> => ({
+    [name]: {
+      Type: "Task",
+      Resource: RUN_TASK_SYNC,
+      Arguments: runTask([quote("--change"), "$changeId"], { task }),
+      TimeoutSeconds: timeoutSeconds,
+      Output: expr(`{ 'exitCode': $states.result.Containers[0].ExitCode }`),
+      Catch: [{ ErrorEquals: ["States.ALL"], Output: expr(`{ 'exitCode': ${FAILED_EXIT_CODE} }`), Next: `${name}Exit` }],
+      Next: `${name}Exit`,
+    },
+    [`${name}Exit`]: {
+      Type: "Choice",
+      Choices: [
+        { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ok)} or ${EXIT_CODE} = ${String(WORKER_EXIT.invalid)}`), Assign: { tries: 0 }, Next: next },
+        { Condition: expr(`$tries < ${String(RETRY_WAITS_SECONDS.length)}`), Assign: { tries: expr("$tries + 1") }, Next: `${name}Retry` },
+      ],
+      Assign: { tries: 0 },
+      Default: next,
+    },
+    [`${name}Retry`]: retryWait("tries", name),
+  });
+
   /** The build loop's processor: one task's Step, Build and the waits between, from the item's task id. */
   const processor: Record<string, Record<string, Json>> = {
     Task: { Type: "Pass", Assign: { taskId: expr("$states.input"), itemTries: 0 }, Output: {}, Next: "Step" },
@@ -323,7 +440,8 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
   };
 
   return {
-    Comment: "One factory work item, from Intake (or Adopt, on a resume) through Review to the pull request (add-cloud-proposal-run, add-build-loop, add-work-item-resume, add-reviewer).",
+    Comment:
+      "One factory work item, from Intake (or Adopt, on a resume) through Review to the pull request, its deploy to test, QA, the owner's acceptance and its release to production (add-cloud-proposal-run, add-build-loop, add-work-item-resume, add-reviewer, add-test-deploy, add-qa-explorer, add-acceptance-release).",
     QueryLanguage: "JSONata",
     StartAt: "Start",
     States: {
@@ -426,7 +544,87 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
         Assign: { reason: ESCALATION_REASON.failed },
         Default: "Escalate",
       },
-      ...workerState("OpenPullRequest", [quote("open-pr"), quote("--issue"), ISSUE], [{ exit: WORKER_EXIT.ok, next: "Done" }]),
+      ...workerState("OpenPullRequest", [quote("open-pr"), quote("--issue"), ISSUE], [{ exit: WORKER_EXIT.ok, next: "AcquireTest" }]),
+      // The test deploy (add-test-deploy). No timeout: the work item waits as long as another holds `test`.
+      AcquireTest: tokenState([quote("acquire-test"), quote("--issue"), ISSUE], { Output: {}, Next: "PrepareTest" }),
+      ...workerState("PrepareTest", [quote("prepare-test"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "SynthTest" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
+      ...deployTask("SynthTest", synth, SYNTH_TIMEOUT_SECONDS, "DeployTest"),
+      ...deployTask("DeployTest", deployer, DEPLOY_TIMEOUT_SECONDS, "CheckTest"),
+      ...workerState("CheckTest", [quote("check-test"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "QA" },
+        { exit: WORKER_EXIT.deployAfterWait, next: "WaitDeploy" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
+      WaitDeploy: { Type: "Wait", Seconds: DEPLOY_WAIT_SECONDS, Next: "PrepareTest" },
+      // QA (add-qa-explorer): the QA task, then CheckQA, which records, checks, publishes and routes.
+      ...deployTask("QA", qa, QA_TIMEOUT_SECONDS, "CheckQA"),
+      // CheckQA answers like Review: on a fix round (14), BuildTasks needs the reopened task ids.
+      CheckQA: tokenState([quote("check-qa"), quote("--issue"), ISSUE], {
+        TimeoutSeconds: CHECK_QA_TIMEOUT_SECONDS,
+        Assign: { tasks: expr(`$states.result.exitCode = ${String(WORKER_EXIT.fixRound)} ? [$states.result.tasks] : $tasks`) },
+        Output: expr("{ 'exitCode': $states.result.exitCode }"),
+        Next: "CheckQAExit",
+      }),
+      CheckQAExit: {
+        Type: "Choice",
+        Choices: [
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ok)}`), Assign: { tries: 0 }, Next: "AwaitAcceptance" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.qaRetry)}`), Assign: { tries: 0 }, Next: "QA" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.fixRound)}`), Assign: { tries: 0 }, Next: "BuildTasks" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.deployAfterWait)}`), Assign: { tries: 0 }, Next: "WaitDeploy" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.escalated)}`), Next: "Escalated" },
+        ],
+        Assign: { reason: ESCALATION_REASON.failed },
+        Default: "Escalate",
+      },
+      // Acceptance (add-acceptance-release): an approval of kind `acceptance`, with no timeout. The
+      // owner's decision is all that is kept; a merge at acceptance answers `approve`.
+      AwaitAcceptance: tokenState([quote("await-acceptance"), quote("--issue"), ISSUE], { Output: DECISION_OUTPUT, Next: "AcceptanceDecision" }),
+      AcceptanceDecision: decisionChoice("Triage", "Archive"),
+      // Triage answers like Review: the reviewer maps the owner's revision to reopened tasks (14).
+      Triage: tokenState([quote("triage"), quote("--issue"), ISSUE], {
+        TimeoutSeconds: TRIAGE_TIMEOUT_SECONDS,
+        Assign: { tasks: expr(`$states.result.exitCode = ${String(WORKER_EXIT.fixRound)} ? [$states.result.tasks] : $tasks`) },
+        Output: expr("{ 'exitCode': $states.result.exitCode }"),
+        Next: "TriageExit",
+      }),
+      TriageExit: {
+        Type: "Choice",
+        Choices: [
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.fixRound)}`), Assign: { tries: 0 }, Next: "BuildTasks" },
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.escalated)}`), Next: "Escalated" },
+        ],
+        Assign: { reason: ESCALATION_REASON.failed },
+        Default: "Escalate",
+      },
+      // Release. A resumed or hand-merged release first takes `test`, the release lock, deploying
+      // nothing to it; one from acceptance holds it already.
+      AcquireRelease: tokenState([quote("acquire-test"), quote("--issue"), ISSUE], { Output: {}, Next: "Archive" }),
+      ...workerState("Archive", [quote("archive"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "Merge" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
+      ...workerState("Merge", [quote("merge"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "PrepareProd" },
+        { exit: WORKER_EXIT.mergeAfterWait, next: "WaitMerge" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
+      WaitMerge: { Type: "Wait", Seconds: MERGE_WAIT_SECONDS, Next: "Merge" },
+      // Production from the default branch's head, through the same synth and deployer tasks as `test`.
+      ...workerState("PrepareProd", [quote("prepare-prod"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "SynthProd" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
+      ...deployTask("SynthProd", synth, SYNTH_TIMEOUT_SECONDS, "DeployProd"),
+      ...deployTask("DeployProd", deployer, DEPLOY_TIMEOUT_SECONDS, "CheckProd"),
+      // A failed production deploy escalates at once: no exit 22 here.
+      ...workerState("CheckProd", [quote("check-prod"), quote("--issue"), ISSUE], [
+        { exit: WORKER_EXIT.ok, next: "Released" },
+        { exit: WORKER_EXIT.escalated, next: "Escalated" },
+      ]),
       Escalate: {
         Type: "Task",
         Resource: RUN_TASK_SYNC,
@@ -438,7 +636,7 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
       },
       Escalated: { Type: "Fail", Error: "WorkItemEscalated", Cause: "The work item is escalated and waits for the owner." },
       Ended: { Type: "Succeed", Comment: "Intake ended the run: the issue was rejected, or has a work item from another execution; or Adopt found nothing to resume." },
-      Done: { Type: "Succeed", Comment: "The pull request is open; the work item is pr-open and waits for the owner." },
+      Released: { Type: "Succeed", Comment: "The change is merged, archived and deployed to production, and its smoke check passed; the work item is released and test is free." },
     },
   };
 }

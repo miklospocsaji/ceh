@@ -4,7 +4,7 @@
  * approve, which commands check it, and which paths its build roles may write. The writable
  * globs are a security boundary, so the loader refuses any that leave the target's own code.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { minimatch } from "minimatch";
 import { parse } from "yaml";
@@ -12,6 +12,8 @@ import { z } from "zod";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const TARGETS_DIR = "targets";
+/** A target's folder of files for QA to upload (add-qa-files). */
+const QA_FILES_DIR = "qa-files";
 const CHANGE_ID = "{changeId}";
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -39,6 +41,192 @@ function pathProblem(value: string): string | undefined {
   return undefined;
 }
 
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const OUT = "{out}";
+
+/** The synth command: a plain command holding `{out}`, the assembly's folder, exactly once, and no other placeholder. */
+const synthCommand = z
+  .string()
+  .regex(COMMAND, "must be plain words separated by single spaces, with no quoting or shell syntax")
+  .refine((text) => text.split(OUT).length === 2, `must hold the placeholder ${OUT} exactly once, for the assembly's folder`)
+  .refine((text) => !/[{}]/.test(text.replaceAll(OUT, "")), `may hold only the placeholder ${OUT}`);
+
+/**
+ * A literal https URL: no placeholder, so the worker never fills one in from a stack's outputs,
+ * which an agent-written template sets, and no credentials in it.
+ */
+const httpsUrl = z.string().superRefine((value, ctx) => {
+  let url: URL | undefined;
+  try {
+    url = /[{}]/.test(value) ? undefined : new URL(value);
+  } catch {
+    url = undefined;
+  }
+  if (url?.protocol !== "https:" || url.username !== "" || url.password !== "") {
+    ctx.addIssue({ code: "custom", message: `${value} must be a literal https URL, with no placeholder or credentials` });
+  }
+});
+
+/**
+ * An origin the QA browser may load: a literal https origin, with no path, query, credentials or
+ * placeholder, written exactly as the browser would name it.
+ */
+const origin = z.string().superRefine((value, ctx) => {
+  let url: URL | undefined;
+  try {
+    url = /[{}*]/.test(value) ? undefined : new URL(value);
+  } catch {
+    url = undefined;
+  }
+  if (url?.protocol !== "https:" || url.origin !== value) {
+    ctx.addIssue({ code: "custom", message: `${value} must be a literal https origin, with no path, query, credentials or placeholder` });
+  }
+});
+
+/** A CloudFormation stack name. */
+const stackName = z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,127}$/, "must be a CloudFormation stack name");
+
+/** The only stacks the deployer may deploy to an environment; an assembly with any other is refused. */
+const stacks = z
+  .array(stackName)
+  .min(1)
+  .refine((names) => new Set(names).size === names.length, "must not list a stack twice");
+
+const testEnvironment = z.strictObject({
+  /** The branch deployed to `test`: the default branch plus one change, force-pushed at every deploy. */
+  branch: z.string().regex(BRANCH, "must be a branch name"),
+  /** Run by the synth task in the target's build image, with no credentials; `{out}` is the assembly's folder. */
+  synth: synthCommand,
+  /** The only stacks the deployer may deploy; an assembly with any other is refused. */
+  stacks,
+  /** Must answer 200 with the deployed commit. */
+  smoke: httpsUrl,
+  /** Where the owner tries the change. */
+  web: httpsUrl,
+  /** The only origins QA's browser may load (add-qa-explorer, decision 3); they hold the web URL's origin. */
+  origins: z
+    .array(origin)
+    .min(1)
+    .refine((origins) => new Set(origins).size === origins.length, "must not list an origin twice"),
+});
+
+/**
+ * Production (add-acceptance-release): always deployed from the default branch by Release, after
+ * the factory's merge, so it has no branch; QA never runs there, so it has no origins.
+ */
+const prodEnvironment = z.strictObject({
+  /** Run by the synth task in the target's build image, with no credentials; `{out}` is the assembly's folder. */
+  synth: synthCommand,
+  /** The only stacks the deployer may deploy to production; none of them may be a test stack. */
+  stacks,
+  /** Must answer 200 with the deployed commit. */
+  smoke: httpsUrl,
+  /** Where the change is released to. */
+  web: httpsUrl,
+});
+
+/** Where the target's app runs: one AWS account and region, its `test` environment (add-test-deploy) and `prod` (add-acceptance-release). */
+const environments = z
+  .strictObject({
+    account: z.string().regex(/^\d{12}$/, "must be a 12-digit AWS account id, quoted"),
+    region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d+$/, "must be an AWS region"),
+    test: testEnvironment,
+    prod: prodEnvironment,
+  })
+  .superRefine((environments, ctx) => {
+    // A production deploy must never be able to touch a test stack, nor a test deploy production.
+    const both = environments.prod.stacks.filter((stack) => environments.test.stacks.includes(stack));
+    if (both.length > 0) {
+      ctx.addIssue({ code: "custom", path: ["prod", "stacks"], message: `${both.join(", ")} is listed for both test and prod` });
+    }
+  });
+
+/** The merge (add-acceptance-release, decision 12): the checks that must succeed on a pull request's head before the factory merges it. */
+const merge = z.strictObject({
+  /** Check run names or commit status contexts, matched exactly. */
+  checks: z
+    .array(z.string().min(1, "must be a check's name"))
+    .min(1)
+    .refine((checks) => new Set(checks).size === checks.length, "must not list a check twice"),
+});
+
+/** The only placeholders of a sign-in, filled from the QA login by the QA task, never by the model. */
+const USERNAME = "{username}";
+const PASSWORD = "{password}";
+
+/** Text of a sign-in step that is not a fill value: `{username}` may stand in it (a wait for the signed-in name), `{password}` and any other placeholder never. */
+const stepText = z
+  .string()
+  .min(1)
+  .refine((text) => !/[{}]/.test(text.replaceAll(USERNAME, "")), `may hold only the placeholder ${USERNAME}; ${PASSWORD} is only a fill value`);
+/** Text that names an element: no placeholder at all. */
+const elementText = z
+  .string()
+  .min(1)
+  .refine((text) => !/[{}]/.test(text), "may hold no placeholder; {username} and {password} are only fill values");
+
+/** An element of the sign-in page: by its ARIA role and accessible name, or by its label. */
+const elementFields = { role: elementText.optional(), name: elementText.optional(), label: elementText.optional() };
+const namesOneElement = (element: { role?: string | undefined; name?: string | undefined; label?: string | undefined }): boolean =>
+  element.label !== undefined ? element.role === undefined && element.name === undefined : element.role !== undefined && element.name !== undefined;
+const NAMES_ONE_ELEMENT = "must name an element by role and name, or by label";
+
+/** A fill value: literal text, or exactly one of the placeholders. */
+const fillValue = z
+  .string()
+  .min(1)
+  .refine((text) => text === USERNAME || text === PASSWORD || !/[{}]/.test(text), `must be ${USERNAME}, ${PASSWORD} or text with no placeholder`);
+
+/**
+ * One declared sign-in step (add-qa-explorer, decision 4): data the QA task follows, never code.
+ * Exactly one of `click`, `fill` and `wait`, so an error names the step's own field.
+ */
+const loginStep = z
+  .strictObject({
+    click: z.strictObject(elementFields).refine(namesOneElement, NAMES_ONE_ELEMENT).optional(),
+    fill: z.strictObject({ ...elementFields, value: fillValue }).refine(namesOneElement, NAMES_ONE_ELEMENT).optional(),
+    wait: z
+      .strictObject({ origin: origin.optional(), text: stepText.optional() })
+      .refine((wait) => wait.origin !== undefined || wait.text !== undefined, "must wait for an origin, a text or both")
+      .optional(),
+  })
+  .refine((step) => Object.keys(step).length === 1, "must be exactly one of click, fill and wait")
+  .transform((step) => step as LoginStep);
+
+/** An element named by its ARIA role and accessible name, or by its label. */
+export type LoginElement = { role: string; name: string } | { label: string };
+/** One sign-in step, of exactly one kind. */
+export type LoginStep = { click: LoginElement } | { fill: LoginElement & { value: string } } | { wait: { origin?: string; text?: string } };
+
+/** A file QA may upload (add-qa-files): its name under the target's `qa-files/`, and a line for the prompt on what it holds. */
+const qaFile = z.strictObject({
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "must be a plain file name, with no path"),
+  about: z.string().regex(/^\S(.*\S)?$/, "must be one line that says what the file holds"),
+});
+
+/**
+ * QA's settings (add-qa-explorer): the viewports, the sign-in if QA signs in (without one QA runs
+ * signed out), and the files it may upload, if any.
+ */
+const qa = z.strictObject({
+  viewports: z
+    .array(z.enum(["desktop", "mobile"]))
+    .min(1)
+    .refine((viewports) => new Set(viewports).size === viewports.length, "must not list a viewport twice"),
+  login: z
+    .strictObject({
+      /** Where the sign-in starts: a literal https URL on one of the test environment's origins. */
+      start: httpsUrl,
+      steps: z.array(loginStep).min(1),
+    })
+    .optional(),
+  files: z
+    .array(qaFile)
+    .min(1)
+    .refine((files) => new Set(files.map((file) => file.name)).size === files.length, "must not list a file twice")
+    .optional(),
+});
+
 const path = z.string().superRefine((value, ctx) => {
   const problem = pathProblem(value);
   if (problem !== undefined) ctx.addIssue({ code: "custom", message: `${value} ${problem}` });
@@ -51,7 +239,7 @@ export const TargetSchema = z
     /** `<owner>/<repo>` on GitHub. */
     repository: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be <owner>/<repo>"),
     /** The branch pull requests merge into. */
-    defaultBranch: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/, "must be a branch name"),
+    defaultBranch: z.string().regex(BRANCH, "must be a branch name"),
     /** The only login whose `/approve` counts (ADR 0009). */
     owner: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/, "must be a GitHub login"),
     commands: z.strictObject({
@@ -74,8 +262,41 @@ export const TargetSchema = z
     writable: z.record(z.string().regex(NAME, "must be a role name"), z.array(path).min(1)),
     /** The estimated model cost a work item may reach, in USD, per auth mode (ADR 0006): real money only in `api-key` mode. */
     budgetUsd: z.strictObject({ "api-key": z.number().positive(), subscription: z.number().positive() }),
+    environments,
+    merge,
+    qa,
   })
   .superRefine((target, ctx) => {
+    const { test } = target.environments;
+    // QA's browser opens the web URL, so its origin must be one it may load.
+    const webOrigin = originOf(test.web);
+    if (webOrigin !== undefined && !test.origins.includes(webOrigin)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["environments", "test", "origins"],
+        message: `the origins ${test.origins.join(", ")} do not hold the web URL's origin ${webOrigin}`,
+      });
+    }
+    const login = target.qa.login;
+    if (login !== undefined) {
+      const start = originOf(login.start);
+      if (start !== undefined && !test.origins.includes(start)) {
+        ctx.addIssue({ code: "custom", path: ["qa", "login", "start"], message: `the sign-in's start ${login.start} is on none of the test environment's origins` });
+      }
+      login.steps.forEach((step, index) => {
+        if ("wait" in step && step.wait.origin !== undefined && !test.origins.includes(step.wait.origin)) {
+          ctx.addIssue({ code: "custom", path: ["qa", "login", "steps", index, "wait", "origin"], message: `${step.wait.origin} is none of the test environment's origins` });
+        }
+      });
+    }
+    // The worker force-pushes the test branch, so it can never be the branch pull requests merge into.
+    if (target.environments.test.branch === target.defaultBranch) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["environments", "test", "branch"],
+        message: `the test environment's branch ${target.environments.test.branch} is the default branch, which is never force-pushed`,
+      });
+    }
     // A probe file under the contracts path: no role's globs may match it.
     const probe = `${target.contracts.replace(/\/$/, "")}/contract.ts`;
     for (const [role, globs] of Object.entries(target.writable)) {
@@ -86,6 +307,15 @@ export const TargetSchema = z
   });
 
 export type Target = z.infer<typeof TargetSchema>;
+
+/** A URL's origin, or undefined if it is no URL: another check names that problem. */
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
 
 /** As the role guard matches: a path is writable if a glob matches it and no `!` glob does. */
 function isWritable(file: string, globs: readonly string[]): boolean {
@@ -133,7 +363,19 @@ export async function loadTarget(name: string, options: TargetOptions = {}): Pro
     throw new TargetConfigError(name, issue?.path.join(".") || "config", issue?.message ?? "invalid");
   }
   if (parsed.data.name !== name) throw new TargetConfigError(name, "name", `${file} names the target ${parsed.data.name}`);
+  for (const [index, { name: qaFileName }] of (parsed.data.qa.files ?? []).entries()) {
+    // lstat: a symbolic link, which could lead out of the target's folder, is refused too.
+    const found = await lstat(qaFilePath(name, qaFileName, options)).catch(() => undefined);
+    if (found?.isFile() !== true) {
+      throw new TargetConfigError(name, `qa.files.${String(index)}.name`, `${join(TARGETS_DIR, name, QA_FILES_DIR, qaFileName)} is missing or is not a regular file`);
+    }
+  }
   return parsed.data;
+}
+
+/** Where a target's QA file is, in this repository or the image. */
+export function qaFilePath(target: string, file: string, options: TargetOptions = {}): string {
+  return join(options.root ?? REPO_ROOT, TARGETS_DIR, target, QA_FILES_DIR, file);
 }
 
 /** The names of the folders under `targets/`, sorted; none if there is no such folder. */

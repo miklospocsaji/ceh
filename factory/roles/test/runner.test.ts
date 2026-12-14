@@ -19,7 +19,7 @@ import { ProposalResult } from "@ceh/factory-artifacts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RoleConfigError, type Role } from "../src/config.ts";
 import { renderPrompt, type RetryEvidence } from "../src/prompt.ts";
-import { AttemptFailed, createRunner, type QueryFn, type Recorder, type WorkItem } from "../src/runner.ts";
+import { AttemptFailed, createRunner, type QueryFn, type Recorder, type RunnerOptions, type WorkItem } from "../src/runner.ts";
 
 const CHANGE_ID = "add-sample";
 const CHANGE = `openspec/changes/${CHANGE_ID}`;
@@ -260,8 +260,9 @@ interface RunInput {
   role?: Role;
   evidence?: RetryEvidence;
   env?: Record<string, string | undefined>;
-  container?: "worker" | "build";
+  container?: "worker" | "build" | "qa";
   item?: Partial<WorkItem>;
+  mcpServers?: RunnerOptions["mcpServers"];
 }
 
 /** Runs the role against a stubbed `query` that yields `steps` in order, throwing at an Error. */
@@ -280,7 +281,13 @@ async function run(steps: (SDKMessage | Error)[], input: RunInput = {}): Promise
     })();
   };
   const recorder = new MemoryRecorder();
-  const runRole = createRunner({ query, recorder, env: input.env ?? PARENT_ENV, ...(input.container === undefined ? {} : { container: input.container }) });
+  const runRole = createRunner({
+    query,
+    recorder,
+    env: input.env ?? PARENT_ENV,
+    ...(input.container === undefined ? {} : { container: input.container }),
+    ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+  });
   let outcome: Outcome;
   try {
     outcome = { value: await runRole(input.role ?? sampleRole(), { ...workItem(), ...input.item }, input.evidence) };
@@ -777,5 +784,82 @@ describe("runRole", () => {
     const result = await run([init("ANTHROPIC_API_KEY"), toolUse(), success(VALID_RESULT)]);
     expect(failed(result.outcome).reason).toBe("auth-mode-mismatch");
     expect(result.pulled).toBe(1);
+  });
+});
+
+describe("the QA container (add-qa-explorer)", () => {
+  const SERVERS = ["desktop", "mobile"] as const;
+  const ALLOWED = SERVERS.flatMap((server) => [`mcp__${server}__browser_navigate`, `mcp__${server}__browser_snapshot`]);
+  const qaRole = (overrides: Partial<Role> = {}) =>
+    sampleRole({ name: "qa-explorer", runsIn: "qa", tools: ["Read"], allow: ["Read", ...ALLOWED], writable: [], skills: [], mcpServers: [...SERVERS], ...overrides });
+  const server = (name: string) => ({ type: "stdio" as const, command: "node", args: ["/opt/playwright-mcp/cli.js", "--config", `/run/qa/${name}.json`] });
+  const servers = { desktop: server("desktop"), mobile: server("mobile"), extra: server("extra") };
+
+  it("Scenario: Worker refuses the QA explorer", async () => {
+    for (const container of [undefined, "worker", "build"] as const) {
+      const result = await run([init(), success(VALID_RESULT)], { role: qaRole(), mcpServers: servers, ...(container === undefined ? {} : { container }) });
+      const error = "error" in result.outcome ? result.outcome.error : undefined;
+      expect(error).toBeInstanceOf(RoleConfigError);
+      expect(error).toMatchObject({ role: "qa-explorer", field: "runsIn" });
+      expect(String(error)).toContain("only in the QA container");
+      expect(result.calls).toEqual([]);
+    }
+  });
+
+  it("Scenario: QA container refuses another role", async () => {
+    for (const role of [sampleRole({ name: "implementer", runsIn: "build" }), sampleRole({ name: "reviewer" })]) {
+      const result = await run([init(), success(VALID_RESULT)], { role, container: "qa", mcpServers: servers });
+      const error = "error" in result.outcome ? result.outcome.error : undefined;
+      expect(error).toBeInstanceOf(RoleConfigError);
+      expect(String(error)).toContain(role.name);
+      expect(result.calls).toEqual([]);
+    }
+  });
+
+  it("passes only the servers the role names, loaded up front, with no other MCP server, settings or sandbox", async () => {
+    const options = onlyOptions(await run([init(), success(VALID_RESULT)], { role: qaRole(), container: "qa", mcpServers: servers }));
+    expect(Object.keys(options.mcpServers ?? {}).sort()).toEqual(["desktop", "mobile"]);
+    expect(options.mcpServers?.["desktop"]).toEqual({ ...servers.desktop, alwaysLoad: true });
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.settingSources).toEqual([]);
+    expect(options.settings).toEqual({ disableClaudeAiConnectors: true });
+    expect(options.sandbox).toEqual({ enabled: false });
+    expect(options.permissionMode).toBe("dontAsk");
+  });
+
+  it("refuses to run a QA role whose servers the caller did not give", async () => {
+    const result = await run([init(), success(VALID_RESULT)], { role: qaRole(), container: "qa", mcpServers: { desktop: server("desktop") } });
+    expect("error" in result.outcome ? String(result.outcome.error) : "").toContain("mobile");
+    expect(result.calls).toEqual([]);
+  });
+
+  it("Scenario: QA explorer cannot write files", async () => {
+    const options = onlyOptions(await run([init(), success(VALID_RESULT)], { role: qaRole(), container: "qa", mcpServers: servers }));
+    expect(options.tools).toEqual(["Read"]);
+    for (const tool of ["Write", "Edit", "NotebookEdit", "Bash", "WebFetch"]) {
+      expect(options.tools).not.toContain(tool);
+      expect(options.allowedTools).not.toContain(tool);
+    }
+    // And the path guard still denies a write, with no writable path at all.
+    const guard = options.hooks?.PreToolUse?.find((matcher) => matcher.matcher === "Edit|Write|NotebookEdit")?.hooks[0];
+    const output = await guard?.(
+      { hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(worktree, "note.md"), content: "x" }, tool_use_id: "t", session_id: SESSION, transcript_path: "", cwd: worktree },
+      "t",
+      { signal: new AbortController().signal },
+    );
+    expect(hookDecision(output ?? {}).decision).toBe("deny");
+    expect(existsSync(join(worktree, "note.md"))).toBe(false);
+  });
+
+  it("Scenario: QA explorer cannot run page scripts", async () => {
+    const options = onlyOptions(await run([init(), success(VALID_RESULT)], { role: qaRole(), container: "qa", mcpServers: servers }));
+    expect(options.allowedTools).toEqual(["Read", ...ALLOWED]);
+    for (const name of SERVERS) {
+      for (const tool of ["browser_evaluate", "browser_run_code_unsafe", "browser_network_request", "browser_get_config"]) {
+        // Never pre-approved, and denied outright, whatever an allow rule says: deny wins.
+        expect(options.allowedTools).not.toContain(`mcp__${name}__${tool}`);
+        expect(options.disallowedTools).toContain(`mcp__${name}__${tool}`);
+      }
+    }
   });
 });

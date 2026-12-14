@@ -12,6 +12,10 @@
  *    the work item back to Design; too many failures escalate; otherwise the next build's
  *    `input.json` and the task's `next.json` are written, then its attempt is opened.
  *
+ * A contract task, with no source files (add-contract-tasks): its scenarios are the architect's
+ * contracts', so only the test author builds it, its gates are green, and its passed attempt
+ * commits the tests with the tick and finishes the task. Reopened, it starts with the test author.
+ *
  * Limits per task: MAX_TEST_AUTHOR_ATTEMPTS failed test author attempts, MAX_IMPLEMENTER_ATTEMPTS
  * implementer sessions and MAX_INFRA_FAILURES `infra` labels. Builds after `infra` and the
  * gates-only re-run after the first `flaky` count toward neither role's limit.
@@ -49,16 +53,17 @@ import {
   type TaskRow,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { CodeReviewResult, type CodeReviewFinding } from "@ceh/factory-artifacts";
+import { CodeReviewResult, QaReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
 import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
-import { nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
+import { isContractTask, nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
 import { classificationOf, failedChecks } from "./design-flaw.ts";
 import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
-import { resumeGuidance, retriesSince } from "./resume.ts";
+import { QA_ROLE, qaFindingsFor } from "./qa-run.ts";
+import { resumeGuidance, retriesSince, revisionGuidance } from "./resume.ts";
 
 const run = promisify(execFile);
 const MAX_BUFFER = 256 * 1024 * 1024;
@@ -143,21 +148,32 @@ function startOf(task: TaskRow): bigint {
   return reopened > plan ? reopened : plan;
 }
 
-/** What a reopened task's builds get from the review that reopened it; undefined for a task never reopened. */
+/**
+ * What a reopened task's builds get from the review or the QA report that reopened it; undefined
+ * for a task never reopened.
+ */
 interface FixRound {
-  findings: CodeReviewFinding[];
-  /** The test author runs first: the task was re-planned, or a finding for it is about a test. */
+  /** A review's findings for the task. */
+  findings?: CodeReviewFinding[];
+  /** A QA report's failed scenarios and findings for the task (add-qa-explorer, decision 9). */
+  qa?: QaBuildFindings;
+  /** The test author runs first: the task was re-planned, or a review finding for it is about a test. */
   testFirst: boolean;
 }
 
 async function fixRoundOf(ctx: StepContext, item: WorkItemRow, task: TaskRow): Promise<FixRound | undefined> {
   if (task.reopenedBy === null) return undefined;
-  const reviewAttempt = (await listAttempts(ctx.db, item.id)).find((attempt) => attempt.id === task.reopenedBy);
-  const parsed = CodeReviewResult.safeParse(reviewAttempt?.result);
+  const reopening = (await listAttempts(ctx.db, item.id)).find((attempt) => attempt.id === task.reopenedBy);
   const tasks = await listTasks(ctx.db, item.id);
+  const replanned = BigInt(task.planAttemptId) > BigInt(task.reopenedBy);
+  if (reopening?.role === QA_ROLE) {
+    const report = QaReport.safeParse(reopening.result);
+    // The app failed, not a test: the implementer fixes it against the task's committed tests.
+    return { qa: report.success ? qaFindingsFor(report.data, tasks, task.taskId) : { scenarios: [], findings: [] }, testFirst: replanned };
+  }
+  const parsed = CodeReviewResult.safeParse(reopening?.result);
   const last = tasks.at(-1)?.taskId === task.taskId;
   const findings = parsed.success ? parsed.data.findings.filter((finding) => finding.task === task.taskId || (last && finding.task === null)) : [];
-  const replanned = BigInt(task.planAttemptId) > BigInt(task.reopenedBy);
   return { findings, testFirst: replanned || findings.some((finding) => finding.kind === "test") };
 }
 
@@ -205,8 +221,10 @@ async function record(ctx: StepContext, item: WorkItemRow, task: TaskRow, attemp
   }
 
   if (result.outcome === "passed") {
-    const commit = await commitBuild(ctx, item, task, attempt, worktree, patch, paths, base);
-    if (role === ctx.implementer) await markTaskDone(db, item.id, task.taskId, commit);
+    // A contract task, or one an earlier task built (its test author's gates ran green), is done with its tests (add-contract-tasks).
+    const finishing = role === ctx.implementer || isContractTask(task) || gates?.mode === "green";
+    const commit = await commitBuild(ctx, item, task, attempt, worktree, patch, paths, base, finishing);
+    if (finishing) await markTaskDone(db, item.id, task.taskId, commit);
     await closeAttempt(db, attempt.id, { outcome: "succeeded", ...(result.roleResult === undefined ? {} : { result: result.roleResult }), ...withGates });
     return;
   }
@@ -249,19 +267,24 @@ async function classify(ctx: StepContext, item: WorkItemRow, task: TaskRow, gate
  * The implementer's commit also ticks the task in `tasks.md`. A commit that a crashed step already
  * made for this attempt is found by its trailer and pushed again, not made twice.
  */
-async function commitBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, attempt: AttemptRow, worktree: string, patch: string, paths: readonly string[], base: string): Promise<string> {
+async function commitBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, attempt: AttemptRow, worktree: string, patch: string, paths: readonly string[], base: string, finishing: boolean): Promise<string> {
   const head = await git(worktree, "rev-parse", "HEAD");
   const made = await git(worktree, "log", "-1", "--format=%H", "--extended-regexp", `--grep=^${ATTEMPT_TRAILER}: ${attempt.id}$`, `${base}..HEAD`);
   let commit = made === "" ? undefined : made;
 
   if (commit === undefined) {
     const implementing = attempt.role === ctx.implementer.name;
+    // The commit that finishes the task ticks it: the implementer's, or the tests of a contract task or of a task built already.
     await applyPatch(worktree, patch);
     const tasksMd = `openspec/changes/${item.changeId}/tasks.md`;
-    if (implementing) await tick(join(worktree, tasksMd), task.taskId);
-    const subject = implementing ? `feat(${item.changeId}): task ${task.taskId} ${task.title}` : `test(${item.changeId}): tests for task ${task.taskId}`;
+    if (finishing) await tick(join(worktree, tasksMd), task.taskId);
+    const subject = implementing
+      ? `feat(${item.changeId}): task ${task.taskId} ${task.title}`
+      : finishing
+        ? `test(${item.changeId}): task ${task.taskId} ${task.title}`
+        : `test(${item.changeId}): tests for task ${task.taskId}`;
     const message = `${subject}\n\nWritten by the ${attempt.role} role for issue #${String(item.issueNumber)}.\n\n${ATTEMPT_TRAILER}: ${attempt.id}`;
-    commit = await commitPaths({ worktree, paths: implementing ? [...paths, tasksMd] : paths, message, ...(ctx.committer === undefined ? {} : { identity: ctx.committer }) });
+    commit = await commitPaths({ worktree, paths: finishing ? [...paths, tasksMd] : paths, message, ...(ctx.committer === undefined ? {} : { identity: ctx.committer }) });
   }
   await ctx.forge.pushBranch({ worktree, branch: item.branch });
   return commit ?? head;
@@ -358,8 +381,10 @@ function evidenceOf(attempt: AttemptRow, label: { kind: string; evidence: string
 
 async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktree: string): Promise<StepResult> {
   const fix = await fixRoundOf(ctx, item, task);
-  // A reopened task's tests are committed already, unless it must start with the test author.
-  const h = replay(ctx, await taskAttempts(ctx, item, task), await retriesSince(ctx.db, item.id), fix !== undefined && !fix.testFirst);
+  const contract = isContractTask(task);
+  // A reopened task's tests are committed already, unless it must start with the test author. A
+  // contract task is only ever built by its test author (add-contract-tasks).
+  const h = replay(ctx, await taskAttempts(ctx, item, task), await retriesSince(ctx.db, item.id), !contract && fix !== undefined && !fix.testFirst);
   const label = h.last;
 
   if (label?.kind === "design-flaw") {
@@ -377,7 +402,7 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
   }
   const afterWait = label?.kind === "infra";
 
-  if (!h.tested) {
+  if (!h.tested || contract) {
     if (h.testFailures >= MAX_TEST_AUTHOR_ATTEMPTS) {
       const limit = limitMessage(ctx.testAuthor, h.testFailure?.failureReason ?? undefined);
       return escalate(ctx, item, `Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`} Evidence from the last one:`, h.evidence?.evidence ?? "", "test-author attempts");
@@ -420,11 +445,11 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
   // Numbered over every plan's attempts of the task id, so a re-planned task never reuses a prefix.
   const n = (await listAttempts(db, item.id)).filter((attempt) => attempt.taskId === task.taskId && attempt.role === request.role).length + 1;
   const prefix = `${taskPrefix(item.changeId, task.taskId)}/${request.role}/${String(n)}`;
-  const implementing = request.role === ctx.implementer.name;
-  const guidance = await resumeGuidance(db, item.id);
-  const covered = implementing
-    ? (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios)
-    : undefined;
+  // The green gates cover every scenario done so far. Every build may run them: the test author's
+  // too, for a contract task or a task an earlier one built (add-contract-tasks).
+  // A `/resume`'s text, or, for the first build of a task an acceptance revision reopened, the owner's `/revise` text.
+  const guidance = (await resumeGuidance(db, item.id)) ?? (await revisionGuidance(db, item.id, task));
+  const covered = (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios);
 
   const input = {
     target: ctx.target.name,
@@ -434,9 +459,11 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
     cloneUrl: ctx.cloneUrl,
     task: { id: task.taskId, title: task.title, dependsOn: task.dependsOn, files: task.files, scenarios: task.scenarios, tests: task.tests },
     ...(request.evidence === undefined ? {} : { evidence: request.evidence }),
-    ...(covered === undefined ? {} : { coveredSoFar: covered }),
+    coveredSoFar: covered,
     ...(guidance === undefined ? {} : { ownerGuidance: guidance.text }),
-    ...(request.fix === undefined ? {} : { reviewFindings: request.fix.findings, fixRound: true }),
+    ...(request.fix === undefined
+      ? {}
+      : { ...(request.fix.findings === undefined ? {} : { reviewFindings: request.fix.findings }), ...(request.fix.qa === undefined ? {} : { qaFindings: request.fix.qa }), fixRound: true }),
   };
   const next: NextBuild = { role: request.role, mode: request.mode, input: `${prefix}/input.json`, ...(request.patch === undefined ? {} : { patch: request.patch }) };
   await store.put(next.input, `${JSON.stringify(input, null, 2)}\n`);

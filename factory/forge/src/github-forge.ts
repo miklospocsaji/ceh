@@ -11,7 +11,24 @@ import { execFile } from "node:child_process";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { Octokit } from "@octokit/rest";
-import { ForgeError, type CreatedBranch, type Forge, type ForgeErrorKind, type Issue, type IssueComment, type NewPullRequest, type NewReview, type PullRequest, type PullRequestReview, type PushBranchOptions } from "./forge.ts";
+import {
+  ForgeError,
+  type CommitCheck,
+  type CreatedBranch,
+  type Forge,
+  type ForgeErrorKind,
+  type Issue,
+  type IssueComment,
+  type MergeOptions,
+  type NewPullRequest,
+  type NewReview,
+  type PullRequest,
+  type PullRequestReview,
+  type PullRequestStatus,
+  type PushBranchOptions,
+  type PushCommitOptions,
+  pushCommitProblem,
+} from "./forge.ts";
 import type { TokenProvider } from "./github-app.ts";
 
 /** Runs git; GitHubForge uses it only to push. */
@@ -131,6 +148,13 @@ export class GitHubForge implements Forge {
     return { id: data.id, issueNumber, author: data.user?.login ?? "", body: data.body ?? "", createdAt: new Date(data.created_at) };
   }
 
+  async listComments(issueNumber: number): Promise<IssueComment[]> {
+    const data = await this.#call(`listing the comments of issue #${String(issueNumber)}`, () =>
+      this.#octokit.paginate(this.#octokit.rest.issues.listComments, { owner: this.#owner, repo: this.#repo, issue_number: issueNumber, per_page: 100 }),
+    );
+    return data.map((comment) => ({ id: comment.id, issueNumber, author: comment.user?.login ?? "", body: comment.body ?? "", createdAt: new Date(comment.created_at) }));
+  }
+
   async branchExists(branch: string): Promise<boolean> {
     return (await this.#branchSha(branch)) !== undefined;
   }
@@ -175,6 +199,22 @@ export class GitHubForge implements Forge {
   }
 
   /**
+   * `+<commit>:refs/heads/<branch>`: the `+` forces that one ref and no other, so no `--force`.
+   * Through the same credential helper as every push.
+   */
+  async pushCommit(options: PushCommitOptions): Promise<void> {
+    const { worktree, commit, branch } = options;
+    const problem = pushCommitProblem(options);
+    if (problem !== undefined) throw new ForgeError(`refusing to force-push: ${problem}`, "failed");
+    const args = [...this.#credentialArgs(), "push", "--no-verify", this.#repositoryUrl(), `+${commit}:refs/heads/${branch}`];
+    try {
+      await this.#git(args, { cwd: worktree, env: await this.#gitEnv() });
+    } catch (error) {
+      throw new ForgeError(`force-pushing ${commit.slice(0, 7)} to branch ${branch} failed: ${this.#scrub(messageOf(error))}`, "failed");
+    }
+  }
+
+  /**
    * A partial clone (`--filter=blob:none`) through the same credential helper as pushes. The
    * helper is given with `git -c`, so it is not written into the clone's config, and the
    * clone's `origin` is the plain HTTPS URL.
@@ -204,6 +244,18 @@ export class GitHubForge implements Forge {
     return found === undefined ? undefined : toPullRequest(found);
   }
 
+  async findMergedPullRequest(head: string): Promise<PullRequestStatus | undefined> {
+    const { data } = await this.#call(`finding the merged pull request from ${head}`, () =>
+      this.#octokit.rest.pulls.list({ owner: this.#owner, repo: this.#repo, head: `${this.#owner}:${head}`, state: "closed", per_page: 20 }),
+    );
+    // Newest first; a closed one may be unmerged, which only `pulls.get` says for certain.
+    for (const candidate of [...data].sort((a, b) => b.number - a.number)) {
+      const pr = await this.getPullRequest(candidate.number);
+      if (pr.merged) return pr;
+    }
+    return undefined;
+  }
+
   async createReview(review: NewReview): Promise<PullRequestReview> {
     const { data } = await this.#call(`posting a review on pull request #${String(review.number)}`, () =>
       this.#octokit.rest.pulls.createReview({ owner: this.#owner, repo: this.#repo, pull_number: review.number, body: review.body, event: review.event }),
@@ -216,6 +268,45 @@ export class GitHubForge implements Forge {
       this.#octokit.paginate(this.#octokit.rest.pulls.listReviews, { owner: this.#owner, repo: this.#repo, pull_number: number, per_page: 100 }),
     );
     return data.map(toReview);
+  }
+
+  async getPullRequest(number: number): Promise<PullRequestStatus> {
+    const { data } = await this.#call(`reading pull request #${String(number)}`, () => this.#octokit.rest.pulls.get({ owner: this.#owner, repo: this.#repo, pull_number: number }));
+    return {
+      ...toPullRequest(data),
+      state: data.state === "closed" ? "closed" : "open",
+      merged: data.merged,
+      mergeCommitSha: data.merged ? data.merge_commit_sha : null,
+      headSha: data.head.sha,
+      headRef: data.head.ref,
+      baseRef: data.base.ref,
+    };
+  }
+
+  async updatePullRequest(number: number, update: { body: string }): Promise<void> {
+    await this.#call(`updating pull request #${String(number)}`, () => this.#octokit.rest.pulls.update({ owner: this.#owner, repo: this.#repo, pull_number: number, body: update.body }));
+  }
+
+  /** GitHub answers 409 when the head is not `sha`, and 405 when a conflict or a protection rule refuses the merge. */
+  async mergePullRequest(number: number, options: MergeOptions): Promise<{ sha: string }> {
+    const { data } = await this.#call(`merging pull request #${String(number)}`, () =>
+      this.#octokit.rest.pulls.merge({ owner: this.#owner, repo: this.#repo, pull_number: number, sha: options.sha, merge_method: "merge", commit_title: options.title }),
+    );
+    return { sha: data.sha };
+  }
+
+  /** Every check run (`filter=all`, so a replaced run is listed too) and every status, newest first; never the combined status. */
+  async commitChecks(sha: string): Promise<CommitCheck[]> {
+    const runs = await this.#call(`reading the check runs of ${sha.slice(0, 7)}`, () =>
+      this.#octokit.paginate(this.#octokit.rest.checks.listForRef, { owner: this.#owner, repo: this.#repo, ref: sha, filter: "all", per_page: 100 }),
+    );
+    const statuses = await this.#call(`reading the statuses of ${sha.slice(0, 7)}`, () =>
+      this.#octokit.paginate(this.#octokit.rest.repos.listCommitStatusesForRef, { owner: this.#owner, repo: this.#repo, ref: sha, per_page: 100 }),
+    );
+    // Check run ids grow with each run, so the highest is the newest; GitHub lists statuses newest first.
+    const fromRuns = [...runs].sort((a, b) => b.id - a.id).map((run): CommitCheck => ({ name: run.name, source: "check-run", state: checkRunState(run.status, run.conclusion), url: run.html_url ?? undefined }));
+    const fromStatuses = [...statuses].sort((a, b) => b.id - a.id).map((status): CommitCheck => ({ name: status.context, source: "status", state: statusState(status.state), url: status.target_url ?? undefined }));
+    return [...fromRuns, ...fromStatuses];
   }
 
   #repositoryUrl(): string {
@@ -279,6 +370,16 @@ interface PullRequestData {
 
 function toPullRequest(data: PullRequestData): PullRequest {
   return { number: data.number, url: data.html_url, head: data.head.ref, base: data.base.ref, title: data.title, body: data.body ?? "" };
+}
+
+function checkRunState(status: string, conclusion: string | null): CommitCheck["state"] {
+  if (status !== "completed") return "pending";
+  return conclusion === "success" || conclusion === "neutral" || conclusion === "skipped" ? "success" : "failure";
+}
+
+function statusState(state: string): CommitCheck["state"] {
+  if (state === "success") return "success";
+  return state === "pending" ? "pending" : "failure";
 }
 
 function toReview(data: { id: number; user: { login: string } | null; body: string; state: string }): PullRequestReview {

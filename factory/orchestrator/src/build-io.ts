@@ -33,6 +33,27 @@ export interface NextBuild {
   patch?: string;
 }
 
+/**
+ * A contract task (add-contract-tasks): a planned task with no source files, whose scenarios the
+ * architect's contracts already satisfy. Only the test author builds it, and its tests must pass at once.
+ */
+export function isContractTask(task: { readonly files: readonly string[] }): boolean {
+  return task.files.length === 0;
+}
+
+/** The roles the build container runs, each followed by its gates. */
+export const BUILD_ROLES: readonly string[] = ["test-author", "implementer"];
+
+/**
+ * Which gates follow a build role: red after the test author, so its tests fail first, and green
+ * after the implementer, and after the test author of a contract task. Undefined for a role with no gates.
+ */
+export function buildGateMode(role: string, task: { readonly files: readonly string[] }): "red" | "green" | undefined {
+  if (role === "implementer") return "green";
+  if (role === "test-author") return isContractTask(task) ? "green" : "red";
+  return undefined;
+}
+
 /** `work-items/<changeId>/tasks/<taskId>`: everything of one task's builds. */
 export function taskPrefix(changeId: string, taskId: string): string {
   return `work-items/${changeId}/tasks/${taskId}`;

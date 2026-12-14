@@ -22,9 +22,17 @@
  * | build                            | refused: nothing awaits        | refused: `/abort`, a new issue | applied: stops      | refused: running         | applied        |
  * | aborted, escalated               | refused: `/resume`             | refused: `/resume`             | refused: nothing runs | applied: starts        | applied        |
  * | pr-open                          | refused: the PR is open        | refused: the PR is open        | refused: nothing runs | refused: the PR is open | applied        |
+ * | deploying-test, qa               | busy                           | busy                           | applied: stops      | refused: running         | applied        |
+ * | awaiting-test                    | refused: waits for `test`      | refused: waits for `test`      | applied: stops      | refused: running         | applied        |
+ * | pr-open, holding `test`          | refused: the PR is open        | refused: the PR is open        | applied: frees test | refused: the PR is open | applied        |
+ *
+ * Stopping a work item frees the target's `test` environment if it holds it, or takes it off its
+ * queue (add-test-deploy). A closed issue of a `pr-open` work item that holds `test`, as a merge
+ * closes it, only frees `test` and comments once; the work item stays `pr-open`.
  *
  * A `/resume` with no text of a work item escalated after a `changes-requested` review is refused:
- * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer).
+ * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer). So is one
+ * of a work item escalated on an accepted QA report (add-qa-explorer, `qaEscalation`).
  * An unknown verb is `unknown` in every state. `/resume` is "running" while DescribeExecution says
  * so, whatever the state; a work item in a running state whose execution ended (stopped or failed
  * outside the factory) can be resumed. A local run's work item, with no execution, answers `/abort`
@@ -32,8 +40,11 @@
  */
 import { ForgeError, type IssueComment } from "@ceh/factory-forge";
 import {
+  findWorkItemByIssue,
   abortOpenAttempts,
   closeApproval,
+  environmentStatus,
+  heldEnvironment,
   closeAttempt,
   findOpenApproval,
   inTransaction,
@@ -52,22 +63,28 @@ import {
   type WorkItemRow,
 } from "@ceh/factory-ledger";
 import { effectiveAuthMode, questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
-import type { Approver, Reviser } from "../approval.ts";
+import type { Approver, Reviser, TaskTokens } from "../approval.ts";
+import type { ArtifactStore } from "../build-io.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
+import { qaEscalation } from "../check-qa.ts";
 import { reviewEscalation } from "../review.ts";
+import { freeTestLocked, TEST_ENVIRONMENT, type FreeOutcome } from "../test-environment.ts";
 import { ABORT_ERROR, clusterOf, latestOpenTask, resumeExecutionName, type EcsTasks, type Executions } from "./executions.ts";
 import { parseCommand, type Command, type KnownVerb } from "./parse.ts";
 import { answerQuestion, type PendingQuestion } from "./question.ts";
 import {
   abortedReply,
   busyReply,
+  doneReply,
   helpReply,
   issueClosedComment,
   localRunReply,
   nothingAwaitsDuringBuildReply,
   nothingAwaitsReply,
   nothingRunsReply,
+  testFreedOnCloseComment,
+  waitingForTestReply,
   overBudgetReply,
   pullRequestOpenReply,
   questionBusyReply,
@@ -75,6 +92,7 @@ import {
   questionNeedsTextReply,
   resumeClosedIssueReply,
   resumeFailedReply,
+  releasingReply,
   resumeNeedsGuidanceReply,
   resumeNoWorkItemReply,
   resumePullRequestOpenReply,
@@ -97,6 +115,10 @@ export interface QuestionContext {
   runRole: RunRole;
   proposalAuthor: Role;
   architect: Role;
+  /** The reviewer, who revises and answers at acceptance; the worker always gives it. */
+  reviewer?: Role;
+  /** The artifact store, where each task's last green gates are, for a question at acceptance; the worker always gives it. */
+  store?: ArtifactStore;
   /** Where the fresh clone for an answer goes; defaults to the system's temp directory. */
   home?: string;
 }
@@ -113,6 +135,8 @@ export interface CommandContext extends HandlerContext {
   question: QuestionContext;
   /** Where the budget check reads FACTORY_AUTH_MODE, as the sessions' runner does; defaults to `process.env`, as there. */
   env?: Record<string, string | undefined>;
+  /** Step Functions' SendTaskSuccess, for handing a freed `test` to the next in its queue; absent in a local run. */
+  taskTokens?: TaskTokens;
 }
 
 /** A comment the task must not act on; the worker exits 2. */
@@ -148,78 +172,135 @@ export interface CommandOutcome {
   stopTaskError?: unknown;
 }
 
-/** What a closed issue came to: the work item aborted, or nothing ran. */
+/** What a closed issue came to: the work item aborted, `test` freed by a `pr-open` holder, or nothing ran. */
 export interface ClosedOutcome {
-  outcome: "aborted" | "nothing";
+  outcome: "aborted" | "freed" | "nothing";
   workItem: WorkItemRow | undefined;
   /** A StopTask that failed; the abort went on. */
   stopTaskError?: unknown;
+  /** Handing a freed `test` to the next in its queue failed; the next free or acquire hands it over. */
+  handoverError?: unknown;
 }
 
 /** The context a closed issue needs: no command is applied, so no approver or question session. */
-export type ClosedContext = Pick<CommandContext, "db" | "forge" | "target" | "executions" | "ecsTasks">;
+export type ClosedContext = Pick<CommandContext, "db" | "forge" | "target" | "executions" | "ecsTasks" | "taskTokens">;
 
 /**
  * The issue was closed (`command --issue <n> --closed`): a running work item is stopped as by
- * `/abort`, and the issue gets one fixed comment. Anything else does nothing.
+ * `/abort`, and the issue gets one fixed comment. Anything else does nothing, and so does an issue
+ * whose work item's pull request is merged: that merge releases the change.
  */
 export async function handleIssueClosed(ctx: ClosedContext, issueNumber: number): Promise<ClosedOutcome> {
+  // A merge closes the issue: the pull request's own close releases the change, so the issue's does nothing (add-acceptance-release, decision 17).
+  const found = await findWorkItemByIssue(ctx.db, ctx.target.repository, issueNumber);
+  if (found !== undefined && (await ctx.forge.findMergedPullRequest(found.branch)) !== undefined) return { outcome: "nothing", workItem: found };
   const decided = await inTransaction(ctx.db, async (tx) => {
     const workItem = await lockWorkItem(tx, ctx.target.repository, issueNumber);
-    if (workItem === undefined || !isRunning(workItem) || workItem.executionArn === null) return { workItem, stopped: undefined };
+    if (workItem === undefined || workItem.executionArn === null) return { workItem, stopped: undefined, freed: undefined };
+    // A merge closes the issue of a deployed work item: it keeps its state, and only `test` is freed.
+    if (workItem.state === PR_OPEN) {
+      const freed = (await holdsTest({ ...ctx, db: tx }, workItem)) ? await freeTestLocked({ db: tx, target: ctx.target, taskTokens: requireTaskTokens(ctx) }, workItem) : undefined;
+      return { workItem, stopped: undefined, freed };
+    }
+    if (!isRunning(workItem)) return { workItem, stopped: undefined, freed: undefined };
     const stopped = await stopWorkItem({ ...ctx, db: tx }, workItem, { by: CLOSED_BY, cause: "The work item's issue was closed." });
-    return { workItem, stopped };
+    return { workItem, stopped, freed: undefined };
   });
-  const { workItem, stopped } = decided;
+  const { workItem, stopped, freed } = decided;
+  if (freed !== undefined) {
+    await ctx.forge.comment(issueNumber, testFreedOnCloseComment(workItem, freed.next?.issueNumber));
+    return { outcome: "freed", workItem, ...(freed.handoverError === undefined ? {} : { handoverError: freed.handoverError }) };
+  }
   if (stopped === undefined) return { outcome: "nothing", workItem };
   await ctx.forge.comment(issueNumber, issueClosedComment(stopped.workItem, stopped.from));
-  return { outcome: "aborted", workItem, ...(stopped.stopTaskError === undefined ? {} : { stopTaskError: stopped.stopTaskError }) };
+  return {
+    outcome: "aborted",
+    workItem,
+    ...(stopped.stopTaskError === undefined ? {} : { stopTaskError: stopped.stopTaskError }),
+    ...(stopped.freed?.handoverError === undefined ? {} : { handoverError: stopped.freed.handoverError }),
+  };
+}
+
+const PR_OPEN = "pr-open";
+
+/** Whether the work item holds the target's `test` environment. */
+async function holdsTest(ctx: Pick<HandlerContext, "db">, workItem: WorkItemRow): Promise<boolean> {
+  return (await heldEnvironment(ctx.db, workItem.id))?.name === TEST_ENVIRONMENT;
+}
+
+/**
+ * The Step Functions client for a handover of `test`. Without one (a test, or a local ledger) it
+ * is asked only if there is someone to hand `test` to, and then refuses: `test` stays free and the
+ * queue as it is, so the next free or acquire hands it over.
+ */
+export function requireTaskTokens(ctx: Pick<CommandContext, "taskTokens">): TaskTokens {
+  if (ctx.taskTokens !== undefined) return ctx.taskTokens;
+  const missing = () => Promise.reject(new Error("no Step Functions client configured"));
+  return { succeed: missing, fail: missing };
 }
 
 /** Who closed an approval when the issue was closed: no login is known, so a fixed name. */
 const CLOSED_BY = "issue-closed";
 /** The states with nothing to stop: the work item has stopped, or its pull request is open. */
-const NOT_RUNNING: readonly string[] = ["aborted", "escalated", "pr-open"];
+const NOT_RUNNING: readonly string[] = ["aborted", "escalated", "pr-open", "released", "rejected"];
 
 function isRunning(workItem: WorkItemRow): boolean {
   return !NOT_RUNNING.includes(workItem.state);
 }
 
-interface Stopped {
+export interface Stopped {
   workItem: WorkItemRow;
   /** The state it stopped in. */
   from: string;
   stopTaskError?: unknown;
+  /** What freeing `test` did: it held it, waited for it, or neither. */
+  freed?: FreeOutcome;
 }
 
 /**
  * Stops a running work item (design, "Command handler: /abort and --closed"), under the caller's
  * lock: StopExecution if its execution runs, with a fixed error and cause; then StopTask on the
  * execution's latest submitted task that no later event closed, since Step Functions leaves a
- * waitForTaskToken task (Plan, Adopt) running; then its open attempts and approval are closed
- * `aborted` and the work item becomes `aborted`, recording where it stopped. A failed StopTask is
- * reported and the abort goes on: the task's late writes are refused by compare-and-set.
+ * waitForTaskToken task (Plan, Adopt) running; then its open attempts are closed `aborted`, its
+ * approval `aborted`, and the work item becomes `aborted`, recording where it stopped; `test` is
+ * freed, or the queue left. A rejection (add-acceptance-release, decision 16) ends the same way
+ * with the approval closed `rejected` and the work item `rejected`. A failed StopTask is reported
+ * and the stop goes on: the task's late writes are refused by compare-and-set.
  */
-async function stopWorkItem(ctx: ClosedContext, workItem: WorkItemRow, why: { by: string; cause: string }): Promise<Stopped> {
+export async function stopWorkItem(
+  ctx: ClosedContext,
+  workItem: WorkItemRow,
+  why: { by: string; cause: string },
+  end: { state: "aborted" | "rejected"; outcome: "aborted" | "rejected" } = { state: "aborted", outcome: "aborted" },
+): Promise<Stopped> {
+  let stopTaskError: unknown;
+  // A local run's work item has no execution to stop (a rejection can meet one).
+  if (workItem.executionArn !== null) stopTaskError = await stopExecution(ctx, workItem.executionArn, why.cause);
+  await abortOpenAttempts(ctx.db, workItem.id);
+  await closeApproval(ctx.db, workItem.id, why.by, end.outcome);
+  const stopped = await setWorkItemState(ctx.db, workItem.id, end.state, { from: workItem.state });
+  // Under the caller's lock of the work item's row, as freeTest takes it.
+  const freed = await freeTestLocked({ db: ctx.db, target: ctx.target, taskTokens: requireTaskTokens(ctx) }, workItem);
+  return { workItem: stopped, from: workItem.state, freed, ...(stopTaskError === undefined ? {} : { stopTaskError }) };
+}
+
+/** StopExecution if the execution runs, then StopTask on its open task; a failed StopTask is returned, not thrown. */
+export async function stopExecution(ctx: ClosedContext, arn: string, cause: string): Promise<unknown> {
   const { executions, ecsTasks } = requireAws(ctx);
-  const arn = workItem.executionArn ?? "";
   let stopTaskError: unknown;
   if ((await executions.describe(arn)).status === "RUNNING") {
-    await executions.stop(arn, ABORT_ERROR, why.cause);
+    await executions.stop(arn, ABORT_ERROR, cause);
     const task = latestOpenTask(await executions.history(arn));
     const cluster = task === undefined ? undefined : clusterOf(task);
     if (task !== undefined && cluster !== undefined) {
       try {
-        await ecsTasks.stop(cluster, task, why.cause);
+        await ecsTasks.stop(cluster, task, cause);
       } catch (error) {
         stopTaskError = error;
       }
     }
   }
-  await abortOpenAttempts(ctx.db, workItem.id);
-  await closeApproval(ctx.db, workItem.id, why.by, "aborted");
-  const aborted = await setWorkItemState(ctx.db, workItem.id, "aborted", { from: workItem.state });
-  return { workItem: aborted, from: workItem.state, ...(stopTaskError === undefined ? {} : { stopTaskError }) };
+  return stopTaskError;
 }
 
 function requireAws(ctx: ClosedContext): { executions: Executions; ecsTasks: EcsTasks } {
@@ -228,10 +309,14 @@ function requireAws(ctx: ClosedContext): { executions: Executions; ecsTasks: Ecs
 }
 
 /** The states in which a role runs, so a command that needs the owner's turn is busy. */
-const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing"];
+const RUNNING: readonly string[] = ["intake", "proposal", "proposal-approved", "design", "design-review", "plan", "reviewing", "deploying-test", "qa", "releasing"];
+/** The final states (add-acceptance-release): nothing awaits, runs or resumes, and a new issue starts new work. */
+const DONE: readonly string[] = ["released", "rejected"];
+/** Waiting for the target's `test` environment: nothing awaits the owner, and the reply names the holder. */
+const AWAITING_TEST = "awaiting-test";
 /** The commands the busy reply covers; the others have their own answer in a running state. */
 const BUSY_VERBS: readonly KnownVerb[] = ["approve", "revise", "question"];
-const AWAITING: readonly string[] = ["awaiting-proposal-approval", "awaiting-design-approval"];
+const AWAITING: readonly string[] = ["awaiting-proposal-approval", "awaiting-design-approval", "awaiting-acceptance"];
 /** How long an open question attempt keeps a work item busy; older ones were left by a crash. */
 export const QUESTION_STALE_MS = 30 * 60 * 1000;
 
@@ -309,6 +394,11 @@ async function decide(ctx: CommandContext, command: Command, workItem: WorkItemR
 
   const state = workItem?.state;
   if (state !== undefined && RUNNING.includes(state) && BUSY_VERBS.includes(verb)) return { outcome: "busy", reply: busyReply(state, command) };
+  if (state !== undefined && DONE.includes(state) && BUSY_VERBS.includes(verb) && workItem !== undefined) return { outcome: "refused", reply: doneReply(command, workItem) };
+  if (state === AWAITING_TEST && BUSY_VERBS.includes(verb) && workItem !== undefined) {
+    const { holder } = await environmentStatus(ctx.db, ctx.target.repository, TEST_ENVIRONMENT);
+    return { outcome: "refused", reply: waitingForTestReply(command, workItem, holder?.issueNumber) };
+  }
   if (state === "build" && (verb === "revise" || verb === "question") && workItem !== undefined) {
     return { outcome: "refused", reply: nothingAwaitsDuringBuildReply(command, workItem) };
   }
@@ -328,32 +418,44 @@ async function decide(ctx: CommandContext, command: Command, workItem: WorkItemR
 
 /** `/abort` (design, "Command handler: /abort and --closed"): stops a running work item. */
 async function decideAbort(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined, recorded: CommentRow): Promise<Decision> {
-  if (workItem === undefined || !isRunning(workItem)) return { outcome: "refused", reply: nothingRunsReply(command, workItem) };
+  // A `pr-open` work item that holds `test` can be aborted, which frees `test` (add-test-deploy).
+  const stoppable = workItem !== undefined && (isRunning(workItem) || (workItem.state === PR_OPEN && (await holdsTest(ctx, workItem))));
+  if (workItem === undefined || !stoppable) return { outcome: "refused", reply: nothingRunsReply(command, workItem) };
   if (workItem.executionArn === null) return { outcome: "refused", reply: localRunReply(command, workItem) };
   // A fixed cause naming the comment, never its text: the execution's history keeps it.
   const stopped = await stopWorkItem(ctx, workItem, { by: ctx.target.owner, cause: `Aborted by the owner's comment ${String(recorded.githubCommentId)}.` });
-  return { outcome: "applied", reply: abortedReply(stopped.workItem, stopped.from), ...(stopped.stopTaskError === undefined ? {} : { stopTaskError: stopped.stopTaskError }) };
+  return {
+    outcome: "applied",
+    reply: abortedReply(stopped.workItem, stopped.from, stopped.freed?.held === true),
+    ...(stopped.stopTaskError === undefined ? {} : { stopTaskError: stopped.stopTaskError }),
+  };
 }
 
 /**
  * `/resume` (design, "Command handler: /resume"): starts a new execution, `issue-<n>-resume-<comment
  * id>` with `{ issueNumber, resume: true }`, once the work item's execution has ended, its issue is
- * open and its pull request is not. A name taken already (a redelivery) counts as started. The new
+ * open or its pull request merged (add-acceptance-release), and its pull request is not open with
+ * the work item `pr-open`. A `released` or `rejected` work item is done. A name taken already (a redelivery) counts as started. The new
  * execution's Adopt stores its ARN, so a start that never ran can be repeated; the comment's text is
  * the guidance the next role gets.
  */
 async function decideResume(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined, recorded: CommentRow): Promise<Decision> {
   if (workItem === undefined) return { outcome: "refused", reply: resumeNoWorkItemReply(command) };
+  if (DONE.includes(workItem.state)) return { outcome: "refused", reply: doneReply(command, workItem) };
   if (workItem.executionArn === null) return { outcome: "refused", reply: localRunReply(command, workItem) };
   if (workItem.state === "pr-open") {
     const pr = await ctx.forge.findPullRequest(workItem.branch);
     return { outcome: "refused", reply: resumePullRequestOpenReply(command, workItem, pr?.url) };
   }
-  if ((await ctx.forge.getIssue(workItem.issueNumber)).state === "closed") return { outcome: "refused", reply: resumeClosedIssueReply(command, workItem) };
+  // A merged pull request is released, so its closed issue does not stop a resume (add-acceptance-release).
+  if ((await ctx.forge.getIssue(workItem.issueNumber)).state === "closed" && (await ctx.forge.findMergedPullRequest(workItem.branch)) === undefined) {
+    return { outcome: "refused", reply: resumeClosedIssueReply(command, workItem) };
+  }
   if (ctx.executions === undefined) throw new Error("no Step Functions client configured");
   const { executions } = ctx;
   if ((await executions.describe(workItem.executionArn)).status === "RUNNING") return { outcome: "refused", reply: resumeRunningReply(command, workItem) };
   if (command.text === "" && (await reviewEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
+  if (command.text === "" && (await qaEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command, "qa") };
   try {
     await executions.start(resumeExecutionName(workItem.issueNumber, recorded.githubCommentId), JSON.stringify({ issueNumber: workItem.issueNumber, resume: true }));
   } catch (error) {
@@ -371,6 +473,8 @@ async function decideApprove(ctx: CommandContext, workItem: WorkItemRow | undefi
   const result = await ctx.approve(workItem, ctx.target.owner, ctx.db);
   switch (result.kind) {
     case "resumed":
+      // An acceptance is confirmed here: Release runs next (add-acceptance-release).
+      if (result.approval === "acceptance") return { outcome: "applied", reply: releasingReply(workItem) };
       // A proposal's approval is confirmed by Approved, which the execution runs next; a design's
       // by the approver. Either way, that confirmation is the one reply.
       return { outcome: "applied", reply: undefined, ...(result.commentError === undefined ? {} : { commentError: result.commentError }) };
@@ -465,9 +569,15 @@ async function budgetRefusal(ctx: CommandContext, command: Command, workItem: Wo
 }
 
 function stageOf(workItem: WorkItemRow): Stage {
+  if (workItem.state === "awaiting-acceptance") return "acceptance";
   return workItem.state === "awaiting-design-approval" ? "design" : "proposal";
 }
 
+/** Whose session revises or answers at a stage: at acceptance the reviewer (add-acceptance-release, decision 3). */
 function authorOf(ctx: CommandContext, stage: Stage): Role {
+  if (stage === "acceptance") {
+    if (ctx.question.reviewer === undefined) throw new Error("no reviewer configured for the acceptance stage");
+    return ctx.question.reviewer;
+  }
   return stage === "design" ? ctx.question.architect : ctx.question.proposalAuthor;
 }

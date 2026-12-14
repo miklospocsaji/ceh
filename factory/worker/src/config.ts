@@ -10,10 +10,10 @@ import { ESCALATION_REASONS, type EscalationReason } from "@ceh/factory-orchestr
 import { loadTarget, repositoryParts, TargetConfigError, type Target } from "@ceh/factory-target";
 
 /**
- * The states this worker runs: one per state machine state (add-cloud-proposal-run, add-build-loop),
- * and `command`, which the webhook starts for an owner command (add-owner-commands).
+ * The states this worker runs: one per state machine state (add-cloud-proposal-run, add-build-loop,
+ * add-test-deploy, add-qa-explorer), and `command`, which the webhook starts for an owner command (add-owner-commands).
  */
-export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "review", "open-pr", "escalate"] as const;
+export const WORKER_STATES = ["intake", "proposal", "await-approval", "command", "approved", "design", "plan", "step", "review", "open-pr", "acquire-test", "prepare-test", "check-test", "check-qa", "await-acceptance", "triage", "archive", "merge", "prepare-prod", "check-prod", "escalate"] as const;
 export type WorkerState = (typeof WORKER_STATES)[number];
 
 export const USAGE = [
@@ -24,12 +24,23 @@ export const USAGE = [
   "  await-approval --issue <n> [--kind proposal|design]   (the task token in FACTORY_TASK_TOKEN)",
   "  command --issue <n> --comment <id>",
   "  command --issue <n> --closed",
+  "  command --pull-request <n>",
   "  approved --issue <n>",
   "  design --issue <n>",
   "  plan --issue <n>                    (the task token in FACTORY_TASK_TOKEN)",
   "  step --issue <n> --task <id>",
   "  review --issue <n>                  (the task token in FACTORY_TASK_TOKEN)",
   "  open-pr --issue <n>",
+  "  acquire-test --issue <n>            (the task token in FACTORY_TASK_TOKEN)",
+  "  prepare-test --issue <n>",
+  "  archive --issue <n>",
+  "  merge --issue <n>",
+  "  prepare-prod --issue <n>",
+  "  check-prod --issue <n>",
+  "  check-test --issue <n>",
+  "  check-qa --issue <n>                (the task token in FACTORY_TASK_TOKEN)",
+  "  await-acceptance --issue <n>        (the task token in FACTORY_TASK_TOKEN)",
+  "  triage --issue <n>                  (the task token in FACTORY_TASK_TOKEN)",
   `  escalate --issue <n> --reason <${ESCALATION_REASONS.join("|")}>`,
   "",
 ].join("\n");
@@ -40,17 +51,28 @@ const OPTIONS: Record<WorkerState, Partial<Record<OptionName, "optional" | "requ
   proposal: {},
   "await-approval": { kind: "optional" },
   // Exactly one of the two: an owner's comment, or the issue was closed.
-  command: { comment: "optional", closed: "optional" },
+  // Exactly one of the three: an owner's comment, the issue was closed, or a pull request was closed.
+  command: { comment: "optional", closed: "optional", "pull-request": "optional" },
   approved: {},
   design: {},
   plan: {},
   step: { task: "required" },
   review: {},
   "open-pr": {},
+  "acquire-test": {},
+  "prepare-test": {},
+  archive: {},
+  merge: {},
+  "prepare-prod": {},
+  "check-prod": {},
+  "check-test": {},
+  "check-qa": {},
+  "await-acceptance": {},
+  triage: {},
   escalate: { reason: "required" },
 };
-type OptionName = "execution" | "comment" | "reason" | "task" | "kind" | "closed" | "resume";
-const OPTION_NAMES: readonly OptionName[] = ["execution", "comment", "reason", "task", "kind", "closed", "resume"];
+type OptionName = "execution" | "comment" | "reason" | "task" | "kind" | "closed" | "resume" | "pull-request";
+const OPTION_NAMES: readonly OptionName[] = ["execution", "comment", "reason", "task", "kind", "closed", "resume", "pull-request"];
 
 /** The approvals `await-approval` opens. */
 export const APPROVAL_KINDS = ["proposal", "design"] as const;
@@ -63,6 +85,7 @@ const TASK_ID = /^\d{1,4}(\.\d{1,4}){1,4}$/;
 
 export interface WorkerArgs {
   state: WorkerState;
+  /** The issue; 0 for `command --pull-request`, which names none: the task finds it by the pull request. */
   issueNumber: number;
   /** intake: the execution running it. */
   executionArn?: string;
@@ -78,11 +101,13 @@ export interface WorkerArgs {
   closed?: boolean;
   /** intake: Adopt, for an execution a `/resume` started (add-work-item-resume). */
   resume?: boolean;
+  /** command: a pull request was closed, merged or not (add-acceptance-release); there is no issue or comment. */
+  pullRequest?: number;
 }
 
 export type ParsedArgs = ({ ok: true } & WorkerArgs) | { ok: false; message: string };
 
-/** Reads `<state> --issue <n>` and the state's options; never throws. */
+/** Reads `<state> --issue <n>` and the state's options, or `command --pull-request <n>`; never throws. */
 export function parseWorkerArgs(argv: string[]): ParsedArgs {
   let positionals: string[];
   let values: Partial<Record<"issue" | Exclude<OptionName, "closed" | "resume">, string | undefined>> & { closed?: boolean; resume?: boolean };
@@ -100,6 +125,7 @@ export function parseWorkerArgs(argv: string[]): ParsedArgs {
         kind: { type: "string" },
         closed: { type: "boolean" },
         resume: { type: "boolean" },
+        "pull-request": { type: "string" },
       },
     });
     positionals = parsed.positionals;
@@ -112,6 +138,13 @@ export function parseWorkerArgs(argv: string[]): ParsedArgs {
   if (rest.length > 0) return { ok: false, message: `unexpected argument ${rest[0] ?? ""}` };
   if (!isWorkerState(state)) return { ok: false, message: `unknown state ${state} (known: ${WORKER_STATES.join(", ")})` };
   const { issue } = values;
+  const pullRequest = values["pull-request"];
+  if (pullRequest !== undefined) {
+    if (state !== "command") return { ok: false, message: `${state} takes no --pull-request` };
+    if (issue !== undefined || values.comment !== undefined || values.closed === true) return { ok: false, message: "command --pull-request takes no --issue, --comment or --closed" };
+    if (!/^[1-9][0-9]*$/.test(pullRequest) || !Number.isSafeInteger(Number(pullRequest))) return { ok: false, message: "--pull-request must be a pull request number" };
+    return { ok: true, state, issueNumber: 0, pullRequest: Number(pullRequest) };
+  }
   const issueNumber = Number(issue);
   if (issue === undefined || !/^[1-9][0-9]*$/.test(issue) || !Number.isSafeInteger(issueNumber)) {
     return { ok: false, message: "--issue must be an issue number" };
@@ -168,6 +201,8 @@ export const ENV = {
   installationId: "FACTORY_GITHUB_APP_INSTALLATION_ID",
   slug: "FACTORY_GITHUB_APP_SLUG",
   privateKey: "FACTORY_GITHUB_APP_PRIVATE_KEY",
+  /** The CloudFront distribution that serves the published QA screenshots (add-qa-explorer). */
+  qaEvidenceUrl: "FACTORY_QA_EVIDENCE_URL",
 } as const;
 
 export interface WorkerConfig {

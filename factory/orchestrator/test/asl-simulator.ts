@@ -30,7 +30,9 @@ export type TaskOutcome =
   /** `.waitForTaskToken`: a worker called SendTaskSuccess with this output. */
   | { success: unknown }
   /** `.waitForTaskToken`: a worker called SendTaskFailure. */
-  | { failure: { error: string; cause: string } };
+  | { failure: { error: string; cause: string } }
+  /** The state's `TimeoutSeconds` passed: Step Functions raises `States.Timeout` (add-test-deploy). */
+  | { timedOut: true };
 
 export interface TaskCall {
   state: string;
@@ -318,6 +320,7 @@ function finish(call: TaskCall, outcome: TaskOutcome): unknown {
   });
 
   if ("ecsError" in outcome) throw new StateError("ECS.AmazonECSException", outcome.ecsError);
+  if ("timedOut" in outcome) throw new StateError("States.Timeout", "");
   if ("notStarted" in outcome) {
     const stopped = description(
       { Reason: "CannotPullContainerError: pull image manifest has been retried 5 time(s)" },

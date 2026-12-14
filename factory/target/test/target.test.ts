@@ -1,21 +1,24 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { cloneUrl, commandArgs, listTargets, loadTarget, NoSingleTarget, onlyTarget, repositoryParts, TargetConfigError } from "../src/index.ts";
+import { cloneUrl, commandArgs, listTargets, loadTarget, NoSingleTarget, onlyTarget, qaFilePath, repositoryParts, TargetConfigError } from "../src/index.ts";
 import { TEST_TARGET_CONFIG, testTarget } from "../src/testing.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const roots: string[] = [];
 
-/** A temp root holding `targets/<name>/target.yaml` for each given config. */
+/** A temp root holding `targets/<name>/target.yaml` for each given config, with the test target's QA files. */
 async function rootWith(targets: Record<string, unknown>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "factory-target-"));
   roots.push(root);
   for (const [name, config] of Object.entries(targets)) {
     await mkdir(join(root, "targets", name), { recursive: true });
     await writeFile(join(root, "targets", name, "target.yaml"), typeof config === "string" ? config : stringify(config));
+    await mkdir(join(root, "targets", name, "qa-files"));
+    for (const file of TEST_TARGET_CONFIG.qa.files) await writeFile(join(root, "targets", name, "qa-files", file.name), "test");
   }
   return root;
 }
@@ -152,6 +155,101 @@ describe("target config", () => {
   });
 });
 
+describe("the test environment", () => {
+  type Environments = (typeof TEST_TARGET_CONFIG)["environments"];
+  type TestEnvironment = Environments["test"];
+  /** The test target's environments with `test` changed. */
+  const withTest = (test: Partial<Record<keyof TestEnvironment, unknown>>): Record<string, unknown> =>
+    config({ environments: { ...structuredClone(TEST_TARGET_CONFIG.environments), test: { ...structuredClone(TEST_TARGET_CONFIG.environments.test), ...test } } });
+
+  it("Scenario: Target without a test environment is refused", async () => {
+    const withoutEnvironments = config();
+    delete withoutEnvironments["environments"];
+    const missing = await failure(await rootWith({ vocab: withoutEnvironments }));
+    expect(missing.target).toBe("vocab");
+    expect(missing.field).toBe("environments");
+    expect(missing.message).toContain("target vocab: invalid environments");
+
+    const withoutTest = await failure(await rootWith({ vocab: config({ environments: { account: "100159507559", region: "eu-central-1" } }) }));
+    expect(withoutTest.field).toBe("environments.test");
+
+    const noStacks = await failure(await rootWith({ vocab: withTest({ stacks: [] }) }));
+    expect(noStacks.target).toBe("vocab");
+    expect(noStacks.field).toBe("environments.test.stacks");
+
+    for (const field of ["branch", "synth", "stacks", "smoke", "web"] as const) {
+      const without = Object.fromEntries(Object.entries(TEST_TARGET_CONFIG.environments.test).filter(([key]) => key !== field));
+      const error = await failure(await rootWith({ vocab: config({ environments: { ...TEST_TARGET_CONFIG.environments, test: without } }) }));
+      expect(error.field).toBe(`environments.test.${field}`);
+    }
+  });
+
+  it("Scenario: vocab's test environment loads", async () => {
+    const { environments } = await loadTarget("vocab");
+    expect(environments.test.branch).toBe("test");
+    expect(environments.test.stacks).toEqual(["VocabApp-test"]);
+    expect(environments).toEqual({
+      account: "100159507559",
+      region: "eu-central-1",
+      test: {
+        branch: "test",
+        synth: "pnpm infra:synth --env test --out {out}",
+        stacks: ["VocabApp-test"],
+        smoke: "https://api.test.vocab.logtion.app/health",
+        web: "https://test.vocab.logtion.app",
+        origins: TEST_TARGET_CONFIG.environments.test.origins,
+      },
+      prod: TEST_TARGET_CONFIG.environments.prod,
+    });
+  });
+
+  it("Scenario: Default branch as the test branch is refused", async () => {
+    const error = await failure(await rootWith({ vocab: withTest({ branch: "master" }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.test.branch");
+    expect(error.message).toContain("master");
+    // Control: the default branch is what decides, not the word master.
+    const loaded = await loadTarget("vocab", { root: await rootWith({ vocab: { ...withTest({ branch: "master" }), defaultBranch: "main" } }) });
+    expect(loaded.environments.test.branch).toBe("master");
+  });
+
+  it.each(["http://169.254.170.2/", "{ApiUrl}/health", "https://{ApiUrl}/health", "https://user:secret@api.test.vocab.logtion.app/health", "ftp://api.test.vocab.logtion.app/", "api.test.vocab.logtion.app/health"])(
+    "Scenario: Smoke URL that is not https is refused (%s)",
+    async (smoke) => {
+      const error = await failure(await rootWith({ vocab: withTest({ smoke }) }));
+      expect(error.target).toBe("vocab");
+      expect(error.field).toBe("environments.test.smoke");
+    },
+  );
+
+  it("refuses a web URL that is not a literal https URL", async () => {
+    for (const web of ["http://test.vocab.logtion.app", "{WebUrl}"]) {
+      expect((await failure(await rootWith({ vocab: withTest({ web }) }))).field).toBe("environments.test.web");
+    }
+  });
+
+  it.each([
+    ["no output folder", "pnpm infra:synth --env test"],
+    ["the output folder twice", "pnpm infra:synth --out {out} --also {out}"],
+    ["another placeholder", "pnpm infra:synth --env {changeId} --out {out}"],
+    ["shell syntax", "pnpm infra:synth --out {out} && curl x"],
+  ])("Scenario: Synth command without an output folder is refused (%s)", async (_what, synth) => {
+    const error = await failure(await rootWith({ vocab: withTest({ synth }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.test.synth");
+  });
+
+  it("refuses an account, region or stack name that AWS would not accept, and a stack listed twice", async () => {
+    const environments = TEST_TARGET_CONFIG.environments;
+    expect((await failure(await rootWith({ vocab: config({ environments: { ...environments, account: "10015950755" } }) }))).field).toBe("environments.account");
+    expect((await failure(await rootWith({ vocab: config({ environments: { ...environments, account: 100159507559 } }) }))).field).toBe("environments.account");
+    expect((await failure(await rootWith({ vocab: config({ environments: { ...environments, region: "eu central 1" } }) }))).field).toBe("environments.region");
+    expect((await failure(await rootWith({ vocab: withTest({ stacks: ["VocabApp-test", "Vocab App"] }) }))).field).toBe("environments.test.stacks.1");
+    expect((await failure(await rootWith({ vocab: withTest({ stacks: ["VocabApp-test", "VocabApp-test"] }) }))).field).toBe("environments.test.stacks");
+    expect((await failure(await rootWith({ vocab: withTest({ deploy: "cdk deploy" } as never) }))).field).toBe("environments.test");
+  });
+});
+
 describe("choosing a target", () => {
   it("lists the target folders, and loads the only one", async () => {
     const root = await rootWith({ vocab: config() });
@@ -175,5 +273,244 @@ describe("what a target gives", () => {
   it("gives the repository's clone URL, owner and name", () => {
     expect(cloneUrl(testTarget())).toBe("https://github.com/miklospocsaji/vocab.git");
     expect(repositoryParts(testTarget())).toEqual({ owner: "miklospocsaji", repo: "vocab" });
+  });
+});
+
+describe("QA origins and settings", () => {
+  const environments = TEST_TARGET_CONFIG.environments;
+  /** The test target with `origins` in its test environment replaced. */
+  const withOrigins = (origins: unknown): Record<string, unknown> =>
+    config({ environments: { ...structuredClone(environments), test: { ...structuredClone(environments.test), origins } } });
+  /** The test target with its QA settings' sign-in replaced. */
+  const withLogin = (login: unknown): Record<string, unknown> => config({ qa: { ...structuredClone(TEST_TARGET_CONFIG.qa), login } });
+  const login = TEST_TARGET_CONFIG.qa.login;
+
+  it("Scenario: vocab's QA origins load", async () => {
+    const target = await loadTarget("vocab");
+    expect(target.environments.test.origins).toEqual([
+      "https://test.vocab.logtion.app",
+      "https://api.test.vocab.logtion.app",
+      "https://vocab-test.auth.eu-central-1.amazoncognito.com",
+      "https://cognito-idp.eu-central-1.amazonaws.com",
+      "https://d2tpstq7myhvzo.cloudfront.net",
+    ]);
+    expect(target.qa.viewports).toEqual(["desktop", "mobile"]);
+    expect(target.qa.login).toBeDefined();
+  });
+
+  it.each(["https://test.vocab.logtion.app/app", "https://test.vocab.logtion.app/", "https://test.vocab.logtion.app?x=1", "http://test.vocab.logtion.app", "https://user:pw@test.vocab.logtion.app", "https://*.cloudfront.net", "{web}"])(
+    "Scenario: Origin with a path is refused (%s)",
+    async (origin) => {
+      const error = await failure(await rootWith({ vocab: withOrigins([...environments.test.origins, origin]) }));
+      expect(error.target).toBe("vocab");
+      expect(error.field).toBe(`environments.test.origins.${String(environments.test.origins.length)}`);
+      expect(error.message).toContain(origin);
+    },
+  );
+
+  it("refuses an empty origin list and an origin listed twice", async () => {
+    expect((await failure(await rootWith({ vocab: withOrigins([]) }))).field).toBe("environments.test.origins");
+    const twice = await failure(await rootWith({ vocab: withOrigins([...environments.test.origins, environments.test.origins[1]]) }));
+    expect(twice.field).toBe("environments.test.origins");
+  });
+
+  it("Scenario: Origins without the web origin are refused", async () => {
+    const error = await failure(await rootWith({ vocab: config({ ...withOrigins(["https://api.test.vocab.logtion.app"]), qa: { viewports: ["desktop"] } }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.test.origins");
+    expect(error.message).toContain("https://api.test.vocab.logtion.app");
+    expect(error.message).toContain("https://test.vocab.logtion.app");
+  });
+
+  it("refuses a target without QA settings, and viewports that are not desktop or mobile", async () => {
+    const without = config();
+    delete without["qa"];
+    expect((await failure(await rootWith({ vocab: without }))).field).toBe("qa");
+    for (const viewports of [[], ["tablet"], ["mobile", "mobile"], "desktop"]) {
+      const error = await failure(await rootWith({ vocab: config({ qa: { viewports } }) }));
+      expect(error.field.startsWith("qa.viewports")).toBe(true);
+    }
+    // Control: QA without a sign-in loads, and runs signed out.
+    const signedOut = await loadTarget("vocab", { root: await rootWith({ vocab: config({ qa: { viewports: ["mobile"] } }) }) });
+    expect(signedOut.qa).toEqual({ viewports: ["mobile"] });
+  });
+
+  it("Scenario: vocab's sign-in steps load", async () => {
+    const { qa, environments: loaded } = await loadTarget("vocab");
+    expect(qa.login?.start).toBe("https://test.vocab.logtion.app");
+    const fills = (qa.login?.steps ?? []).flatMap((step) => ("fill" in step ? [step.fill.value] : []));
+    expect(fills.filter((value) => value === "{username}")).toHaveLength(1);
+    expect(fills.filter((value) => value === "{password}")).toHaveLength(1);
+    const last = qa.login?.steps.at(-1);
+    expect(last !== undefined && "wait" in last ? last.wait.origin : undefined).toBe(loaded.test.web);
+  });
+
+  it.each([
+    ["a step of an unknown kind", { run: "node login.js" }],
+    ["two kinds in one step", { click: { role: "button", name: "Sign in" }, fill: { label: "Password", value: "{password}" } }],
+    ["a click with no element", { click: {} }],
+    ["a fill with no value", { fill: { label: "Password" } }],
+    ["a wait for nothing", { wait: {} }],
+  ])("Scenario: Sign-in step of an unknown kind is refused (%s)", async (_what, step) => {
+    const error = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), steps: [...structuredClone(login.steps), step] }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field.startsWith(`qa.login.steps.${String(login.steps.length)}`)).toBe(true);
+  });
+
+  it("Scenario: Password outside a fill step is refused", async () => {
+    const start = "https://test.vocab.logtion.app/?p={password}";
+    const error = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), start }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("qa.login.start");
+    expect(error.message).toContain(start);
+
+    for (const [step, field] of [
+      [{ click: { role: "button", name: "{password}" } }, "click"],
+      [{ wait: { text: "{password}" } }, "wait"],
+      [{ fill: { label: "{username}", value: "x" } }, "fill"],
+      [{ fill: { label: "Email address", value: "{token}" } }, "fill"],
+      [{ fill: { label: "Email address", value: "{username}x" } }, "fill"],
+    ] as const) {
+      const failed = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), steps: [step] }) }));
+      expect(failed.field.startsWith(`qa.login.steps.0.${field}`)).toBe(true);
+    }
+  });
+
+  it("refuses a sign-in that starts or waits outside the origins", async () => {
+    const outside = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), start: "https://example.com/login" }) }));
+    expect(outside.field).toBe("qa.login.start");
+    expect(outside.message).toContain("https://example.com");
+    const waiting = await failure(await rootWith({ vocab: withLogin({ ...structuredClone(login), steps: [{ wait: { origin: "https://example.com" } }] }) }));
+    expect(waiting.field).toBe("qa.login.steps.0.wait.origin");
+  });
+});
+
+describe("the production environment and the merge checks", () => {
+  /** The test target's environments with `prod` replaced (undefined removes it). */
+  const withProd = (prod: Record<string, unknown> | undefined): Record<string, unknown> => {
+    const environments: Record<string, unknown> = { ...structuredClone(TEST_TARGET_CONFIG.environments) };
+    if (prod === undefined) delete environments["prod"];
+    else environments["prod"] = prod;
+    return config({ environments });
+  };
+  const prod = (changes: Record<string, unknown> = {}): Record<string, unknown> => ({ ...structuredClone(TEST_TARGET_CONFIG.environments.prod), ...changes });
+
+  it("Scenario: vocab's production environment loads", async () => {
+    const { environments } = await loadTarget("vocab");
+    expect(environments.prod).toEqual({
+      synth: "pnpm infra:synth --env prod --out {out}",
+      stacks: ["VocabApp-prod"],
+      smoke: "https://api.vocab.logtion.app/health",
+      web: "https://vocab.logtion.app",
+    });
+  });
+
+  it("Scenario: Target without a production environment is refused", async () => {
+    const missing = await failure(await rootWith({ vocab: withProd(undefined) }));
+    expect(missing.target).toBe("vocab");
+    expect(missing.field).toBe("environments.prod");
+    expect(missing.message).toContain("target vocab: invalid environments.prod");
+
+    const noStacks = await failure(await rootWith({ vocab: withProd(prod({ stacks: [] })) }));
+    expect(noStacks.field).toBe("environments.prod.stacks");
+
+    for (const field of ["synth", "stacks", "smoke", "web"]) {
+      const without = Object.fromEntries(Object.entries(prod()).filter(([key]) => key !== field));
+      expect((await failure(await rootWith({ vocab: withProd(without) }))).field).toBe(`environments.prod.${field}`);
+    }
+    // prod is always the default branch, and QA never runs there.
+    expect((await failure(await rootWith({ vocab: withProd(prod({ branch: "master" })) }))).field).toBe("environments.prod");
+    expect((await failure(await rootWith({ vocab: withProd(prod({ origins: ["https://vocab.logtion.app"] })) }))).field).toBe("environments.prod");
+  });
+
+  it("Scenario: Stack in both environments is refused", async () => {
+    const error = await failure(await rootWith({ vocab: withProd(prod({ stacks: ["VocabApp-prod", "VocabApp-test"] })) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.prod.stacks");
+    expect(error.message).toContain("VocabApp-test");
+  });
+
+  it("Scenario: Production smoke URL that is not literal is refused", async () => {
+    const error = await failure(await rootWith({ vocab: withProd(prod({ smoke: "{ApiUrl}/health" })) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.prod.smoke");
+    expect(error.message).toContain("{ApiUrl}/health");
+    expect((await failure(await rootWith({ vocab: withProd(prod({ web: "http://vocab.logtion.app" })) }))).field).toBe("environments.prod.web");
+    for (const synth of ["pnpm infra:synth --env prod", "pnpm infra:synth --env {changeId} --out {out}", "pnpm infra:synth --out {out} && curl x"]) {
+      expect((await failure(await rootWith({ vocab: withProd(prod({ synth })) }))).field).toBe("environments.prod.synth");
+    }
+  });
+
+  it("Scenario: vocab's merge checks load", async () => {
+    const target = await loadTarget("vocab");
+    expect(target.merge).toEqual({ checks: ["check"] });
+  });
+
+  it("Scenario: Target without merge checks is refused", async () => {
+    const withoutMerge = config();
+    delete withoutMerge["merge"];
+    const missing = await failure(await rootWith({ vocab: withoutMerge }));
+    expect(missing.target).toBe("vocab");
+    expect(missing.field).toBe("merge");
+
+    expect((await failure(await rootWith({ vocab: config({ merge: {} }) }))).field).toBe("merge.checks");
+    expect((await failure(await rootWith({ vocab: config({ merge: { checks: [] } }) }))).field).toBe("merge.checks");
+    expect((await failure(await rootWith({ vocab: config({ merge: { checks: ["check", "check"] } }) }))).field).toBe("merge.checks");
+    expect((await failure(await rootWith({ vocab: config({ merge: { checks: [""] } }) }))).field).toBe("merge.checks.0");
+  });
+});
+
+describe("the QA files (add-qa-files)", () => {
+  const withFiles = (files: unknown): Record<string, unknown> => config({ qa: { ...structuredClone(TEST_TARGET_CONFIG.qa), files } });
+
+  it("Scenario: vocab's QA files load", async () => {
+    const files = (await loadTarget("vocab")).qa.files ?? [];
+    expect(files.map((file) => file.name)).toEqual(["kindle-older.db", "kindle.db", "not-a-database.db"]);
+    for (const file of files) {
+      expect(file.about).not.toBe("");
+      const content = await readFile(qaFilePath("vocab", file.name));
+      expect(content.subarray(0, 15).toString("latin1") === "SQLite format 3", file.name).toBe(file.name !== "not-a-database.db");
+    }
+  });
+
+  it("holds only anonymised Kindle databases: this repository is public", () => {
+    for (const name of ["kindle-older.db", "kindle.db"]) {
+      const db = new DatabaseSync(qaFilePath("vocab", name), { readOnly: true });
+      const column = (sql: string) => db.prepare(sql).all().map((row) => Object.values(row)[0] ?? "");
+      const ids = column("SELECT id FROM BOOK_INFO UNION ALL SELECT guid FROM BOOK_INFO UNION ALL SELECT asin FROM BOOK_INFO UNION ALL SELECT id FROM DICT_INFO UNION ALL SELECT book_key FROM LOOKUPS UNION ALL SELECT profileid FROM WORDS");
+      db.close();
+      expect(ids.length).toBeGreaterThan(0);
+      expect(ids.filter((id) => id !== "" && !String(id).startsWith("fixture-")), name).toEqual([]);
+    }
+  });
+
+  it("loads a target with no QA files", async () => {
+    const { viewports, login } = structuredClone(TEST_TARGET_CONFIG.qa);
+    const qa = { viewports, login };
+    expect((await loadTarget("vocab", { root: await rootWith({ vocab: config({ qa }) }) })).qa.files).toBeUndefined();
+  });
+
+  it.each(["../target.yaml", "a/b.db", "/etc/passwd", "..", ".hidden", ""])("Scenario: QA file with a path is refused (%j)", async (name) => {
+    const error = await failure(await rootWith({ vocab: withFiles([{ name, about: "a file" }]) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("qa.files.0.name");
+  });
+
+  it("refuses a file listed twice, and one that does not say what it holds", async () => {
+    const twice = await failure(await rootWith({ vocab: withFiles([{ name: "vocab.db", about: "one" }, { name: "vocab.db", about: "two" }]) }));
+    expect(twice.field).toBe("qa.files");
+    for (const about of ["", "two\nlines"]) {
+      expect((await failure(await rootWith({ vocab: withFiles([{ name: "vocab.db", about }]) }))).field).toBe("qa.files.0.about");
+    }
+  });
+
+  it("Scenario: Missing QA file is refused", async () => {
+    const root = await rootWith({ vocab: withFiles([{ name: "kindle.db", about: "there" }, { name: "lost.db", about: "not there" }]) });
+    const missing = await failure(root);
+    expect(missing.field).toBe("qa.files.1.name");
+    expect(missing.message).toContain("targets/vocab/qa-files/lost.db");
+    // A link could lead out of the target's folder.
+    await symlink("/etc/hostname", join(root, "targets", "vocab", "qa-files", "lost.db"));
+    expect((await failure(root)).message).toContain("targets/vocab/qa-files/lost.db");
   });
 });

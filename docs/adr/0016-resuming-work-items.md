@@ -1,6 +1,6 @@
 # 0016 Resuming work items
 
-Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume)
+Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume); amended 2026-11-28 (resuming in and after Review) 2026-12-06 (resuming at and after the test deploy) and 2026-12-07 (resuming in and after QA)
 
 ## Context
 
@@ -58,3 +58,31 @@ M4 (add-reviewer, ADR 0017):
 - **After a review escalation, a fix round.** A work item escalated on a `changes-requested` review (labelled `spec-ambiguity`, or over the round limit) resumes as a fix round on that review's findings. Adopt first reopens that review's tasks (an untick commit and pending rows, repeat-safe), then sets `review_rounds` to 0 and moves the work item to `build`, entering BuildTasks with the reopened tasks. The `/resume` text reaches the first build role, as for any resume. In the cloud, Adopt clones the repository for this only.
 - **That `/resume` needs text.** A `/resume` without guidance of such a work item is refused, with a reply asking what the builders should change; nothing starts.
 - `reviewing` is a running state: commands that need the owner's turn get the busy reply, `/abort` stops it, and `/resume` answers "running".
+
+## Amendment 2026-12-06: resuming at and after the test deploy (add-test-deploy)
+
+M4's test deploy (ADR 0018) adds `awaiting-test` and `deploying-test`, and a work item that holds `test` while `pr-open`:
+- **Every stop frees `test`.** `/abort`, a closed issue and an escalation (from CheckTest, PrepareTest or the `escalate` task after a crash) free `test` if the work item holds it, handing it to the next in the queue, or take the work item off the queue. `/abort` and a closed issue do it under the work item's row lock, in the same transaction as the abort.
+- **`/abort` of a `pr-open` holder.** It frees `test` and makes the work item `aborted` with `stopped_in` = `pr-open`; its execution has ended, so nothing else is stopped, and the pull request stays open. A `pr-open` work item without `test` still answers that nothing runs.
+- **A closed issue of a `pr-open` holder,** as a merge closes it, only frees `test`, with one comment, and the work item stays `pr-open`: a merged work item is not `aborted`. A closed issue of a work item that waits or deploys stops it as before, so a change merged by hand while it waits is `aborted`.
+- **Adopt enters Review** for `awaiting-test`, `deploying-test`, and `pr-open` as `stopped_in` only, with the work item `reviewing`. Review reuses an approving review of an unchanged head, so after an abort no reviewer runs; after an escalation, the resume restarts Review's attempts, so the reviewer reads the head once more, and the `/resume` text reaches it. Then OpenPullRequest reuses the open pull request, and AcquireTest queues the work item for `test` like any other. A deploy fix the owner pushed is reviewed before it is deployed.
+- **A live `pr-open` work item** still refuses `/resume`, as before.
+
+Consequences:
+- A work item can stay `pr-open` and hold `test` for days; the issues waiting behind it name it, and `/status` shows the holder and the queue.
+- An abort leaves the `test` environment as the last deploy left it; nothing is deployed to undo it.
+
+## Amendment 2026-12-07: resuming in and after QA (add-qa-explorer)
+
+- **In QA, Review again.** Adopt maps `qa` to the entry `review`, as it maps `deploying-test`: a work item aborted in QA, or escalated there on a failed sign-in, a QA limit, three failed QA attempts or a second `infra` label, goes through Review, which reuses the approval of an unchanged head, then OpenPullRequest, which reuses the open pull request, then AcquireTest, the test deploy and QA. Its `/resume` needs no text.
+- **On a QA report, a fix round.** A work item escalated on an accepted QA report, labelled `design-flaw` or `spec-ambiguity` or labelled `bug` over the QA round limit (`qaEscalation`, the twin of `reviewEscalation`), resumes as a fix round on that report: Adopt reopens the report's tasks first, in one commit with the trailer `Factory-QA: <attempt id>`, and enters BuildTasks with them. The first build role of each gets the `/resume` text and the report's findings for it. Its `/resume` needs text, and one without is refused, saying so.
+- **Fresh counts.** Every resume of an escalated work item starts its QA round count (`work_items.qa_rounds`) again from 0, as it starts the design-flaw count; QA attempts and rounds before it count toward no limit.
+- **`test` is not held across a stop.** A stopped work item has freed `test` (aborted or escalated), so a resumed one waits for it again in AcquireTest like any other.
+
+## Amendment 2026-12-12: resuming at acceptance and in Release (add-acceptance-release)
+
+- **At acceptance:** a work item stopped in `awaiting-acceptance` enters `acceptance`, which routes to Review. `test` was freed when it stopped, so it queues, is deployed and runs QA again before acceptance is asked again. Review reuses its approval of an unchanged head. Adopt closes the dead acceptance approval `aborted`.
+- **In Release:** a work item stopped in `releasing` enters `release`, which goes to AcquireRelease. That is AcquireTest's worker state, run for a `releasing` work item: it waits for `test`, the release lock, keeps its state, and deploys nothing to `test`. Each Release state then skips what is done: Archive finds the archive commit, Merge finds the pull request merged, and CheckProd finds a passed production deploy. A failed production deploy is deployed again.
+- **An owner push in Release is reviewed first.** For a work item stopped in `releasing` whose pull request is open, Adopt reads the head (`pushedAfterAcceptance`, from a fresh clone). If it is neither the accepted commit nor that commit's archive commit, the work item enters Review instead.
+- **A merged pull request enters Release from any state** (decision 5 of `add-acceptance-release`), ahead of the review and QA fix-round exceptions. The `command` task starts the execution for a merge by hand, named `issue-<n>-release-<pr>`. `/resume` starts one too for a work item stopped after its merge, even on a closed issue, since a merge closes it.
+- **`released` and `rejected` are final.** Adopt ends with exit 4, and `/resume`, `/revise`, `/approve` and `/question` answer that the work item is done and that a new issue starts new work. `/abort` answers that nothing runs. A pull request closed unmerged makes the work item `rejected` from any state but `released`, and `stopped_in` records where it was.

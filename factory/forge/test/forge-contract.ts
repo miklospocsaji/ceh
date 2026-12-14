@@ -113,6 +113,28 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
       });
     });
 
+    describe("listComments", () => {
+      it("lists every comment on the issue, posted or seeded, oldest first, with its author", async () => {
+        const h = setup();
+        h.addIssue({ number: 12, title: "Import Kindle vocab.db", body: "x", state: "open" });
+        h.addIssue({ number: 13, title: "Another", body: "x", state: "open" });
+        expect(await h.forge.listComments(12)).toEqual([]);
+        h.addComment({ id: 2_481_516_402, issueNumber: 12, author: "miklospocsaji", body: "/status" });
+        await h.forge.comment(12, "QA report\n\n<!-- factory-qa: 41 -->");
+        await h.forge.comment(13, "elsewhere");
+
+        const comments = await h.forge.listComments(12);
+        expect(comments.map((comment) => comment.body)).toEqual(["/status", "QA report\n\n<!-- factory-qa: 41 -->"]);
+        expect(comments[0]).toMatchObject({ id: 2_481_516_402, issueNumber: 12, author: "miklospocsaji" });
+        expect(comments[1]?.author.endsWith("[bot]")).toBe(true);
+      });
+
+      it("rejects a missing issue with a not-found ForgeError", async () => {
+        const h = setup();
+        await expect(h.forge.listComments(404)).rejects.toMatchObject({ kind: "not-found" });
+      });
+    });
+
     describe("getComment", () => {
       it("returns the comment's id, issue number, author and body", async () => {
         const h = setup();
@@ -264,6 +286,78 @@ export function describeForgeContract(name: string, setup: () => ContractHarness
 
         expect(error).toBeInstanceOf(ForgeError);
         expect(h.pullRequests()).toEqual([]);
+      });
+
+      it("reads an open pull request by its number: its state, head and URL (add-acceptance-release)", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+
+        expect(await h.forge.getPullRequest(pr.number)).toEqual({
+          number: pr.number,
+          head: opened.head,
+          base: h.defaultBranch,
+          url: pr.url,
+          state: "open",
+          merged: false,
+          mergeCommitSha: null,
+          headSha: h.otherSha,
+          headRef: opened.head,
+          baseRef: h.defaultBranch,
+          title: opened.title,
+          body: opened.body,
+        });
+        await expect(h.forge.getPullRequest(4242)).rejects.toMatchObject({ kind: "not-found" });
+      });
+
+      it("rewrites a pull request's body, and nothing else", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+
+        await h.forge.updatePullRequest(pr.number, { body: "Closes #12\n\n- [x] 1.1 Parse the words\n- [x] 1.2 Store them" });
+
+        expect(await h.forge.findPullRequest(opened.head)).toEqual({ ...pr, body: "Closes #12\n\n- [x] 1.1 Parse the words\n- [x] 1.2 Store them" });
+        expect((await h.forge.getPullRequest(pr.number)).body).toBe("Closes #12\n\n- [x] 1.1 Parse the words\n- [x] 1.2 Store them");
+        await expect(h.forge.updatePullRequest(4242, { body: "x" })).rejects.toMatchObject({ kind: "not-found" });
+      });
+
+      it("merges a pull request with a merge commit onto its base, guarded by its head", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+
+        const merged = await h.forge.mergePullRequest(pr.number, { sha: h.otherSha, title: "Merge #12: add-import-kindle-vocab-db" });
+
+        expect(merged.sha).toMatch(/^[0-9a-f]{40}$/);
+        expect(h.branchSha(h.defaultBranch)).toBe(merged.sha);
+        expect(await h.forge.getPullRequest(pr.number)).toMatchObject({ state: "closed", merged: true, mergeCommitSha: merged.sha, headSha: h.otherSha });
+        // A merged pull request is found by its head, once it is no longer open (add-acceptance-release, decision 17).
+        expect(await h.forge.findPullRequest(opened.head)).toBeUndefined();
+        expect(await h.forge.findMergedPullRequest(opened.head)).toMatchObject({ number: pr.number, merged: true, mergeCommitSha: merged.sha });
+        expect(await h.forge.findMergedPullRequest("add-something-else")).toBeUndefined();
+        expect(await h.forge.findPullRequest(opened.head)).toBeUndefined();
+      });
+
+      it("refuses to merge a pull request whose head moved, merging nothing", async () => {
+        const h = setup();
+        h.setBranch(opened.head, h.otherSha);
+        const pr = await h.forge.openPullRequest({ ...opened, base: h.defaultBranch });
+        // Someone pushed after the commit the merge was meant for.
+        h.setBranch(opened.head, h.defaultSha);
+
+        const error = await h.forge.mergePullRequest(pr.number, { sha: h.otherSha, title: "Merge" }).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ForgeError);
+        expect(error).toMatchObject({ kind: "failed", status: 409 });
+        expect(h.branchSha(h.defaultBranch)).toBe(h.defaultSha);
+        expect(await h.forge.getPullRequest(pr.number)).toMatchObject({ state: "open", merged: false, mergeCommitSha: null });
+        expect(await h.forge.findMergedPullRequest(opened.head)).toBeUndefined();
+      });
+
+      it("reads a commit with no checks as having none", async () => {
+        const h = setup();
+        expect(await h.forge.commitChecks(h.defaultSha)).toEqual([]);
       });
     });
   });

@@ -1,0 +1,6 @@
+schema: spec-driven
+created: 2026-12-06
+goal: "M4, change 3 of 4: a QA explorer exercises each deployed change's scenarios in a browser
+  on desktop and mobile, in its own container that may reach only the test environment, and its
+  report and screenshots go on the pull request; issues start a QA fix round"
+x-complexity: large

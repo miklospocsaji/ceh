@@ -1,10 +1,11 @@
 // Open PR (add-build-loop task 3.9; add-reviewer task 4.7): one pull request for the change branch
 // once Review approved, with the approving review posted on it as one COMMENT review.
 import { execFileSync } from "node:child_process";
-import { listTasks, markTaskDone } from "@ceh/factory-ledger";
+import { closeAttempt, listAttempts, listTasks, markTaskDone, openAttempt, recordComment, setQaRounds } from "@ceh/factory-ledger";
 import { describe, expect, it } from "vitest";
 import { NotApplicable } from "../src/approval.ts";
 import { openPr } from "../src/open-pr.ts";
+import { renderPullRequestBody } from "../src/pr-body.ts";
 import { review } from "../src/review.ts";
 import { buildTask, classified, CODE, codeFor, currentWorkItem, TESTS, testsFor, useBuildHarness } from "./build-harness.ts";
 import type { FakeStep } from "./fake-role-runner.ts";
@@ -189,3 +190,74 @@ async function prBodyWithAuthMode(mode: "api-key" | "subscription"): Promise<str
   await open()();
   return f.forge.pullRequests.at(-1)?.body ?? "";
 }
+
+describe("the pull request body (add-acceptance-release task 4.5)", { timeout: 60_000 }, () => {
+
+  it("Scenario: Pull request body shows the latest cost", async () => {
+    // add-acceptance-release task 4.5: the body is rewritten from the ledger at every OpenPullRequest.
+    const workItem = await approvedWorkItem();
+    await open()();
+    const before = f.forge.pullRequests[0]?.body ?? "";
+    expect(before).toContain("QA rounds: 0");
+
+    // A QA fix round rebuilt task 1.2 at a new commit, for $1.25 more, and Review approved the head again.
+    const NEW = "fedcba9876543210fedcba9876543210fedcba98";
+    await f.db.pool.query("UPDATE tasks SET status = 'pending', done_commit = NULL WHERE work_item_id = $1 AND task_id = '1.2'", [workItem.id]);
+    await markTaskDone(f.db.pool, workItem.id, "1.2", NEW);
+    const fix = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "build", role: "implementer", taskId: "1.2" });
+    await closeAttempt(f.db.pool, fix.id, { outcome: "succeeded" });
+    await f.db.pool.query("UPDATE attempts SET cost_usd_estimate = 1.25 WHERE id = $1", [fix.id]);
+    await setQaRounds(f.db.pool, workItem.id, 1);
+    await f.db.pool.query("UPDATE work_items SET state = 'reviewing' WHERE id = $1", [workItem.id]);
+    const total = (await listAttempts(f.db.pool, workItem.id)).reduce((sum, attempt) => sum + (attempt.costUsdEstimate ?? 0), 0);
+
+    await open()();
+
+    expect(f.forge.pullRequests).toHaveLength(1);
+    const body = f.forge.pullRequests[0]?.body ?? "";
+    expect(body).toContain(`- [x] 1.2 Parse the books (${NEW.slice(0, 7)})`);
+    expect(body).toContain("QA rounds: 1");
+    expect(body).toContain(`**$${total.toFixed(2)}**`);
+    expect(body).not.toBe(before);
+  });
+
+  it("Scenario: Reused pull request is not announced again", async () => {
+    await approvedWorkItem();
+    await open()();
+    const announced = f.forge.comments.filter((comment) => comment.body.includes("opened a pull request")).length;
+    expect(announced).toBe(1);
+    const workItem = await currentWorkItem(f);
+    // A fix round, or a resumed work item, passes OpenPullRequest again with its pull request open.
+    await f.db.pool.query("UPDATE work_items SET state = 'reviewing' WHERE id = $1", [workItem.id]);
+    const pr = f.forge.pullRequests[0];
+    if (pr === undefined) throw new Error("no pull request");
+    pr.body = "stale";
+
+    expect(await open()()).toMatchObject({ kind: "advance", workItem: { state: "pr-open" } });
+
+    expect(f.forge.comments.filter((comment) => comment.body.includes("opened a pull request"))).toHaveLength(1);
+    expect(f.forge.pullRequests[0]?.body).toContain("## Tasks");
+  });
+
+  it("renders the acceptance revisions and, once released, the production commit", async () => {
+    const workItem = await approvedWorkItem();
+    await open()();
+    await recordComment(f.db.pool, {
+      workItemId: workItem.id,
+      repository: TARGET.repository,
+      issueNumber: ISSUE.number,
+      githubCommentId: 777,
+      author: TARGET.owner,
+      verb: "revise",
+      body: "/revise say Import",
+      outcome: "applied",
+      stateMet: "awaiting-acceptance",
+    });
+
+    const body = await renderPullRequestBody({ db: f.db.pool }, await currentWorkItem(f), { productionCommit: SHA });
+
+    expect(body).toContain("Acceptance revisions: 1");
+    expect(body).toContain("## Release");
+    expect(body).toContain(SHA);
+  });
+});

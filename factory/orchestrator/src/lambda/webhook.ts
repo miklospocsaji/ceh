@@ -15,6 +15,9 @@
  *   `command --issue <n> --closed` (add-work-item-resume design, "Webhook"). The task stops the
  *   work item only if it runs, and comments once. `issues.reopened` starts nothing: the owner's
  *   `/resume` does. 202.
+ * - `pull_request.closed` on a pull request of this repository, merged or not, by anyone: one
+ *   RunTask of `command --pull-request <n>` (add-acceptance-release, decision 15). The task reads
+ *   the pull request from the forge, never from the delivery, and acts only on a factory branch.
  * - Anything else: 204, doing nothing, with no reply. A non-owner's command shows only in the
  *   log, with the login and the verb. Edited and deleted comments are ignored.
  */
@@ -136,12 +139,20 @@ export function createWebhookHandler(deps: WebhookDeps): (event: FunctionUrlEven
         return answer(202, "execution started");
       }
       case "command":
-      case "closed": {
+      case "closed":
+      case "pull-request": {
         const subject =
-          action.kind === "closed" ? `command --closed task for issue #${String(action.issueNumber)}` : `command for issue #${String(action.issueNumber)}, comment ${String(action.commentId)}`;
-        const args = action.kind === "closed" ? ["--closed"] : ["--comment", String(action.commentId)];
+          action.kind === "pull-request"
+            ? `command --pull-request ${String(action.number)} task`
+            : action.kind === "closed"
+              ? `command --closed task for issue #${String(action.issueNumber)}`
+              : `command for issue #${String(action.issueNumber)}, comment ${String(action.commentId)}`;
+        const args =
+          action.kind === "pull-request"
+            ? ["--pull-request", String(action.number)]
+            : ["--issue", String(action.issueNumber), ...(action.kind === "closed" ? ["--closed"] : ["--comment", String(action.commentId)])];
         try {
-          await deps.runTask(commandTask(deps.config.worker, action.issueNumber, args));
+          await deps.runTask(commandTask(deps.config.worker, args));
         } catch (error) {
           log(`webhook: delivery ${deliveryId}: starting the ${subject} failed: ${errorName(error)}`);
           return answer(502, "could not start the command");
@@ -165,15 +176,23 @@ type Action =
   | { kind: "start"; issueNumber: number }
   | { kind: "command"; issueNumber: number; commentId: number }
   | { kind: "closed"; issueNumber: number }
+  | { kind: "pull-request"; number: number }
   | { kind: "ignore"; reason: string }
   | { kind: "invalid"; reason: string };
 
 /** What a verified delivery asks for. Only the fields named here are read from the payload. */
 function route(eventName: string, payload: unknown, config: WebhookConfig): Action {
-  if (eventName !== "issues" && eventName !== "issue_comment") return { kind: "ignore", reason: `event ${eventName || "(none)"}` };
+  if (eventName !== "issues" && eventName !== "issue_comment" && eventName !== "pull_request") return { kind: "ignore", reason: `event ${eventName || "(none)"}` };
   const delivery = asRecord(payload);
   const repository = asRecord(delivery["repository"])["full_name"];
   if (repository !== config.repository) return { kind: "ignore", reason: "another repository" };
+  if (eventName === "pull_request") {
+    const action = delivery["action"];
+    if (action !== "closed") return { kind: "ignore", reason: `pull_request.${String(action)}` };
+    const number = asRecord(delivery["pull_request"])["number"];
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) return { kind: "invalid", reason: "no pull request number" };
+    return { kind: "pull-request", number };
+  }
   const issue = asRecord(delivery["issue"]);
   const issueNumber = issue["number"];
   if (typeof issueNumber !== "number" || !Number.isSafeInteger(issueNumber) || issueNumber <= 0) return { kind: "invalid", reason: "no issue number" };
@@ -213,15 +232,15 @@ function executionName(issueNumber: number, deliveryId: string): string {
 
 /**
  * The `command` worker task for one comment, whose id is the only part of the comment it carries,
- * or for a closed issue (`--closed`).
+ * for a closed issue (`--closed`), or for a closed pull request (`--pull-request`).
  */
-function commandTask(worker: WorkerTaskConfig, issueNumber: number, args: string[]): RunTaskCommandInput {
+function commandTask(worker: WorkerTaskConfig, args: string[]): RunTaskCommandInput {
   return {
     cluster: worker.cluster,
     taskDefinition: worker.taskDefinition,
     launchType: "FARGATE",
     networkConfiguration: { awsvpcConfiguration: { subnets: worker.subnets, securityGroups: [worker.securityGroup], assignPublicIp: "ENABLED" } },
-    overrides: { containerOverrides: [{ name: worker.container, command: ["command", "--issue", String(issueNumber), ...args] }] },
+    overrides: { containerOverrides: [{ name: worker.container, command: ["command", ...args] }] },
   };
 }
 

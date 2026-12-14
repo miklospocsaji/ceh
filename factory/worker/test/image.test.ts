@@ -1,9 +1,11 @@
 // Assembling a target's build Dockerfile (add-target-repositories task 8.1).
+// The deployer stage's CDK CLI (add-test-deploy task 3.5).
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { listTargets } from "@ceh/factory-target";
 import { afterEach, describe, expect, it } from "vitest";
+import { QA_BROWSER_VERSIONS } from "../src/qa.ts";
 import { assembleBuildDockerfile, assembleDockerfileText, dockerBuildArgs, localBuildImage } from "../src/image.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -70,5 +72,34 @@ describe("a target's build Dockerfile", () => {
     expect(dockerBuildArgs({ file: ".build/vocab.Dockerfile", stage: "target-build" }, "ceh-build-vocab:local")).toEqual([
       "build", "--platform", "linux/amd64", "--file", ".build/vocab.Dockerfile", "--target", "target-build", "--tag", "ceh-build-vocab:local", ".",
     ]);
+  });
+});
+
+describe("the deployer stage", () => {
+  it("installs the aws-cdk version infra pins, and runs factory-deploy", () => {
+    const worker = readFileSync(join(REPO_ROOT, "factory/worker/Dockerfile"), "utf8");
+    const infra = JSON.parse(readFileSync(join(REPO_ROOT, "infra/package.json"), "utf8")) as { devDependencies: Record<string, string> };
+    const pinned = infra.devDependencies["aws-cdk"];
+    expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
+
+    const stage = /^FROM worker AS deployer$([\s\S]*?)^FROM /m.exec(worker)?.[1] ?? "";
+    const installed = [...stage.matchAll(/aws-cdk@(\S+)/g)].map((match) => match[1]);
+    expect(installed).toEqual([pinned]);
+    expect(stage).toContain('ENTRYPOINT ["node", "/app/factory/worker/src/deploy-main.ts"]');
+    expect(stage).toContain("USER factory:factory");
+  });
+});
+
+describe("the qa stage", () => {
+  it("installs the browser server and Playwright at the pinned versions, the headless shell only, and runs factory-qa", () => {
+    const worker = readFileSync(join(REPO_ROOT, "factory/worker/Dockerfile"), "utf8");
+    const stage = /^FROM worker AS qa$([\s\S]*?)^FROM /m.exec(worker)?.[1] ?? "";
+    expect(stage).toContain(`@playwright/mcp@${QA_BROWSER_VERSIONS.mcp} playwright@${QA_BROWSER_VERSIONS.playwright}`);
+    expect([...stage.matchAll(/@playwright\/mcp@(\S+)/g)].map((match) => match[1])).toEqual([QA_BROWSER_VERSIONS.mcp]);
+    expect(stage).toContain("--ignore-scripts");
+    expect(stage).toContain("install --with-deps --only-shell chromium");
+    expect(stage).toContain("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright");
+    expect(stage).toContain('ENTRYPOINT ["node", "/app/factory/worker/src/qa-main.ts"]');
+    expect(stage).toContain("USER factory:factory");
   });
 });

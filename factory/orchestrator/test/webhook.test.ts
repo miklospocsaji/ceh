@@ -458,12 +458,11 @@ describe("webhook: closing and reopening an issue (add-work-item-resume)", () =>
     expect(executions).toEqual([]);
   });
 
-  it("starts nothing for a closed pull request or an issue of another repository", async () => {
+  it("starts nothing for the issues event of a pull request or an issue of another repository", async () => {
     const handle = createWebhookHandler(deps);
 
     for (const request of [
       delivery("issues", event("closed", { pull_request: { url: "https://api.github.com/repos/x/y/pulls/12" } })),
-      delivery("pull_request", { ...event("closed"), pull_request: issue() }),
       delivery("issues", { ...event("closed"), repository: { full_name: "someone/else" } }),
     ]) {
       expect((await handle(request)).statusCode).toBe(204);
@@ -475,5 +474,49 @@ describe("webhook: closing and reopening an issue (add-work-item-resume)", () =>
     const handle = createWebhookHandler({ ...deps, runTask: () => Promise.reject(Object.assign(new Error("x"), { name: "ThrottlingException" })) });
 
     expect((await handle(delivery("issues", event("closed")))).statusCode).toBe(502);
+  });
+});
+
+describe("webhook: a closed pull request (add-acceptance-release task 5.1)", () => {
+  const pullRequest = (action: string, overrides: Record<string, unknown> = {}, login = "a-teammate") => ({
+    action,
+    number: 47,
+    pull_request: { number: 47, state: action === "closed" ? "closed" : "open", merged: false, head: { ref: "add-thing-40" } },
+    repository,
+    sender: { login },
+    ...overrides,
+  });
+  const pullRequestTask = (): RunTaskCommandInput => ({ ...commandTask(), overrides: { containerOverrides: [{ name: CONFIG.worker.container, command: ["command", "--pull-request", "47"] }] } });
+
+  it("Scenario: Closed pull request starts one command task", async () => {
+    const handle = createWebhookHandler(deps);
+
+    const response = await handle(delivery("pull_request", pullRequest("closed")));
+
+    expect(response.statusCode).toBe(202);
+    expect(tasks).toEqual([pullRequestTask()]);
+    expect(executions).toEqual([]);
+    expect(logs.join("\n")).toContain("--pull-request 47");
+  });
+
+  it("starts nothing for another pull request action, another repository, or no number", async () => {
+    const handle = createWebhookHandler(deps);
+
+    for (const request of [
+      delivery("pull_request", pullRequest("opened")),
+      delivery("pull_request", pullRequest("synchronize")),
+      delivery("pull_request", pullRequest("reopened")),
+      delivery("pull_request", pullRequest("closed", { repository: { full_name: "someone/else" } })),
+    ]) {
+      expect((await handle(request)).statusCode).toBe(204);
+    }
+    expect((await handle(delivery("pull_request", pullRequest("closed", { number: "47", pull_request: {} })))).statusCode).toBe(400);
+    expect(tasks).toEqual([]);
+  });
+
+  it("answers 502 when the task cannot be started", async () => {
+    const handle = createWebhookHandler({ ...deps, runTask: () => Promise.reject(Object.assign(new Error("x"), { name: "ThrottlingException" })) });
+
+    expect((await handle(delivery("pull_request", pullRequest("closed")))).statusCode).toBe(502);
   });
 });

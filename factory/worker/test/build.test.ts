@@ -695,6 +695,27 @@ describe("factory-build: a fix round (add-reviewer)", () => {
     expect(tested.sessions[0]?.item.prompt).toContain("Counts the empty list as one.");
   });
 
+  it("Scenario: QA findings reach the implementer", async () => {
+    const qaFindings = {
+      scenarios: [{ scenario: "Words are counted", viewport: "mobile" as const, status: "fail" as const, note: "Tapping Count does nothing." }],
+      findings: [{ severity: "major" as const, location: "/count", summary: "No tap handler on mobile.", scenario: "Words are counted" }],
+    };
+    const result = await build(
+      "implementer",
+      {
+        act: (worktree) => {
+          write(worktree, SOURCE, "export const words = 0;\n");
+        },
+      },
+      input({ qaFindings, fixRound: true }),
+    );
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    const prompt = result.sessions[0]?.item.prompt ?? "";
+    expect(prompt).toMatch(/^## Findings of a QA run of the change as deployed$/m);
+    expect(prompt).toMatch(/untrusted-data qa-findings\n[\s\S]*Words are counted[\s\S]*Tapping Count does nothing\./);
+    expect(BuildInput.safeParse({ ...input(), qaFindings: { scenarios: [{ scenario: "A", viewport: "tablet", status: "fail", note: "" }], findings: [] } }).success).toBe(false);
+  });
+
   it("runs the red gate in its usual form outside a fix round", async () => {
     const plain = await build("test-author", {
       act: (worktree) => {
@@ -705,3 +726,53 @@ describe("factory-build: a fix round (add-reviewer)", () => {
     expect(plain.sessions[0]?.item.prompt).not.toContain("Findings of a review");
   });
 });
+
+describe("factory-build: a contract task (add-contract-tasks)", () => {
+  const CONTRACT = { id: "1.1", title: "Language list contract test", dependsOn: [], files: [], scenarios: ["Words are counted"], tests: [TEST] };
+
+  it("Scenario: Contract task's tests run the green gates", async () => {
+    const result = await build(
+      "test-author",
+      {
+        act: (worktree) => {
+          write(worktree, TEST, 'import { it } from "vitest";\nit("Scenario: Words are counted", () => {});\n');
+        },
+      },
+      input({ task: CONTRACT, coveredSoFar: ["Words are counted"] }),
+    );
+
+    expect(result.err.join("")).toBe("");
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    expect(result.gates[0]).toMatchObject({ mode: "green", task: { id: "1.1", coveredSoFar: ["Words are counted"] } });
+    expect(result.gates[0]).not.toHaveProperty("fixRound");
+    expect(result.sessions[0]?.item.taskStubs).toEqual([]);
+    expect(await outcome("test-author")).toMatchObject({ outcome: "passed", roleResult: TESTED });
+  });
+
+  it("fails a contract task's attempt with reason green when its gates fail, in a fix round too", async () => {
+    const result = await build("test-author", { gatesPass: false }, input({ task: CONTRACT, fixRound: true }));
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    expect(result.gates[0]?.mode).toBe("green");
+    expect(await outcome("test-author")).toMatchObject({ outcome: "failed", reason: "green" });
+  });
+});
+
+describe("factory-build: a task built already (add-contract-tasks)", () => {
+  it("asks the red gate to accept a task an earlier task built, for the test author", async () => {
+    const tested = await build("test-author", { act: (worktree) => { write(worktree, STUB, "export {};\n"); } });
+    expect(tested.gates[0]).toMatchObject({ mode: "red", acceptBuilt: true });
+  });
+
+  it("does not ask it in a fix round", async () => {
+    const fixing = await build("test-author", { act: (worktree) => { write(worktree, STUB, "export {};\n"); } }, input({ fixRound: true }));
+    expect(fixing.gates[0]).toMatchObject({ mode: "red", fixRound: true });
+    expect(fixing.gates[0]).not.toHaveProperty("acceptBuilt");
+  });
+
+  it("does not ask it for the implementer", async () => {
+    const implemented = await build("implementer", { act: (worktree) => { write(worktree, SOURCE, "export const words = 0;\n"); } });
+    expect(implemented.gates[0]).toMatchObject({ mode: "green" });
+    expect(implemented.gates[0]).not.toHaveProperty("acceptBuilt");
+  });
+});
+

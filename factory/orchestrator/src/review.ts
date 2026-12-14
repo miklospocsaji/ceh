@@ -54,7 +54,7 @@ import {
   type TaskRow,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, renderReviewPrompt, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, renderReviewPrompt, renderRevisionFile, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import { changeFolder } from "./change-files.ts";
@@ -63,7 +63,7 @@ import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, factoryHome, resetToRemoteHead, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
-import { counts, resumeGuidance, retriesSince } from "./resume.ts";
+import { counts, resumeGuidance, retriesSince, roundsSince } from "./resume.ts";
 import { MAX_DESIGN_FLAWS } from "./step.ts";
 
 const run = promisify(execFile);
@@ -267,7 +267,8 @@ async function route(ctx: ReviewContext, item: WorkItemRow, attempt: AttemptRow,
   const result = CodeReviewResult.parse(attempt.result);
   if (result.verdict === "approve") return { kind: "approve", workItem: item };
 
-  const resetAt = await retriesSince(db, item.id);
+  // An acceptance `/revise` starts the round counts again, as an escalated `/resume` does (add-acceptance-release).
+  const resetAt = await roundsSince(db, item.id);
   const counted = countedReviews(await listAttempts(db, item.id), await listTasks(db, item.id));
   const rounds = counted.filter((row) => (row.result as { verdict?: unknown } | null)?.verdict === "changes-requested" && counts(row, resetAt)).length;
   let workItem = await setReviewRounds(db, item.id, rounds);
@@ -327,13 +328,37 @@ async function classifyReview(ctx: ReviewContext, item: WorkItemRow, reviewAttem
  */
 export async function reopenTasks(ctx: Pick<ReviewContext, "db" | "forge" | "committer">, item: WorkItemRow, reviewAttempt: AttemptRow, round: number, worktree: string): Promise<string[]> {
   const findings = CodeReviewResult.parse(reviewAttempt.result).findings;
-  const tasks = await listTasks(ctx.db, item.id);
+  const ids = tasksToReopen(findings, await listTasks(ctx.db, item.id));
+
+  await commitReopened(ctx, item, worktree, ids, {
+    trailer: REVIEW_TRAILER,
+    attemptId: reviewAttempt.id,
+    message: `chore(${item.changeId}): reopen tasks ${ids.join(", ")} for review round ${String(round)}\n\nReview round ${String(round)} of issue #${String(item.issueNumber)} requested changes.`,
+  });
+  return ids;
+}
+
+/** The tasks a review's findings reopen: those they name, and the plan's last live task for a finding with no task, in plan order. */
+export function tasksToReopen(findings: readonly CodeReviewFinding[], tasks: readonly TaskRow[]): string[] {
   const named = new Set(findings.flatMap((finding) => (finding.task === null ? [] : [finding.task])));
   const last = tasks.at(-1);
   if (findings.some((finding) => finding.task === null) && last !== undefined) named.add(last.taskId);
-  const ids = tasks.filter((task) => named.has(task.taskId)).map((task) => task.taskId);
+  return tasks.filter((task) => named.has(task.taskId)).map((task) => task.taskId);
+}
 
-  const made = await git(worktree, "log", "-1", "--format=%H", "--extended-regexp", `--grep=^${REVIEW_TRAILER}: ${reviewAttempt.id}$`, "HEAD");
+/**
+ * Unticks the tasks' lines in `tasks.md` in one commit by the bot, with the reopening attempt in
+ * its trailer, pushes the branch, and makes the tasks pending in the ledger, named by that attempt.
+ * Repeat-safe: a commit with the trailer is pushed again, not made twice.
+ */
+export async function commitReopened(
+  ctx: Pick<ReviewContext, "db" | "forge" | "committer">,
+  item: WorkItemRow,
+  worktree: string,
+  ids: readonly string[],
+  commit: { trailer: string; attemptId: string; message: string },
+): Promise<void> {
+  const made = await git(worktree, "log", "-1", "--format=%H", "--extended-regexp", `--grep=^${commit.trailer}: ${commit.attemptId}$`, "HEAD");
   if (made === "") {
     const tasksMd = `${changeFolder(item.changeId)}/tasks.md`;
     const file = join(worktree, tasksMd);
@@ -343,13 +368,12 @@ export async function reopenTasks(ctx: Pick<ReviewContext, "db" | "forge" | "com
     await commitPaths({
       worktree,
       paths: [tasksMd],
-      message: `chore(${item.changeId}): reopen tasks ${ids.join(", ")} for review round ${String(round)}\n\nReview round ${String(round)} of issue #${String(item.issueNumber)} requested changes.\n\n${REVIEW_TRAILER}: ${reviewAttempt.id}`,
+      message: `${commit.message}\n\n${commit.trailer}: ${commit.attemptId}`,
       ...(ctx.committer === undefined ? {} : { identity: ctx.committer }),
     });
   }
   await ctx.forge.pushBranch({ worktree, branch: item.branch });
-  for (const id of ids) await reopenTask(ctx.db, item.id, id, reviewAttempt.id);
-  return ids;
+  for (const id of ids) await reopenTask(ctx.db, item.id, id, commit.attemptId);
 }
 
 /**
@@ -450,9 +474,29 @@ export interface ReviewInput {
   storePrefix: string;
 }
 
+/**
+ * What an input folder holds beside Review's own files (add-acceptance-release): the owner's
+ * comment as `revision.md` for Triage, and the last QA report as `qa-report.json` for a question
+ * at acceptance.
+ */
+export interface ReviewInputExtras {
+  /** An owner's `/revise` text at acceptance, fenced as the owner's feedback. */
+  revision?: string;
+  /** The last accepted QA report, as JSON. */
+  qaReport?: unknown;
+  /** Where the folder goes instead of the reviewer attempt's, and nothing is uploaded: a question session's folder. */
+  dir?: string;
+}
+
 /** Writes, locks and uploads one reviewer attempt's input folder; an earlier folder of the same number is replaced. */
-export async function writeReviewInput(ctx: ReviewContext, item: WorkItemRow, worktree: string, n: number): Promise<ReviewInput> {
-  const dir = reviewInputDir(ctx.home ?? factoryHome(), item.changeId, n);
+export async function writeReviewInput(
+  ctx: Pick<ReviewContext, "db" | "forge" | "target" | "store" | "home">,
+  item: WorkItemRow,
+  worktree: string,
+  n: number,
+  extras: ReviewInputExtras = {},
+): Promise<ReviewInput> {
+  const dir = extras.dir ?? reviewInputDir(ctx.home ?? factoryHome(), item.changeId, n);
   await removeReviewInput(dir);
 
   const base = ctx.target.defaultBranch;
@@ -469,6 +513,8 @@ export async function writeReviewInput(ctx: ReviewContext, item: WorkItemRow, wo
     ["issue.md", issueText(issue.title, issue.body)],
   ]);
   for (const [taskId, gates] of await lastGreenGates(ctx, item, tasks)) files.set(`gates/${taskId}.json`, `${JSON.stringify(gates, null, 2)}\n`);
+  if (extras.revision !== undefined) files.set("revision.md", renderRevisionFile(extras.revision));
+  if (extras.qaReport !== undefined) files.set("qa-report.json", `${JSON.stringify(extras.qaReport, null, 2)}\n`);
   files.set("README.md", readme(item, ctx.target.contracts, [...files.keys()]));
 
   for (const [path, content] of files) {
@@ -478,7 +524,7 @@ export async function writeReviewInput(ctx: ReviewContext, item: WorkItemRow, wo
   await lock(dir);
 
   const storePrefix = reviewPrefix(item.changeId, n);
-  for (const [path, content] of files) await ctx.store.put(`${storePrefix}/input/${path}`, content);
+  if (extras.dir === undefined) for (const [path, content] of files) await ctx.store.put(`${storePrefix}/input/${path}`, content);
   return { dir, commit, storePrefix };
 }
 
@@ -495,7 +541,7 @@ function planTask(task: TaskRow) {
 }
 
 /** Each live task's last passed green gates: from the artifact store where its attempt wrote them, otherwise from the ledger. */
-async function lastGreenGates(ctx: ReviewContext, item: WorkItemRow, tasks: readonly TaskRow[]): Promise<Map<string, GatesResult>> {
+async function lastGreenGates(ctx: Pick<ReviewContext, "db" | "store">, item: WorkItemRow, tasks: readonly TaskRow[]): Promise<Map<string, GatesResult>> {
   const attempts = await listAttempts(ctx.db, item.id);
   const found = new Map<string, GatesResult>();
   for (const task of tasks) {
@@ -542,6 +588,8 @@ function readme(item: WorkItemRow, contracts: string, files: readonly string[]):
     "- `tasks.json`: the plan's tasks, with their files, scenarios and tests",
     `- \`gates/\`: each task's last passed green gate result${gates.length === 0 ? " (none yet)" : `: ${gates.map((file) => `\`${file}\``).join(", ")}`}`,
     "- `issue.md`: the issue the change answers",
+    ...(files.includes("revision.md") ? ["- `revision.md`: the owner's `/revise` comment at acceptance, fenced as the owner's feedback"] : []),
+    ...(files.includes("qa-report.json") ? ["- `qa-report.json`: the last QA report of the change as deployed to `test`"] : []),
     "",
     `The change's documents are in the checkout under \`${changeFolder(item.changeId)}/\`: \`proposal.md\`, the delta specs under \`specs/\`, \`design.md\` and \`tasks.md\`. The contracts are under \`${contracts.replace(/\/$/, "")}/\`.`,
     "",

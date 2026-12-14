@@ -170,11 +170,11 @@ export const PLAN = {
 export const planStep = (tasksMd = TASKS_MD, result: unknown = PLAN): FakeStep => ({ files: { "tasks.md": tasksMd }, result });
 
 /** A `small` change through Approved and Plan: the work item is in `build`, with PLAN's tasks in the ledger. */
-export async function plannedWorkItem(f: Fixture): Promise<WorkItemRow> {
+export async function plannedWorkItem(f: Fixture, planner: FakeStep = planStep()): Promise<WorkItemRow> {
   const ctx = { db: f.db.pool, forge: f.forge, target: TARGET };
   const routed = await approved({ ...ctx, readChangeFile: changeFileReader({ repo: f.repo, home: f.home }) }, await proposedWorkItem(f, "small"));
   if (routed.kind !== "advance") throw new Error(`approved did not advance: ${JSON.stringify(routed)}`);
-  const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [planStep()]);
+  const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [planner]);
   const planned = await plan(
     { ...ctx, runRole: fake.runRole, planner: await loadRole("planner", TARGET), planPaths: await planPaths(), repo: f.repo, home: f.home, committer: BOT },
     routed.workItem,

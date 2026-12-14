@@ -1,6 +1,6 @@
 # 0009 GitHub App auth
 
-Status: accepted (2026-11-02; owner decisions of 2026-11-02); amended 2026-11-13 (pull requests) and 2026-11-20 (owner commands)
+Status: accepted (2026-11-02; owner decisions of 2026-11-02); amended 2026-11-13 (pull requests), 2026-11-20 (owner commands) and 2026-12-06 (the App force-pushes `test`)
 
 ## Context
 
@@ -58,3 +58,33 @@ M3.5 (add-owner-commands, ADR 0015) answers every owner command, not only `/appr
 
 Consequences:
 - The bot now replies to each of the owner's commands, and only to the owner's: a non-owner can still not make it post.
+
+## Amendment 2026-12-06: the App force-pushes the target's `test` branch (add-test-deploy)
+
+Before each test deploy the worker sets the target's `test` branch to the default branch plus the reviewed change, and force-pushes it (ADR 0018).
+
+- **The Forge** gains `pushCommit({ worktree, commit, branch })`: a push of the refspec `+<commit>:refs/heads/<branch>`, through the same credential helper as every push. The `+` forces that one ref and no other; there is no `--force`, and no other method of the Forge forces. It refuses, running no git, a branch that is not a plain branch name (a refspec, a glob, `..`) and a commit that is not a full sha. `FakeForge` also refuses the default branch.
+- **Only PrepareTest calls it, and only with the target's `test` branch**, which the target loader refuses to be the default branch (ADR 0014).
+- **No new permission.** Contents write already allowed pushing any branch.
+- **`vocab`'s `test` ruleset** forbids updates, force pushes and deletion. The owner added the `ceh-app` App to its bypass list (6 December 2026, add-test-deploy task 1.1): a push and a forced push to `test` with an installation token succeeded, and a push to `master` was still refused.
+
+Consequences:
+- A leaked installation token or private key can now also rewrite `test`, as the App bypasses its ruleset. It could already push any change branch. `master` stays protected as before.
+- `test`'s history is not kept: every deploy replaces it with the default branch plus one merge commit.
+
+## Amendment 2026-12-11: the App reads checks, merges, and hears of closed pull requests (add-acceptance-release)
+
+Release merges an accepted change once the target's checks pass, and a pull request closed by the owner rejects or releases its work item (ADR 0020).
+
+- **Two new permissions:** the installation token also asks for `checks: read` and `statuses: read`, so the merge can read the check runs and commit statuses of a private target's pull request head. The owner granted both to `ceh-app` and accepted them on `vocab`'s installation (add-acceptance-release task 1.1, 11 December 2026). `vocab` is public, so a token that does not ask for them reads both as well; the token asks anyway.
+- **One new event:** the App subscribes to `pull_request`. The webhook routes `pull_request.closed` to the `command` task, which reads the pull request from the forge, never from the delivery, and acts only on a work item's change branch or its `archive-` branch.
+- **The Forge** gains:
+  - `getPullRequest(number)`: its state, whether it is merged, the merge commit, the head commit and branch, and the base
+  - `updatePullRequest(number, { body })`: the body only, rewritten as the work item stands
+  - `mergePullRequest(number, { sha, title })`: always a merge commit, and GitHub refuses it (409) unless the head is still `sha`. A conflict or a protection rule is refused (405) with GitHub's message
+  - `commitChecks(sha)`: every check run (`filter=all`, newest first) and every commit status (newest first). `checkVerdict` picks a named check's newest run and newest status; with both, both must succeed. The combined status is never read: it is `pending` for a commit with no statuses (task 1.1)
+- **No `administration: read`.** The checks a merge waits for are listed in the target (`merge.checks`, ADR 0014), not read from branch protection. GitHub's protection still refuses a merge the list misses, which escalates with its message.
+- **Contents write already allowed the merge.** The App does not bypass `master`'s protection: it merges through the pull request, which needs the required check `check` to pass, as the owner's merge does.
+
+Consequences:
+- A leaked installation token can now also merge a pull request whose required checks passed, as the owner can. It cannot merge past branch protection.

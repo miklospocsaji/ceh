@@ -1,5 +1,21 @@
-export { ForgeError } from "./forge.ts";
-export type { CreatedBranch, Forge, ForgeErrorKind, Issue, IssueComment, NewPullRequest, NewReview, PullRequest, PullRequestReview, PushBranchOptions } from "./forge.ts";
+export { checkVerdict, ForgeError } from "./forge.ts";
+export type {
+  CheckVerdict,
+  CommitCheck,
+  CreatedBranch,
+  Forge,
+  ForgeErrorKind,
+  Issue,
+  IssueComment,
+  MergeOptions,
+  NewPullRequest,
+  NewReview,
+  PullRequest,
+  PullRequestReview,
+  PullRequestStatus,
+  PushBranchOptions,
+  PushCommitOptions,
+} from "./forge.ts";
 export { ghAuthToken } from "./gh-token.ts";
 export type { RunCommand } from "./gh-token.ts";
 export { appCommitter, createInstallationTokenProvider } from "./github-app.ts";

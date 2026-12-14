@@ -5,7 +5,11 @@
 # The default build is the worker. `--target boundary-check` builds the test-only check image
 # on top of it (ADR 0010, amendment of 2026-11-06). `build-base` is what each target's build
 # container, which runs the roles with Bash, starts from (ADR 0011; ADR 0010, amendments of
-# 2026-11-09 and add-target-repositories).
+# 2026-11-09 and add-target-repositories). `--target deployer` builds the deployer, which runs
+# factory-deploy with the factory's pinned CDK CLI (add-test-deploy; ADR 0010, amendment of
+# add-test-deploy; ADR 0018). `--target qa` builds the QA image, which runs factory-qa with the
+# Playwright MCP server and its headless Chromium (add-qa-explorer; ADR 0010, amendment of
+# add-qa-explorer; ADR 0019).
 
 # Moving the digest is a deliberate change (ADR 0010).
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
@@ -80,6 +84,39 @@ USER factory:factory
 ENV FACTORY_CONTAINER=build
 WORKDIR /home/factory
 ENTRYPOINT ["node", "/app/factory/worker/src/build-main.ts"]
+
+# The deployer (add-test-deploy design, "The deployer task"): the worker with the CDK CLI at the
+# version infra pins (a unit test compares them), installed from the registry with no scripts.
+# It holds nothing of a target's but its config under /app/targets, and runs no code from the
+# assembly it deploys. Like the worker, it holds no secret: the task role's credentials come from
+# ECS. `cdk` is on the PATH for the factory user, who cannot change it.
+FROM worker AS deployer
+USER root
+RUN npm install --global --ignore-scripts --prefix /opt/cdk aws-cdk@2.1147.0 \
+ && rm -rf /root/.npm /root/.cache
+ENV PATH=/opt/cdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER factory:factory
+WORKDIR /home/factory
+ENTRYPOINT ["node", "/app/factory/worker/src/deploy-main.ts"]
+
+# The QA image (add-qa-explorer design, "The QA task"; ADR 0019): the worker with the Playwright
+# MCP server and the Chromium headless shell of the Playwright version it pins, at the versions
+# `QA_BROWSER_VERSIONS` in factory/worker/src/qa.ts names (a unit test compares them). The server
+# is installed from the registry with no scripts; `--only-shell` installs the headless shell
+# alone, which headless runs, with its system libraries. Both are owned by root, so the factory
+# user cannot change them. Like the worker, it holds no secret: the model credential and the QA
+# login come from the task's environment.
+FROM worker AS qa
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN mkdir /opt/playwright-mcp && cd /opt/playwright-mcp \
+ && npm init --yes > /dev/null \
+ && npm install --ignore-scripts --save-exact @playwright/mcp@0.0.86 playwright@1.66.0-alpha-2026-11-18 \
+ && node node_modules/playwright/cli.js install --with-deps --only-shell chromium \
+ && rm -rf /root/.npm /root/.cache /var/lib/apt/lists/*
+USER factory:factory
+WORKDIR /home/factory
+ENTRYPOINT ["node", "/app/factory/worker/src/qa-main.ts"]
 
 # The default build: the worker, unchanged.
 FROM worker

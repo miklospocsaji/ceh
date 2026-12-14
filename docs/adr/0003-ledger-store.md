@@ -1,6 +1,6 @@
 # 0003 Ledger store
 
-Status: accepted (2026-10-27; owner decision of 2026-10-26); amended 2026-11-06 (no private subnets, results in the ledger until M3), 2026-11-13 (results in the ledger, build outputs in S3), 2026-11-15 (work items keyed by repository) and 2026-11-26 (the M3.5 ledger)
+Status: accepted (2026-10-27; owner decision of 2026-10-26); amended 2026-11-06 (no private subnets, results in the ledger until M3), 2026-11-13 (results in the ledger, build outputs in S3), 2026-11-15 (work items keyed by repository), 2026-11-26 (the M3.5 ledger), 2026-11-28 (review rounds), 2026-12-06 (environments and their queue) and 2026-12-07 (QA rounds and QA's files)
 
 ## Context
 
@@ -75,3 +75,35 @@ M4 (add-reviewer, ADR 0017) adds `0008_review.sql`:
 - `work_items.review_rounds` (default 0): the `changes-requested` reviews counted toward the limit of 2, since the work item started or since the last `/resume` that met it escalated.
 - `tasks.reopened_by`: the review attempt that reopened a task for a fix round; null for a task never reopened. Reopening sets a done row back to pending with no commit; repeating it for the same attempt changes nothing. A re-plan carries `reopened_by` onto the new row of the same task id.
 - `work_items.state` takes `reviewing`, which needs no constraint. Reviewer and classifier attempts of a review are in state `review`; a reviewer attempt's result is its `review.json`, and the classifier's label is stored on the review attempt. The review's input folder and `review.json` are in the artifact store under `work-items/<change-id>/review/<n>/`.
+
+## Amendment 2026-12-06: environments and their queue
+
+M4 (add-test-deploy, design "The lock") adds `0009_environments.sql`. It only adds tables:
+- **`environments`:** one row per repository and name (`test` now, `prod` with `add-acceptance-release`), created free on first use. `holder` is the work item that holds it and `held_since` when it took it, both null while it is free; a check keeps them null together.
+- **`environment_queue`:** the work items waiting for an environment, in the order of their id, each with the task token of its paused AcquireTest. A work item waits at most once (`work_item_id` is unique). Asking again replaces the token and keeps the place.
+- **Who changes them:** the orchestrator, in one transaction that locks the environment's row (`lockEnvironment`, `SELECT … FOR UPDATE`), after the work item's row when it locks both. The queries only read and write rows:
+  - `queueForEnvironment` adds a work item to the queue, or gives it its new token
+  - `holdEnvironment` makes a work item the holder of a free environment and takes it off the queue; on a held one it changes nothing and rejects
+  - `releaseEnvironment` frees the environment if this work item holds it and takes it off the queue; for any other work item it changes nothing, so every stop can call it
+  - `firstInQueue`, `heldEnvironment` and `environmentStatus` read the holder and the queue, the last with issue numbers for replies and comments
+- Rolling back the deploy leaves the tables unused; a work item waiting for or holding `test` must be aborted first.
+
+## Amendment 2026-12-07: QA rounds and QA's files
+
+M4 (add-qa-explorer, design "Ledger" and "Files of a QA run"; ADR 0019) adds `0010_qa.sql`. It only adds a column:
+- **`work_items.qa_rounds`** (default 0, never negative): the QA reports labelled `bug` counted toward the limit of 2 QA fix rounds, since the work item started or since the last `/resume` that met it escalated. CheckQA stores the count it reads from the ledger (`setQaRounds`), so a repeated CheckQA counts a report once. Adopt sets it back to 0 when it adopts an escalated work item (`adoptWorkItem`'s `freshRounds`), as the design-flaw count; an aborted one keeps it. A work item from before the migration has 0.
+- `work_items.state` takes `qa`, which needs no constraint. QA explorer attempts and their classifier's are in state `qa`; a QA explorer attempt's result is its `report.json`, and the classifier's label is stored on the QA attempt. A failed scripted sign-in runs no model: the QA attempt the worker opened for the task is closed failed with the reason `login-failed`, with no messages and no cost, and counts toward no QA attempt's limit.
+- **Two prefixes in the artifact bucket:**
+  - `qa/<change-id>/`: `next.json` (the current attempt) and `<n>/input.json` from the worker; `<n>/output/` (the screenshots, `messages.jsonl`, `report.json`, then `outcome.json`) from the QA task. The QA task may get `qa/*/next.json` and `qa/*/*/input.json`, and put `qa/*/*/output/*`; the worker may get, put and list `qa/*`. No build, synth or deployer task reaches it, so none can forge a report.
+  - `qa-evidence/<32 hex random>/<viewport>-<k>.png`: the screenshots of an accepted report, copied there by the worker, which alone may put `qa-evidence/*`. A CloudFront distribution with origin access control reads that prefix and nothing else (ADR 0019); the bucket still blocks all public access, and its 180-day expiry covers these objects too.
+- The attempt keeps its store prefix (`qa/<change-id>/<n>`); the worker replays `messages.jsonl` into the ledger, so a QA session's tokens and cost are queried as a build's.
+
+## Amendment 2026-12-11: acceptance, rejection and the production deploy
+
+M4 (add-acceptance-release, design "Ledger"; ADR 0020) adds `0011_release.sql`. It only widens two checks and adds one:
+- **`approvals.kind` takes `acceptance`:** after a clean QA run the owner accepts the change as built, with the approvals' task token, busy replies and per-stage counts. The acceptance stage's commands are those applied while the work item was `awaiting-acceptance` (`stageComments`, `stageQuestions` with the stage `acceptance`), so the limits of 5 revisions and 10 questions hold across every acceptance round. The reviewer's question attempts are in state `acceptance-question`, which `openQuestionAttempt` also finds.
+- **`approvals.outcome` takes `rejected`** (the pull request closed unmerged) **and `merged-by-hand`** (merged by the owner while it awaited acceptance). A new check, `approvals_outcome_kind`, allows them on an acceptance only: no pull request exists while a proposal or a design awaits approval. Approvals closed before the migration read as before.
+- `work_items.state` takes `awaiting-acceptance`, `releasing`, `released` and `rejected`, which need no constraint. A production deploy is one `deploy` attempt in state `releasing`, with the failure reasons of a test deploy and the deployed commit as its result. Triage's reviewer attempt is in state `reviewing`, naming the `/revise` comment in `comment_ids`.
+- **The deploy's `input.json` names its environment** (`environment`: `test` or `prod`). The synth task runs that environment's synth command and the deployer checks the assembly against its stacks. A production deploy's files sit under the same `deploys/<change-id>/<n>/`, and only the worker writes `deploys/*`, so no build task can ask for a production deploy.
+- `freeTest` is also called when the work item is `released` or `rejected`. A closed issue whose work item's pull request is merged frees nothing: Release frees `test` when it ends.
+- Rollback: the wider checks are harmless; a work item in `awaiting-acceptance` or `releasing` must be aborted first.

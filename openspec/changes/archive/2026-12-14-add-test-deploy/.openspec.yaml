@@ -1,0 +1,6 @@
+schema: spec-driven
+created: 2026-12-03
+goal: "M4, change 2 of 4: an approved change is deployed to the target's one test environment, which
+  one work item holds at a time, by a synth task with no secrets and a deployer that runs no
+  repository code"
+x-complexity: large

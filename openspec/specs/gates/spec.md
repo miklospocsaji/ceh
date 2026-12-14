@@ -69,14 +69,18 @@ In `red` mode, the gates SHALL pass only if typecheck and lint pass, at least on
 - **THEN** the red gate fails, and its output names that test
 
 ### Requirement: Every scenario has a test
-The coverage check SHALL read the scenario titles from the change's delta specs and SHALL report every title, from all of them or from a given subset, that no test name under the target's coverage test directory contains verbatim as `Scenario: <title>`. Coverage SHALL fail when any title is missing.
+The coverage check SHALL read the scenario titles from the change's delta specs. It SHALL report every title, from all of them or from a given subset, that no test name contains verbatim as `Scenario: <title>`. Test names come from the unit run's Vitest report, or, when there is none, from the test files under every one of the target's coverage test directories. Coverage SHALL fail when any title is missing.
 
 #### Scenario: Scenario without a test fails coverage
-- **WHEN** a change's delta spec has a scenario "Re-import adds only new lookups" and no test under the target's coverage test directory names it
+- **WHEN** a change's delta spec has a scenario "Re-import adds only new lookups" and no test under the target's coverage test directories names it
 - **THEN** coverage fails, and its result lists "Re-import adds only new lookups" as missing
 
 #### Scenario: Coverage checks only the given scenarios
 - **WHEN** coverage runs with a subset of the change's scenario titles, all of which have tests, while other scenarios of the change have none yet
+- **THEN** coverage passes
+
+#### Scenario: Coverage finds tests in every test directory
+- **WHEN** coverage runs with no Vitest report for a target whose coverage test directories are `app` and `infra`, and one scenario's test is under `app/domain/test/` and another's under `infra/test/`
 - **THEN** coverage passes
 
 ### Requirement: Gate output is bounded and redacted
@@ -98,12 +102,43 @@ The gates SHALL run the target's tests only, and SHALL need no ledger, network a
 - **THEN** the `unit` check runs the target's tests only, and no factory test is reported
 
 ### Requirement: Gates run the target's commands
-The gates SHALL run the typecheck, lint, unit and spec-validation commands of the target they are given, in the worktree and without a shell, and no script named by the factory. The unit check SHALL run the target's unit command on the target's unit test path. The spec check SHALL run the target's spec-validation command with `{changeId}` replaced by the change id.
+The gates SHALL run the typecheck, lint, unit and spec-validation commands of the target they are given, in the worktree and without a shell, and no script named by the factory. The unit check SHALL run the target's unit command once, with each of the target's unit test paths as an argument, in the order given, after the reporters. The spec check SHALL run the target's spec-validation command with `{changeId}` replaced by the change id.
 
 #### Scenario: Gates run the target's commands
-- **WHEN** the green gates run for a target whose typecheck, lint and unit commands are stand-ins that record their arguments
-- **THEN** each of the `typecheck`, `lint` and `unit` checks ran its stand-in exactly once, the unit one with the target's unit test path as its last argument, and no `typecheck:app` or `lint:app` script ran
+- **WHEN** the green gates run for a target whose typecheck, lint and unit commands are stand-ins that record their arguments, and whose unit test paths are `app/` and `infra/`
+- **THEN** each of the `typecheck`, `lint` and `unit` checks ran its stand-in exactly once, the unit one with `app/` and `infra/` as its last two arguments, and no `typecheck:app` or `lint:app` script ran
 
 #### Scenario: Spec check names the change
 - **WHEN** the green gates run for the change `add-demo` and a target whose spec-validation command is `pnpm exec openspec validate {changeId} --strict --no-interactive`
 - **THEN** the `spec` check ran `pnpm exec openspec validate add-demo --strict --no-interactive`
+
+### Requirement: Fix-round tests may already pass
+In a fix round, the red gate SHALL run in its fix-round form, and its result SHALL say so. The form SHALL pass only if:
+- typecheck and lint pass
+- at least one test names each of the task's scenarios
+- no test file fails to load
+- every test that names none of the task's scenarios passes
+
+A test that names one of the task's scenarios MAY pass or fail.
+
+#### Scenario: Fix-round test that passes already passes the red gate
+- **WHEN** the red gate runs in its fix-round form for a reopened task whose rewritten test names its scenario and passes against the existing code
+- **THEN** the red gate passes, and its result says it ran in the fix-round form
+
+#### Scenario: Fix-round red gate still refuses a test that cannot load
+- **WHEN** the red gate runs in its fix-round form and a test file of the task imports a module that does not exist
+- **THEN** the red gate fails, and its output names the test file
+
+### Requirement: A contract task's test author runs the green gates
+After a test author's session, the build container SHALL run the red gates, unless the task has no source files, in which case it SHALL run the green gates, with the scenarios of the tasks done so far when the input names them.
+
+#### Scenario: Contract task's tests run the green gates
+- **WHEN** the build container runs a test author for a task with no source files, and its new tests pass
+- **THEN** the gates ran in green mode and passed, and the outcome is passed
+
+### Requirement: A task built already passes on the green gates
+After a test author's session outside a fix round, when typecheck and lint pass, every scenario of the task has a test, every test of the task passes and no other test fails, the task was built by an earlier task. The gates SHALL then run the green checks on the same unit run, and their result, in green mode, SHALL be the gates' result, with a red check that says the task was built already. In every other case the red gate's verdict SHALL stand.
+
+#### Scenario: Task built by an earlier task passes on the green gates
+- **WHEN** the red gates run for a test author outside a fix round, and every test of the task passes with no other test failing
+- **THEN** the result is in green mode, its typecheck, lint, unit, red, spec and coverage checks passed, and the red check says the task was built already

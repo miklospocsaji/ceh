@@ -1,0 +1,6 @@
+schema: spec-driven
+created: 2026-12-11
+goal: "M4, change 4 of 4: after a clean QA run the owner accepts, revises or rejects the change on
+  test, and the factory archives it on the branch, merges it once the target's checks pass, and
+  deploys production"
+x-complexity: large

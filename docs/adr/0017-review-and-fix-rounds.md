@@ -1,6 +1,6 @@
 # 0017 Review and fix rounds
 
-Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer)
+Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer; amended 2026-12-07 by add-qa-explorer)
 
 ## Context
 
@@ -46,3 +46,24 @@ Role limits were also hard to change. The question sessions' 10 turns and $0.30 
 - 25 turns and $0.75 are the first guess for the reviewer; the live test and the seeded-bug run print what a review takes, and the limit message says which line to raise. A very large diff may use up the turns.
 - The design reviewer and the code reviewer are two roles with two result schemas.
 - An owner commit pushed during or after a review is never shipped unreviewed: it makes the review stale, and the next Review runs the reviewer again, at the cost of one more session.
+
+## Amendment 2026-12-07: QA fix rounds (add-qa-explorer)
+
+QA (ADR 0019) is a second source of fix rounds. A QA report labelled `bug` reopens tasks through the same mechanism as a review: one bot commit unticks their lines in `tasks.md`, and each task becomes pending, naming the attempt that reopened it. That attempt is now either a review or a QA attempt (role `qa-explorer`), and the commit's trailer says which: `Factory-Review: <attempt id>` or `Factory-QA: <attempt id>`, so a repeated CheckQA finds its commit and pushes it again rather than making a second one.
+
+- **Which tasks.** Every task whose `tasks.json` entry names a failed or blocked scenario, or the scenario of a blocker or major finding. A failed scenario or finding that no task names reopens the plan's last task, as a review finding with no task does.
+- **What the builders get.** A task reopened by QA gets `qaFindings` in its build input, not `reviewFindings`: its own failed and blocked scenarios with their notes and its findings, plus, for the last task, those no task names, fenced as untrusted data. The implementer runs first against the task's committed tests, since the app failed rather than a test; a task the planner re-planned since starts with the test author, as in a review fix round.
+- **Then as a review fix round.** The rebuilt tasks go through Review again, which can itself request changes, then OpenPullRequest, which reuses the open pull request, the test deploy and QA again.
+- **Limits.** QA rounds are counted apart from review rounds: at most 2 per work item (`work_items.qa_rounds`), counted since the start or since a `/resume` of an escalation; the third report labelled `bug` escalates without reopening anything.
+- **`test` is held throughout.** The work item keeps `test` through the fix round's Build and Review; AcquireTest lets it through at once, and other work items keep waiting. Because a fix round's Build or Review can escalate while `test` is held, every escalation now frees `test` (`escalateWith`, which every handler uses). A local run, which never holds `test`, has no task tokens; `escalateWith` refuses to escalate a work item that holds or waits for an environment without them, before it comments or changes the state.
+
+## Amendment 2026-12-11: the owner's revision at acceptance (add-acceptance-release)
+
+The owner's `/revise` at acceptance (ADR 0020) is a third source of fix rounds. Triage (`triage --issue <n>`, a waitForTaskToken worker task like Review) runs in Review's place. It runs the reviewer in a revision mode: the same model, tools, limits and auth mode, read-only, with `overlays/revise.md` after its prompt. It reads the change branch's worktree and Review's input folder, plus `revision.md`, which holds the owner's comment fenced as the owner's feedback. The comment is what must change, not something to judge, so the result must be `changes-requested`. Its findings name the tasks whose code or tests must change, and their kind, as a review's do.
+
+- **No classifier.** The owner's feedback is always a fix round, never a spec ambiguity or a design flaw: the owner is the one who settles the spec.
+- **Retries.** An `approve`, a result that fails the schema, a mapping with no findings, or a task not in the plan is an invalid result, retried with its evidence. The third failure escalates and frees `test`, as a turn cap or budget does at once.
+- **Reopening.** As for a review: one bot commit unticks the tasks, with `Factory-Review: <attempt id>`, and each task is pending, naming the mapping attempt. That attempt is in state `reviewing` and names the `/revise` comment. Review's own attempts are in state `review`, so a mapping, like a question session at acceptance, is never counted as a review: `listReviews` and the round counts read state `review` only.
+- **What the builders get.** A reopened task's first build gets the findings for it, as `reviewFindings`, and the owner's comment, as `ownerGuidance`. A `kind: test` finding sends the test author first.
+- **Round counts start again.** Triage sets `review_rounds` and `qa_rounds` to 0. Review and CheckQA count their rounds since the later of an escalated `/resume` and the latest acceptance `/revise`. Attempt retries are not reset. The owner started the round; the acceptance stage's 5 revisions and the work item's budget bound it.
+- **Then as any fix round.** Build, Review, the test deploy and QA run again, keeping `test`, and a clean QA run asks for acceptance again.

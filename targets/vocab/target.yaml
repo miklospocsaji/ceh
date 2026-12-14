@@ -38,3 +38,65 @@ writable:
 budgetUsd:
   api-key: 5
   subscription: 20
+# Where the app runs (add-test-deploy; docs/m4-review-preview-qa-release.md, section 8). The
+# deployer takes the account, the region and the stacks from here, never from the assembly, and
+# refuses an assembly that names anything else. The URLs are literal: the worker never reads them
+# from the stack's outputs, which an agent-written template sets.
+environments:
+  account: "100159507559"
+  region: eu-central-1
+  test:
+    # Reset to the default branch plus one change at every deploy; never the default branch.
+    branch: test
+    # Run by the synth task, with no credentials; {out} is a folder outside the clone.
+    synth: pnpm infra:synth --env test --out {out}
+    stacks: [VocabApp-test]
+    # Must answer 200 with the deployed commit (`{ status, database, commit }`).
+    smoke: https://api.test.vocab.logtion.app/health
+    web: https://test.vocab.logtion.app
+    # The only origins QA's browser may load (add-qa-explorer, decision 3): the app, its API, the
+    # Cognito managed login and issuer, and the host of the managed login's scripts. The login
+    # page's theme and background image hosts are left out; it signs in without them.
+    origins:
+      - https://test.vocab.logtion.app
+      - https://api.test.vocab.logtion.app
+      - https://vocab-test.auth.eu-central-1.amazoncognito.com
+      - https://cognito-idp.eu-central-1.amazonaws.com
+      - https://d2tpstq7myhvzo.cloudfront.net
+  # Production (add-acceptance-release): always the default branch, deployed by Release after the
+  # factory's merge, so no branch; QA never runs here, so no origins. No stack may be in both.
+  prod:
+    synth: pnpm infra:synth --env prod --out {out}
+    stacks: [VocabApp-prod]
+    # Answers `{ status, database, commit }`; about 10 seconds on a cold database.
+    smoke: https://api.vocab.logtion.app/health
+    web: https://vocab.logtion.app
+# The checks a merge waits for on the pull request's head, by check run name or status context:
+# vocab's CI job. GitHub's branch protection still refuses a merge this list misses.
+merge:
+  checks: [check]
+# QA after a good test deploy (add-qa-explorer): one browser per viewport, desktop 1280x800 and
+# mobile 390x844 with touch.
+qa:
+  viewports: [desktop, mobile]
+  # Run by the QA task before the session, never by the model. The credential is in ceh's SSM,
+  # /ceh/targets/vocab/qa-login. {password} may appear only as a fill value, {username} as a
+  # fill value or a wait's text; an element is named by role and name, or by label.
+  login:
+    start: https://test.vocab.logtion.app
+    steps:
+      - click: { role: button, name: Sign in }
+      - fill: { label: Email address, value: "{username}" }
+      - fill: { label: Password, value: "{password}" }
+      - click: { role: button, name: Sign in }
+      - wait: { origin: https://test.vocab.logtion.app, text: "{username}" }
+  # Files QA may upload, in qa-files/ beside this file (add-qa-files). The two Kindle databases
+  # are copies of vocab's anonymised fixtures, app/fixtures/ (its ADR 0005). None is named
+  # vocab.db: the image tests refuse that name anywhere, to keep the owner's original out.
+  files:
+    - name: kindle-older.db
+      about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups"
+    - name: kindle.db
+      about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more"
+    - name: not-a-database.db
+      about: "a line of text, not a SQLite database: an invalid file"

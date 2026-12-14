@@ -1,0 +1,158 @@
+/**
+ * add-qa-explorer task 6.1: the owner's commands while QA runs. `qa` gets the busy reply,
+ * `/status` names the QA rounds and the last QA verdict, and `/abort` stops the QA task, closes its
+ * attempt `aborted` and frees `test`.
+ */
+import { environmentStatus, findWorkItemByIssue, listAttempts, openAttempt, setQaRounds, type WorkItemRow } from "@ceh/factory-ledger";
+import { loadRole, type Role } from "@ceh/factory-roles";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { acquireTestState } from "../src/acquire-test.ts";
+import { cloudApprover, cloudReviser } from "../src/approval.ts";
+import { handleCommand, type CommandContext } from "../src/commands/handle.ts";
+import { qaAttemptPrefix } from "../src/qa-io.ts";
+import { QA_ROLE } from "../src/qa-run.ts";
+import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
+import { reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
+import { FakeEcsTasks, FakeExecutions, submitted, taskArn } from "./fake-executions.ts";
+
+const f = useDeployFixture("commands_qa");
+const OWNER = TARGET.owner;
+const QA_TASK = taskArn("qa0123456789abcd");
+const executionOf = (issueNumber: number) => `arn:aws:states:eu-central-1:123456789012:execution:factory-work-item:issue-${String(issueNumber)}-a1b2c3`;
+
+let roles: { proposalAuthor: Role; architect: Role };
+let executions: FakeExecutions;
+let ecsTasks: FakeEcsTasks;
+
+beforeAll(async () => {
+  roles = { proposalAuthor: await loadRole("proposal-author", TARGET), architect: await loadRole("architect", TARGET) };
+});
+
+beforeEach(() => {
+  executions = new FakeExecutions();
+  ecsTasks = new FakeEcsTasks();
+});
+
+function context(): CommandContext {
+  const base = { db: f.db.pool, forge: f.forge, target: TARGET };
+  return {
+    ...base,
+    approve: cloudApprover({ ...base, taskTokens: f.tokens }),
+    revise: cloudReviser({ ...base, taskTokens: f.tokens }),
+    question: { runRole: () => Promise.reject(new Error("no session in these tests")), proposalAuthor: roles.proposalAuthor, architect: roles.architect },
+    executions,
+    ecsTasks,
+    taskTokens: f.tokens,
+  };
+}
+
+async function command(body: string, issueNumber: number) {
+  const { id } = f.forge.addComment({ issueNumber, author: OWNER, body });
+  return handleCommand(context(), issueNumber, id);
+}
+
+const current = async (issueNumber: number): Promise<WorkItemRow> => {
+  const item = await findWorkItemByIssue(f.db.pool, TARGET.repository, issueNumber);
+  if (item === undefined) throw new Error(`no work item for #${String(issueNumber)}`);
+  return item;
+};
+const status = () => environmentStatus(f.db.pool, TARGET.repository, TEST_ENVIRONMENT);
+const repliesOn = (issueNumber: number) => f.forge.comments.filter((comment) => comment.issueNumber === issueNumber).map((comment) => comment.body);
+
+/** A reviewed work item of a cloud execution that asked for `test`: it holds it, or waits. */
+async function asking(issueNumber: number): Promise<WorkItemRow> {
+  const item = await reviewedWorkItem(f, issueNumber);
+  await f.db.pool.query("UPDATE work_items SET execution_arn = $2 WHERE id = $1", [item.id, executionOf(issueNumber)]);
+  await acquireTestState({ db: f.db.pool, forge: f.forge, target: TARGET, taskTokens: f.tokens }, await current(issueNumber), `token-${String(issueNumber)}`);
+  f.forge.comments.length = 0;
+  return current(issueNumber);
+}
+
+/** The report of an earlier, finished QA attempt. */
+const ISSUES_REPORT = {
+  verdict: "issues",
+  scenarios: [{ scenario: "Thing is shown", viewport: "mobile", status: "fail", steps: ["open"], screenshots: [], note: "missing" }],
+  findings: [],
+};
+
+/** #40 holds test, and its QA task runs attempt `n`; with `rounds` QA fix rounds before it. */
+async function inQa(issueNumber = 40, options: { rounds?: number } = {}): Promise<WorkItemRow> {
+  const item = await asking(issueNumber);
+  await f.db.pool.query("UPDATE work_items SET state = 'qa' WHERE id = $1", [item.id]);
+  const rounds = options.rounds ?? 0;
+  for (let n = 1; n <= rounds; n++) {
+    const done = await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(item.changeId, n) });
+    await f.db.pool.query("UPDATE attempts SET ended_at = now(), outcome = 'succeeded', result = $2, classification = $3 WHERE id = $1", [
+      done.id,
+      JSON.stringify(ISSUES_REPORT),
+      JSON.stringify({ kind: "bug", evidence: "fixable" }),
+    ]);
+  }
+  if (rounds > 0) await setQaRounds(f.db.pool, item.id, rounds);
+  await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(item.changeId, rounds + 1) });
+  executions.histories.set(executionOf(issueNumber), [submitted(QA_TASK)]);
+  return current(issueNumber);
+}
+
+describe("commands during QA (task 6.1)", { timeout: 60_000 }, () => {
+  it("Scenario: Command during QA gets the busy reply", async () => {
+    await inQa(40);
+
+    const outcome = await command("/question does it work on mobile?", 40);
+
+    expect(outcome.outcome).toBe("busy");
+    const replies = repliesOn(40);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("`qa` is running, so your `/question` was not applied and is not kept");
+    expect(replies[0]).toContain("/question does it work on mobile?");
+    expect((await current(40)).state).toBe("qa");
+    expect(executions.stops).toEqual([]);
+    expect((await listAttempts(f.db.pool, (await current(40)).id)).filter((attempt) => attempt.endedAt === null)).toHaveLength(1);
+  });
+
+  it("gives /approve and /revise the busy reply in QA too", async () => {
+    await inQa(40);
+    for (const verb of ["/approve", "/revise smaller"]) {
+      f.forge.comments.length = 0;
+      expect((await command(verb, 40)).outcome).toBe("busy");
+      expect(repliesOn(40)[0]).toContain("`qa` is running");
+    }
+  });
+
+  it("Scenario: Status during QA", async () => {
+    await inQa(40, { rounds: 1 });
+
+    await command("/status", 40);
+
+    const [reply] = repliesOn(40);
+    expect(reply).toContain("- State: `qa`");
+    expect(reply).toContain("1 of 2 QA rounds");
+    expect(reply).toContain("last QA verdict: `issues`");
+    expect(reply).toMatch(/holds `test`, at /);
+    expect(reply).toContain(TARGET.environments.test.web);
+    expect(reply).toContain("Nothing waits for you");
+  });
+
+  it("names no QA verdict before the first report", async () => {
+    await inQa(40);
+    await command("/status", 40);
+    const [reply] = repliesOn(40);
+    expect(reply).toContain("- QA: 0 of 2 QA rounds, no QA report yet");
+  });
+
+  it("Scenario: Abort during QA stops the QA task", async () => {
+    await inQa(40);
+    await asking(41);
+
+    const outcome = await command("/abort", 40);
+
+    expect(outcome.outcome).toBe("applied");
+    expect(executions.stops.map((stop) => stop.executionArn)).toEqual([executionOf(40)]);
+    expect(ecsTasks.stops.map((stop) => stop.taskArn)).toEqual([QA_TASK]);
+    const qa = (await listAttempts(f.db.pool, (await current(40)).id)).filter((attempt) => attempt.role === QA_ROLE);
+    expect(qa).toMatchObject([{ outcome: "aborted" }]);
+    expect(await current(40)).toMatchObject({ state: "aborted", stoppedIn: "qa" });
+    expect((await status()).holder?.issueNumber).toBe(41);
+    expect(f.tokens.successes.map((success) => success.taskToken)).toContain("token-41");
+  });
+});

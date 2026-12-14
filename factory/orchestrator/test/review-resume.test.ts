@@ -3,7 +3,7 @@
  * rounds and limits, and resuming in and after Review. On the work-item fixture (a temp remote, a
  * FakeForge, the real ledger), with the command handler against fake Step Functions and ECS clients.
  */
-import { listAttempts, listComments, listTasks, markTaskDone, type WorkItemRow } from "@ceh/factory-ledger";
+import { createWorkItem, environmentStatus, listAttempts, listComments, listTasks, markTaskDone, type WorkItemRow } from "@ceh/factory-ledger";
 import { AttemptFailed, loadRole, type Role } from "@ceh/factory-roles";
 import { yamlLimits } from "@ceh/factory-roles/testing";
 import { testTarget } from "@ceh/factory-target/testing";
@@ -13,6 +13,8 @@ import { handleCommand, type CommandContext, type CommandOutcome } from "../src/
 import { adopt, type Adoption } from "../src/intake.ts";
 import { openPr } from "../src/open-pr.ts";
 import { review, reviewReopener } from "../src/review.ts";
+import { acquireTestState } from "../src/acquire-test.ts";
+import { acquireTest, TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { buildTask, classified, codeFor, currentWorkItem, useBuildHarness } from "./build-harness.ts";
 import { EXECUTION, FakeEcsTasks, FakeExecutions, NEW_EXECUTION } from "./fake-executions.ts";
 import type { FakeStep } from "./fake-role-runner.ts";
@@ -239,5 +241,97 @@ describe("resuming in and after Review", { timeout: 120_000 }, () => {
     // Review runs once 2.1 is done, as round 1 again.
     const again = await runReview([reviewed("changes-requested", [finding("major", "2.1")]), bug]);
     expect(again.outcome).toMatchObject({ kind: "fix-round", workItem: { reviewRounds: 1 } });
+  });
+});
+
+describe("resuming at and after the test deploy (add-test-deploy task 5.3)", { timeout: 120_000 }, () => {
+  /** SendTaskSuccess, kept. */
+  class Tokens implements TaskTokens {
+    readonly successes: string[] = [];
+    succeed(taskToken: string): Promise<void> {
+      this.successes.push(taskToken);
+      return Promise.resolve();
+    }
+    fail(): Promise<void> {
+      return Promise.resolve();
+    }
+  }
+
+  /** Issue #42's work item holds `test`. */
+  async function otherHoldsTest(tokens: TaskTokens): Promise<void> {
+    f.forge.addIssue({ number: 42, title: "Another change" });
+    const other = await createWorkItem(f.db.pool, { repository: TARGET.repository, issueNumber: 42, changeId: "add-other", branch: "add-other", state: "awaiting-test" });
+    await acquireTest({ db: f.db.pool, target: TARGET, taskTokens: tokens }, other, "token-42");
+  }
+
+  /** Built, reviewed and with its pull request open, as OpenPullRequest leaves it. */
+  async function withPullRequest(): Promise<WorkItemRow> {
+    await builtInTheCloud();
+    expect((await runReview([APPROVE])).outcome.kind).toBe("approve");
+    expect(await openPr({ ...base(), store: builds.store() }, await currentWorkItem(f))).toMatchObject({ workItem: { state: "pr-open" } });
+    return currentWorkItem(f);
+  }
+
+  const holder = async () => (await environmentStatus(f.db.pool, TARGET.repository, TEST_ENVIRONMENT)).holder?.issueNumber;
+  const queue = async () => (await environmentStatus(f.db.pool, TARGET.repository, TEST_ENVIRONMENT)).queue.map((entry) => entry.issueNumber);
+
+  it("Scenario: Resume after a failed deploy reviews the fix", async () => {
+    const tokens = new Tokens();
+    const item = await withPullRequest();
+    // The deploy failed and escalated, freeing test, which #42 then took.
+    await f.db.pool.query("UPDATE work_items SET state = 'escalated', stopped_in = 'deploying-test' WHERE id = $1", [item.id]);
+    await otherHoldsTest(tokens);
+    const fix = ownerPush(f, "app/domain/src/fix.ts", "export const fixed = true;\n");
+
+    const adoption = entered(await resume());
+
+    expect(adoption).toMatchObject({ entry: "review", tasks: [], workItem: { state: "reviewing", stoppedIn: null } });
+    const again = await runReview([APPROVE]);
+    expect(again.outcome.kind).toBe("approve");
+    expect(again.calls.map((call) => call.role)).toEqual(["reviewer"]);
+    expect(again.calls[0]?.item.prompt).toContain(fix);
+    // The open pull request is reused.
+    expect(await openPr({ ...base(), store: builds.store() }, await currentWorkItem(f))).toMatchObject({ workItem: { state: "pr-open" } });
+    expect(f.forge.pullRequests).toHaveLength(1);
+    // It waits for test, which #42 holds.
+    const waiting = await acquireTestState({ ...base(), taskTokens: tokens }, await currentWorkItem(f), "token-12");
+    expect(waiting).toMatchObject({ kind: "waiting", holder: { issueNumber: 42 } });
+    expect(await holder()).toBe(42);
+    expect(await queue()).toEqual([ISSUE.number]);
+  });
+
+  it("reuses the approval of an unchanged head after an abort while waiting for test", async () => {
+    const tokens = new Tokens();
+    await otherHoldsTest(tokens);
+    await withPullRequest();
+    await acquireTestState({ ...base(), taskTokens: tokens }, await currentWorkItem(f), "token-12");
+    expect((await currentWorkItem(f)).state).toBe("awaiting-test");
+    expect((await owner("/abort")).outcome).toBe("applied");
+    expect(await currentWorkItem(f)).toMatchObject({ state: "aborted", stoppedIn: "awaiting-test" });
+    expect(await queue()).toEqual([]);
+
+    const adoption = entered(await resume());
+
+    expect(adoption).toMatchObject({ entry: "review", workItem: { state: "reviewing" } });
+    // No reviewer runs: the head Review approved is unchanged.
+    const again = await runReview([]);
+    expect(again.outcome.kind).toBe("approve");
+    expect(again.calls).toEqual([]);
+  });
+
+  it("resumes a work item aborted in pr-open while holding test, and refuses a live pr-open one", async () => {
+    const item = await withPullRequest();
+    await f.db.pool.query("UPDATE work_items SET state = 'aborted', stopped_in = 'pr-open' WHERE id = $1", [item.id]);
+    executions.statuses.set(EXECUTION, "SUCCEEDED");
+    expect(entered(await adopt(adoptContext(), { issueNumber: ISSUE.number, executionArn: NEW_EXECUTION }))).toMatchObject({ entry: "review", workItem: { state: "reviewing" } });
+
+    await f.db.pool.query("UPDATE work_items SET state = 'pr-open', stopped_in = NULL WHERE id = $1", [item.id]);
+    expect(await adopt(adoptContext(), { issueNumber: ISSUE.number, executionArn: `${NEW_EXECUTION}-2` })).toMatchObject({ kind: "ended" });
+  });
+
+  it("enters Review from a live deploying-test whose execution failed outside the factory", async () => {
+    const item = await withPullRequest();
+    await f.db.pool.query("UPDATE work_items SET state = 'deploying-test' WHERE id = $1", [item.id]);
+    expect(entered(await resume())).toMatchObject({ entry: "review", workItem: { state: "reviewing" } });
   });
 });
