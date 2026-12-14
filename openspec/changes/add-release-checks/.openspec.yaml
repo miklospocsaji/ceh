@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-14
+goal: "The deployer checks what a template declares before every deploy, and a QA report cannot be
+  clean while scenarios it could have checked were not"
+x-complexity: large
