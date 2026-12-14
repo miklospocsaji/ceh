@@ -1,6 +1,6 @@
 # 0020 Acceptance and release
 
-Status: accepted (owner decisions of 2026-12-11, `openspec/changes/add-acceptance-release/design.md`, decisions 1 to 6, and decisions 7 to 20 confirmed with the proposal; add-acceptance-release)
+Status: accepted (owner decisions of 2026-12-11, `openspec/changes/archive/2026-12-14-add-acceptance-release/design.md`, decisions 1 to 6, and decisions 7 to 20 confirmed with the proposal; add-acceptance-release)
 
 ## Context
 

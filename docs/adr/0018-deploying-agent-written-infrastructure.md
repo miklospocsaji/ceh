@@ -1,6 +1,6 @@
 # 0018 Deploying agent-written infrastructure
 
-Status: accepted (owner decisions of 2026-12-03, `openspec/changes/add-test-deploy/design.md`, "Settled with the owner"; add-test-deploy)
+Status: accepted (owner decisions of 2026-12-03, `openspec/changes/archive/2026-12-14-add-test-deploy/design.md`, "Settled with the owner"; add-test-deploy)
 
 ## Context
 

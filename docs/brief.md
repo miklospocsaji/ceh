@@ -284,7 +284,7 @@ The app lives in `miklospocsaji/vocab`, with its product brief (`docs/brief.md` 
 
 ## 7. Milestones
 
-Eleven milestones, each ending in a working end-to-end path; app features enter as factory workload from milestone 3 onwards. M3.25 and M3.5 were added during M3; both are done. M4.5 was added when M4 was settled.
+Eleven milestones, each ending in a working end-to-end path; app features enter as factory workload from milestone 3 onwards. M3.25 and M3.5 were added during M3; both are done, and so is M4. M4.5 was added when M4 was settled.
 
 1. **M0 Foundations**
    - Deliverables: monorepo with pnpm, strict TS, Vitest, lint; `openspec init` with project conventions filled in (`openspec/config.yaml`); `CLAUDE.md`; ADRs 0001–0005 (stack, orchestration, ledger store, OpenSpec usage and capabilities, fixture anonymisation); a basic GitHub Actions CI running the gates on every PR, including `openspec validate --all --strict`; an anonymised copy of the owner's real `vocab.db` in `app/fixtures/`, produced by a committed script; the approved OpenSpec changes for M1's `orchestration` and `roles` work.
@@ -346,7 +346,7 @@ Eleven milestones, each ending in a working end-to-end path; app features enter 
      - a refused busy command and ignored non-commands
      - `/status`
      - an `/abort` and `/resume` during Build that ends in a pull request with no task rebuilt and no second `/approve`
-7. **M4 Review, test deploy, QA and release (settled 27 November 2026)**
+7. **M4 Review, test deploy, QA and release (settled 27 November 2026, done 14 December 2026)**
    - Why: a work item ends at a pull request no agent has reviewed and nothing has run, and after the merge its change stays active. The brief's first plan (a preview stack per pull request) was written when the factory and the app shared one repository.
    - Scope, in `docs/m4-review-preview-qa-release.md`: the reviewer, with fix rounds that reopen tasks; the pull request opened after Review; one long-lived `test` environment per target, held by one work item at a time; the synth task and the deployer in the target's own account; the QA explorer in its own container, with its report and screenshots on the pull request; acceptance by `/approve`, `/revise` or a closed pull request; release with the archive on the branch, the factory's merge and the production deploy. Local runs stop at `--until pr`, which includes Review and opens the pull request once Review approves.
    - Before it, by hand in `vocab`: the app's base (packages, dependencies, CDK app, environments, database), as `vocab`'s `add-app-foundations`.

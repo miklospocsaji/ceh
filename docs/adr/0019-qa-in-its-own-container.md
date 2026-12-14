@@ -1,6 +1,6 @@
 # 0019 QA in its own container
 
-Status: accepted (owner decisions of 2026-12-06, `openspec/changes/add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer)
+Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer)
 
 ## Context
 
