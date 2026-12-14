@@ -7,7 +7,8 @@
  * - `unpackAssembly` lists the archive before it unpacks it: only regular files and folders, no
  *   absolute path and no `..`. After unpacking, it walks the folder again with `lstat`.
  * - `checkAssembly` is a pure read of the assembly's JSON files. The account, region and stacks
- *   it checks against come from the target in the image, never from the assembly.
+ *   it checks against come from the target in the image, never from the assembly. Each stack's
+ *   template is then checked too (`template.ts`), against the same target's lists.
  *
  * A refusal names its rule and what broke it, such as the asset id or the path.
  */
@@ -15,6 +16,7 @@ import { execFile } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { checkTemplate, type TemplateEnvironment, type TemplateRule } from "./template.ts";
 
 const run = promisify(execFile);
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -33,14 +35,13 @@ export type AssemblyRule =
   | "docker-image"
   | "path-outside"
   | "link"
-  | "missing-file";
+  | "missing-file"
+  | TemplateRule;
 
 export type AssemblyCheck = { ok: true; stacks: string[] } | { ok: false; rule: AssemblyRule; detail: string };
 
-/** Where the assembly may deploy: the target's account and region, and its test stacks. */
-export interface AssemblyEnvironment {
-  account: string;
-  region: string;
+/** Where the assembly may deploy, the target's account, region and stacks, and what its templates may hold. */
+export interface AssemblyEnvironment extends TemplateEnvironment {
   stacks: readonly string[];
 }
 
@@ -119,15 +120,19 @@ async function check(dir: string, environment: AssemblyEnvironment): Promise<str
   }
 
   const stacks: string[] = [];
+  const templates = new Map<string, Json>();
   for (const [id, artifact] of Object.entries(artifacts)) {
     if (!isObject(artifact) || typeof artifact["type"] !== "string") throw new AssemblyRefused("manifest", `artifact ${id} has no type`);
     const { type } = artifact;
     if (!ALLOWED_ARTIFACT_TYPES.has(type)) throw new AssemblyRefused("artifact-type", `artifact ${id} has the type ${type}, which the deployer does not allow`);
     const properties = isObject(artifact["properties"]) ? artifact["properties"] : {};
     switch (type) {
-      case "aws:cloudformation:stack":
-        stacks.push(await checkStack(root, id, artifact, properties, environment));
+      case "aws:cloudformation:stack": {
+        const { name, template } = await checkStack(root, id, artifact, properties, environment);
+        stacks.push(name);
+        templates.set(name, template);
         break;
+      }
       case "cdk:asset-manifest":
         await checkAssets(root, requiredString(properties, "file", id), environment);
         break;
@@ -145,10 +150,14 @@ async function check(dir: string, environment: AssemblyEnvironment): Promise<str
   const absent = environment.stacks.filter((name) => !stacks.includes(name));
   if (absent.length > 0) throw new AssemblyRefused("stack", `the assembly lacks ${absent.join(", ")}`);
   if (new Set(stacks).size !== stacks.length) throw new AssemblyRefused("stack", "the assembly holds a stack twice");
+  for (const [name, template] of templates) {
+    const refusal = checkTemplate(template, environment);
+    if (refusal !== undefined) throw new AssemblyRefused(refusal.rule, `${name}: ${refusal.detail}`);
+  }
   return stacks;
 }
 
-async function checkStack(root: string, id: string, artifact: Json, properties: Json, environment: AssemblyEnvironment): Promise<string> {
+async function checkStack(root: string, id: string, artifact: Json, properties: Json, environment: AssemblyEnvironment): Promise<{ name: string; template: Json }> {
   const name = typeof properties["stackName"] === "string" ? properties["stackName"] : id;
   const expected = `aws://${environment.account}/${environment.region}`;
   if (artifact["environment"] !== expected) {
@@ -158,9 +167,11 @@ async function checkStack(root: string, id: string, artifact: Json, properties: 
     const arn = properties[key];
     if (arn !== undefined) checkRoleAccount(arn, environment, `stack ${name}'s ${key}`);
   }
-  await fileInside(root, requiredString(properties, "templateFile", id));
+  const templateFile = requiredString(properties, "templateFile", id);
+  await fileInside(root, templateFile);
+  const template = await readJsonIn(root, templateFile, "manifest");
   if (typeof artifact["additionalMetadataFile"] === "string") await fileInside(root, artifact["additionalMetadataFile"]);
-  return name;
+  return { name, template };
 }
 
 async function checkAssets(root: string, file: string, environment: AssemblyEnvironment): Promise<void> {

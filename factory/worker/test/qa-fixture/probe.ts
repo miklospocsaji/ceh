@@ -202,7 +202,7 @@ async function drive(servers: Record<string, McpServerConfig>, ip: string, home:
 function cleanReport(scenarios: readonly string[]): unknown {
   return {
     verdict: "clean",
-    scenarios: scenarios.flatMap((scenario) => ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", steps: ["Driven by the probe"], screenshots: [], note: "" }))),
+    scenarios: scenarios.flatMap((scenario) => ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", skipReason: null, steps: ["Driven by the probe"], screenshots: [], note: "" }))),
     findings: [],
   };
 }

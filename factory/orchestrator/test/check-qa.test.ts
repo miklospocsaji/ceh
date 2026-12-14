@@ -111,6 +111,7 @@ const entry = (scenario: string, viewport: "desktop" | "mobile", status: Entry["
   scenario,
   viewport,
   status,
+  skipReason: status === "skipped" ? "not-observable" : null,
   steps: [`open ${WEB}`],
   screenshots,
   note: status === "pass" ? "" : `${status} on ${viewport}: the page showed an error`,
@@ -243,6 +244,73 @@ describe("CheckQA's recording, checks and retries (task 5.2)", { timeout: 60_000
     expect(evidence).toContain('Missing on `desktop`: "Thing is shown"');
     expect(evidence).toContain('"Thing is displayed" on `desktop` is not a scenario of the change');
     expect(evidence).toContain('"Things load fast"');
+  });
+
+  /** The evidence of attempt 1, which must have failed with `invalid-result`, as attempt 2 gets it. */
+  async function refusedEvidence(): Promise<string> {
+    const [first, second] = await qaRows();
+    expect(first).toMatchObject({ outcome: "failed", failureReason: "invalid-result" });
+    expect(second).toMatchObject({ endedAt: null, role: "qa-explorer" });
+    const { evidence } = QaInput.parse(JSON.parse(await f.store.get(qaInputKey(changeIdOf(40), 2))));
+    expect(evidence?.reason).toBe("invalid-result");
+    return evidence?.evidence ?? "";
+  }
+  /** Every scenario passing, but for the entries given. */
+  const withEntries = (...changed: Entry[]): Entry[] => allPass().map((row) => changed.find((other) => other.scenario === row.scenario && other.viewport === row.viewport) ?? row);
+
+  it("Scenario: Clean report with unchecked scenarios is refused", async () => {
+    const { pr } = await inQa();
+    await qaOutput(1, { outcome: { passed: true }, report: { verdict: "clean", scenarios: withEntries(entry(LISTED, "mobile", "unchecked")), findings: [] } });
+
+    expect((await check()).kind).toBe("retry");
+
+    const evidence = await refusedEvidence();
+    expect(evidence).toContain(`Unchecked on \`mobile\`: "${LISTED}"`);
+    expect(evidence).not.toContain("Unchecked on `desktop`");
+    expect(evidence).not.toContain(SHOWN);
+    // No acceptance is asked, and nothing is posted.
+    expect((await current()).state).toBe("qa");
+    expect(commentsOn(40)).toEqual([]);
+    expect(commentsOn(pr ?? 0)).toEqual([]);
+  });
+
+  it("Scenario: Issues with unchecked scenarios still count", async () => {
+    const { pr } = await inQa();
+    const report: QaReport = { verdict: "issues", scenarios: withEntries(entry(SHOWN, "desktop", "fail"), entry(LISTED, "mobile", "unchecked")), findings: [] };
+    await qaOutput(1, { outcome: { passed: true }, report });
+
+    expect((await check([classified("infra", "The web URL answered 503.")])).kind).toBe("deploy-again");
+
+    expect((await qaRows())[0]).toMatchObject({ outcome: "succeeded", classification: { kind: "infra" } });
+    expect(commentsOn(pr ?? 0)[0]?.body).toMatch(/^\| Thing is listed \| ✅ pass \| ❔ unchecked \|$/m);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.item.prompt).toContain(SHOWN);
+    expect(calls[0]?.item.prompt).not.toContain(LISTED);
+  });
+
+  it.each(["pass", "fail"] as const)("Scenario: Scenario checked on one viewport only is refused (%s)", async (status) => {
+    await inQa();
+    const scenarios = withEntries(entry(LISTED, "desktop", status), entry(LISTED, "mobile", "skipped"));
+    await qaOutput(1, { outcome: { passed: true }, report: { verdict: status === "fail" ? "issues" : "clean", scenarios, findings: [] } });
+
+    expect((await check()).kind).toBe("retry");
+
+    const evidence = await refusedEvidence();
+    expect(evidence).toContain(`"${LISTED}" is skipped on \`mobile\` as \`not-observable\``);
+    expect(evidence).not.toContain(SHOWN);
+  });
+
+  it("Scenario: Phone-only scenario is skipped on desktop", async () => {
+    await inQa();
+    const scenarios = withEntries({ ...entry(RENAMED, "desktop", "skipped"), skipReason: "other-viewport" });
+    await qaOutput(1, { outcome: { passed: true }, report: { verdict: "clean", scenarios, findings: [] } });
+    expect((await check()).kind).toBe("clean");
+  });
+
+  it("accepts a scenario skipped on both viewports", async () => {
+    await inQa();
+    await qaOutput(1, { outcome: { passed: true }, report: { verdict: "clean", scenarios: withEntries(entry(LISTED, "desktop", "skipped"), entry(LISTED, "mobile", "skipped")), findings: [] } });
+    expect((await check()).kind).toBe("clean");
   });
 
   it("Scenario: Screenshot that is not an image is refused", async () => {
@@ -409,6 +477,24 @@ describe("CheckQA's publishing and clean path (task 5.3)", { timeout: 60_000 }, 
     expect(body).toMatch(/```[\s\S]*fail on mobile: the page showed an error[\s\S]*```/);
   });
 
+  it("Scenario: Skipped cell names its reason", async () => {
+    const { pr } = await inQa();
+    const skipped = (scenario: string, viewport: "desktop" | "mobile", skipReason: Entry["skipReason"]): Entry => ({ ...entry(scenario, viewport, "skipped"), skipReason });
+    const scenarios = [
+      ...[skipped(SHOWN, "desktop", "missing-file"), skipped(SHOWN, "mobile", "missing-file")],
+      ...[skipped(LISTED, "desktop", "not-observable"), skipped(LISTED, "mobile", "cannot-arrange")],
+      ...[skipped(RENAMED, "desktop", "other-viewport"), entry(RENAMED, "mobile")],
+    ];
+    await qaOutput(1, { outcome: { passed: true }, report: { verdict: "clean", scenarios, findings: [] } });
+
+    expect((await check()).kind).toBe("clean");
+
+    const body = commentsOn(pr ?? 0)[0]?.body ?? "";
+    expect(body).toContain(`| ${SHOWN} | ⏭️ skipped: a file is missing | ⏭️ skipped: a file is missing |`);
+    expect(body).toContain(`| ${LISTED} | ⏭️ skipped: no browser can observe it | ⏭️ skipped: the situation cannot be arranged |`);
+    expect(body).toContain(`| ${RENAMED} | ⏭️ skipped: about the other viewport | ✅ pass |`);
+  });
+
   it("Scenario: Repeated QA check posts the report once", async () => {
     const { pr } = await inQa();
     await qaOutput(1, { outcome: { passed: true }, report: { ...CLEAN, scenarios: [entry(SHOWN, "desktop", "pass", ["page-a.png"]), ...allPass().slice(1)] }, shots: [FAILING_SHOTS[0] ?? { viewport: "desktop", name: "page-a.png" }] });
@@ -543,6 +629,24 @@ describe("AwaitAcceptance (add-acceptance-release task 4.1)", { timeout: 60_000 
     expect(commentsOn(pr)).toHaveLength(2);
     const { rows } = await f.db.pool.query("SELECT kind, state, task_token FROM approvals WHERE work_item_id = $1", [workItem.id]);
     expect(rows).toEqual([{ kind: "acceptance", state: "open", task_token: "token-2" }]);
+  });
+
+  it("Scenario: Acceptance comment says what QA covered", async () => {
+    // 38 scenarios, as in M4's exit run: 14 checked on both viewports, 1 on mobile only, 23 on neither.
+    const { pr } = await inQa();
+    const input = QaInput.parse(JSON.parse(await f.store.get(qaInputKey(changeIdOf(40), 1))));
+    const scenarios = Array.from({ length: 38 }, (_, index) => `Scenario number ${String(index + 1)}`);
+    await f.store.put(qaInputKey(changeIdOf(40), 1), JSON.stringify({ ...input, scenarios }));
+    const entries = scenarios.flatMap((scenario, index) => [
+      index < 14 ? entry(scenario, "desktop") : { ...entry(scenario, "desktop", "skipped"), skipReason: index === 14 ? ("other-viewport" as const) : ("not-observable" as const) },
+      entry(scenario, "mobile", index < 15 ? "pass" : "skipped"),
+    ]);
+    await qaOutput(1, { outcome: { passed: true }, report: { verdict: "clean", scenarios: entries, findings: [] } });
+    expect((await check()).kind).toBe("clean");
+
+    await awaitAcceptance(acceptanceContext(), await current(), "token");
+
+    for (const number of [40, pr ?? 0]) expect(commentsOn(number).at(-1)?.body).toContain("QA checked 15 of 38 scenarios");
   });
 
   it("refuses a work item that does not await acceptance", async () => {

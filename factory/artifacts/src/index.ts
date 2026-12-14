@@ -8,8 +8,8 @@ export { Capability, Complexity, ProposalResult } from "./proposal-result.ts";
 export { GATE_CHECKS, GatesResult } from "./gates-result.ts";
 export { DEPLOY_ENVIRONMENTS, DEPLOY_FAILURE_REASONS, DEPLOY_LOG_LIMIT, DeployInput, DeployNext, DeployOutcome } from "./deploy.ts";
 export type { DeployEnvironment } from "./deploy.ts";
-export { QA_FAILURE_REASONS, QA_VIEWPORTS, QaBuildFindings, QaCheck, QaFailedScenario, QaFinding, QaInput, QaNext, QaOutcome, QaPublished, QaReport } from "./qa.ts";
-export type { QaFailureReason, QaViewport } from "./qa.ts";
+export { QA_FAILURE_REASONS, QA_SKIP_REASONS, QA_VIEWPORTS, QaBuildFindings, QaCheck, QaFailedScenario, QaFinding, QaInput, QaNext, QaOutcome, QaPublished, QaReport } from "./qa.ts";
+export type { QaFailureReason, QaSkipReason, QaViewport } from "./qa.ts";
 export type { GateCheck } from "./gates-result.ts";
 export {
   BUILD_FAILURE_REASONS,

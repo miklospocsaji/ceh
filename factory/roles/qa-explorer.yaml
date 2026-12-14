@@ -48,8 +48,9 @@ allow:
 writable: []
 skills: []
 # D9: the only place these limits are set. Raise a line here when an escalation names it. If two
-# viewports need more than this, the fallback is one session per viewport (design.md, D9).
-maxTurns: 60
+# viewports need more than this, the fallback is one session per viewport (design.md, D9). Raised
+# from 60 by add-release-checks: M4's exit runs took about 50 and left one viewport partly unchecked.
+maxTurns: 100
 maxBudgetUsd: 1.5
 resultSchema: qa-report
 authMode: subscription

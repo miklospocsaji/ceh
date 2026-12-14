@@ -9,16 +9,15 @@
  * issue and the pull request each get the acceptance comment once, found again by a marker with
  * the approval's id.
  */
-import { CodeReviewResult } from "@ceh/factory-artifacts";
+import { CodeReviewResult, QaReport } from "@ceh/factory-artifacts";
 import { findOpenApproval, latestReview, openApproval, replaceApprovalToken, type ApprovalRow, type WorkItemRow } from "@ceh/factory-ledger";
 import type { PullRequest } from "@ceh/factory-forge";
-import { lastQaReport } from "./acceptance-question.ts";
 import { NotApplicable, stateCost } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import type { HandlerContext } from "./handler.ts";
 import { qaMarker } from "./check-qa.ts";
 import { renderPullRequestBody } from "./pr-body.ts";
-import { qaAttempts, readQaInput } from "./qa-run.ts";
+import { checkedScenarios, qaAttempts, readQaInput } from "./qa-run.ts";
 import { costLine } from "./summary.ts";
 
 export const AWAITING_ACCEPTANCE = "awaiting-acceptance";
@@ -64,8 +63,8 @@ async function acceptanceComment(ctx: AwaitAcceptanceContext, item: WorkItemRow,
   const { web } = ctx.target.environments.test;
   const qa = (await qaAttempts(ctx.db, item.id)).filter((attempt) => attempt.outcome === "succeeded").at(-1);
   if (qa === undefined) throw new NotApplicable(`work item ${item.changeId} has no accepted QA report`);
-  const { commit } = await readQaInput(ctx.store, qa, item.changeId);
-  const report = (await lastQaReport(ctx.db, item.id)) as { verdict?: unknown } | undefined;
+  const { commit, scenarios } = await readQaInput(ctx.store, qa, item.changeId);
+  const report = QaReport.safeParse(qa.result);
   const review = await latestReview(ctx.db, item.id);
   const verdict = review === undefined ? undefined : CodeReviewResult.safeParse(review.result);
   const qaComment = pr === undefined ? undefined : (await ctx.forge.listComments(pr.number)).find((comment) => comment.body.includes(qaMarker(qa.id)));
@@ -75,7 +74,8 @@ async function acceptanceComment(ctx: AwaitAcceptanceContext, item: WorkItemRow,
     `\`${item.changeId}\` is built, reviewed and deployed to \`test\`: ${web} runs commit ${commit}, the default branch with this change merged in.`,
     [
       `- Review rounds: ${String(item.reviewRounds)}; the last review: \`${verdict?.success === true ? verdict.data.verdict : "unknown"}\``,
-      `- QA rounds: ${String(item.qaRounds)}; the last QA verdict: \`${typeof report?.verdict === "string" ? report.verdict : "unknown"}\`.${link}`,
+      `- QA rounds: ${String(item.qaRounds)}; the last QA verdict: \`${report.success ? report.data.verdict : "unknown"}\`.${link}`,
+      ...(report.success ? [`- QA checked ${String(checkedScenarios(report.data).size)} of ${String(scenarios.length)} scenarios on at least one viewport; the report says why it skipped the others.`] : []),
       `- Cost so far: ${costLine(await stateCost(ctx, item))}`,
     ].join("\n"),
     `This work item keeps \`test\` until it is released, rejected or stopped; other work items wait for it.`,

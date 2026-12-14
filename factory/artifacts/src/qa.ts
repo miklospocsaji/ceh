@@ -18,19 +18,32 @@ export type QaViewport = (typeof QA_VIEWPORTS)[number];
 /** A screenshot as the browser tool named it, in its viewport's output folder: a plain `.png` file name. */
 const screenshotName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.png$/, "a .png file name with no folder");
 
-/** One scenario on one viewport. A skipped scenario needs a note that says why. */
+/**
+ * Why a scenario was skipped (add-release-checks, decision 6): no browser can observe it, it needs
+ * a file QA was not given, its situation cannot be arranged, or it is about the other viewport.
+ */
+export const QA_SKIP_REASONS = ["not-observable", "missing-file", "cannot-arrange", "other-viewport"] as const;
+export type QaSkipReason = (typeof QA_SKIP_REASONS)[number];
+
+/** One scenario on one viewport. A skipped scenario needs a reason, and a note that says more. */
 const QaScenario = z
   .strictObject({
     /** The scenario's exact title, as the delta specs have it. */
     scenario: text,
     viewport: z.enum(QA_VIEWPORTS),
-    /** `blocked`: the page did not load, or showed the user signed out; `skipped`: no browser can observe it. */
-    status: z.enum(["pass", "fail", "blocked", "skipped"]),
+    /**
+     * `blocked`: the page did not load, or showed the user signed out; `skipped`: it cannot be
+     * checked here, for `skipReason`; `unchecked`: QA could have checked it but did not.
+     */
+    status: z.enum(["pass", "fail", "blocked", "skipped", "unchecked"]),
+    /** Null unless the status is `skipped`; on every entry, so structured output always has it. */
+    skipReason: z.enum(QA_SKIP_REASONS).nullable(),
     steps: z.array(text),
     screenshots: z.array(screenshotName),
     note: z.string(),
   })
-  .refine((entry) => entry.status !== "skipped" || entry.note.trim() !== "", { message: "a skipped scenario needs a note that says why", path: ["note"] });
+  .refine((entry) => entry.status !== "skipped" || entry.note.trim() !== "", { message: "a skipped scenario needs a note that says why", path: ["note"] })
+  .refine((entry) => (entry.status === "skipped") === (entry.skipReason !== null), { message: "a skipped scenario needs a skip reason, and any other has null", path: ["skipReason"] });
 
 /** A finding, with severity as in a review, and the scenario it belongs to or null. */
 export const QaFinding = z.strictObject({
@@ -43,7 +56,8 @@ export type QaFinding = z.infer<typeof QaFinding>;
 
 /**
  * `report.json`, the QA explorer's result. `issues` exactly when a scenario failed or was blocked,
- * or a finding is a blocker or major. CheckQA also checks it against the change and the uploads.
+ * or a finding is a blocker or major. CheckQA also checks it against the change and the uploads,
+ * and refuses one that is otherwise clean with a scenario `unchecked`.
  */
 export const QaReport = z
   .strictObject({

@@ -141,6 +141,11 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+/** The scenarios a report checked, `pass` or `fail`, on at least one viewport. */
+export function checkedScenarios(report: QaReport): Set<string> {
+  return new Set(report.scenarios.filter((entry) => entry.status === "pass" || entry.status === "fail").map((entry) => entry.scenario));
+}
+
 /** A report's failed and blocked scenarios, in its order. */
 export function failedScenarios(report: QaReport): QaFailedScenario[] {
   return report.scenarios.flatMap((entry) =>

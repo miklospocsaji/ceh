@@ -159,7 +159,7 @@ describe("the reviewer's input folder", { timeout: 60_000 }, () => {
     const workItem = await currentWorkItem(f);
     const report = {
       verdict: "clean",
-      scenarios: [{ scenario: "Lookups are imported", viewport: "desktop", status: "pass", note: "", screenshots: [] }],
+      scenarios: [{ scenario: "Lookups are imported", viewport: "desktop", status: "pass", skipReason: null, note: "", screenshots: [] }],
       findings: [],
     };
     const older = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "qa", role: "qa-explorer" });

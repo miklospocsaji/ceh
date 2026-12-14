@@ -4,10 +4,17 @@ import { QA_FAILURE_REASONS, QaInput, QaNext, QaOutcome, QaReport, resultSchemas
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 
-const entry = (scenario: string, viewport: "desktop" | "mobile", status: "pass" | "fail" | "blocked" | "skipped" = "pass", note = "") => ({
+const entry = (
+  scenario: string,
+  viewport: "desktop" | "mobile",
+  status: "pass" | "fail" | "blocked" | "skipped" | "unchecked" = "pass",
+  note = "",
+  skipReason: string | null = status === "skipped" ? "not-observable" : null,
+) => ({
   scenario,
   viewport,
   status,
+  skipReason,
   steps: ["Opened the app", "Clicked Upload"],
   screenshots: [`${viewport}-upload.png`],
   note,
@@ -44,15 +51,36 @@ describe("QaReport", () => {
   });
 
   it("Scenario: Skipped scenario needs a reason", () => {
-    const skipped = (note: string) => ({ ...cleanReport, scenarios: [entry("Upload is stored in the database", "desktop", "skipped", note)] });
+    const skipped = (note: string, reason: string | null = "not-observable") => ({ ...cleanReport, scenarios: [entry("Upload is stored in the database", "desktop", "skipped", note, reason)] });
     expect(QaReport.safeParse(skipped("")).success).toBe(false);
     expect(QaReport.safeParse(skipped("   ")).success).toBe(false);
     // Control: a skipped scenario with a reason is valid, and does not make the verdict issues.
-    expect(QaReport.safeParse(skipped("No browser can see the database")).success).toBe(true);
+    for (const reason of ["not-observable", "missing-file", "cannot-arrange", "other-viewport"]) expect(QaReport.safeParse(skipped("No browser can see the database", reason)).success).toBe(true);
+    // A note is not enough: the reason is one of the four.
+    for (const reason of [null, "checked on desktop", ""]) expect(QaReport.safeParse(skipped("Checked on desktop", reason)).success).toBe(false);
+  });
+
+  it("Scenario: Checked scenario has no skip reason", () => {
+    for (const status of ["pass", "fail", "blocked", "unchecked"] as const) {
+      const report = (reason: string | null) => ({ ...cleanReport, verdict: status === "fail" || status === "blocked" ? "issues" : "clean", scenarios: [entry("Empty file is refused", "desktop", status, "", reason)] });
+      expect(QaReport.safeParse(report("missing-file")).success, status).toBe(false);
+      expect(QaReport.safeParse(report(null)).success, status).toBe(true);
+    }
+  });
+
+  it("needs the skip reason on every entry, so structured output always has it", () => {
+    const without = Object.fromEntries(Object.entries(entry("A", "desktop")).filter(([key]) => key !== "skipReason"));
+    expect(QaReport.safeParse({ ...cleanReport, scenarios: [without] }).success).toBe(false);
+  });
+
+  it("does not take an unchecked scenario as an issue: the worker refuses the report instead", () => {
+    const unchecked = { ...cleanReport, scenarios: [entry("A", "desktop"), entry("A", "mobile", "unchecked", "Ran out of turns")] };
+    expect(QaReport.safeParse(unchecked).success).toBe(true);
+    expect(QaReport.safeParse({ ...unchecked, verdict: "issues" }).success).toBe(false);
   });
 
   it.each([
-    ["a status outside the four", { ...cleanReport, scenarios: [{ ...entry("A", "desktop"), status: "flaky" }] }],
+    ["a status outside the five", { ...cleanReport, scenarios: [{ ...entry("A", "desktop"), status: "flaky" }] }],
     ["a viewport the factory has not", { ...cleanReport, scenarios: [entry("A", "tablet" as "desktop")] }],
     ["a screenshot in a folder", { ...cleanReport, scenarios: [{ ...entry("A", "desktop"), screenshots: ["../etc/passwd.png"] }] }],
     ["a screenshot that is not named .png", { ...cleanReport, scenarios: [{ ...entry("A", "desktop"), screenshots: ["shot.jpg"] }] }],

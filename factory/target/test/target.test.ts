@@ -170,7 +170,7 @@ describe("the test environment", () => {
     expect(missing.field).toBe("environments");
     expect(missing.message).toContain("target vocab: invalid environments");
 
-    const withoutTest = await failure(await rootWith({ vocab: config({ environments: { account: "100159507559", region: "eu-central-1" } }) }));
+    const withoutTest = await failure(await rootWith({ vocab: config({ environments: { account: "100159507559", region: "eu-central-1", resourceTypes: ["AWS::S3::Bucket"] } }) }));
     expect(withoutTest.field).toBe("environments.test");
 
     const noStacks = await failure(await rootWith({ vocab: withTest({ stacks: [] }) }));
@@ -191,10 +191,12 @@ describe("the test environment", () => {
     expect(environments).toEqual({
       account: "100159507559",
       region: "eu-central-1",
+      resourceTypes: TEST_TARGET_CONFIG.environments.resourceTypes,
       test: {
         branch: "test",
         synth: "pnpm infra:synth --env test --out {out}",
         stacks: ["VocabApp-test"],
+        parameters: TEST_TARGET_CONFIG.environments.test.parameters,
         smoke: "https://api.test.vocab.logtion.app/health",
         web: "https://test.vocab.logtion.app",
         origins: TEST_TARGET_CONFIG.environments.test.origins,
@@ -400,6 +402,7 @@ describe("the production environment and the merge checks", () => {
     expect(environments.prod).toEqual({
       synth: "pnpm infra:synth --env prod --out {out}",
       stacks: ["VocabApp-prod"],
+      parameters: TEST_TARGET_CONFIG.environments.prod.parameters,
       smoke: "https://api.vocab.logtion.app/health",
       web: "https://vocab.logtion.app",
     });
@@ -512,5 +515,58 @@ describe("the QA files (add-qa-files)", () => {
     // A link could lead out of the target's folder.
     await symlink("/etc/hostname", join(root, "targets", "vocab", "qa-files", "lost.db"));
     expect((await failure(root)).message).toContain("targets/vocab/qa-files/lost.db");
+  });
+});
+
+describe("the template lists (add-release-checks)", () => {
+  const environments = TEST_TARGET_CONFIG.environments;
+  const withEnvironments = (changes: Record<string, unknown>): Record<string, unknown> => config({ environments: { ...structuredClone(environments), ...changes } });
+  const without = (from: object, field: string): Record<string, unknown> => Object.fromEntries(Object.entries(structuredClone(from)).filter(([key]) => key !== field));
+
+  it("Scenario: vocab's template lists load", async () => {
+    const { resourceTypes, test, prod } = (await loadTarget("vocab")).environments;
+    expect(test.parameters).toContain("/vocab/base/test/database-secret-arn");
+    expect(test.parameters).not.toContain("/vocab/base/prod/database-secret-arn");
+    expect(prod.parameters).toContain("/vocab/base/prod/database-secret-arn");
+    expect(prod.parameters).not.toContain("/vocab/base/test/database-secret-arn");
+    expect(resourceTypes).toContain("AWS::Lambda::Function");
+    expect(resourceTypes).not.toContain("AWS::IAM::User");
+    expect(resourceTypes).not.toContain("AWS::CloudFormation::Stack");
+  });
+
+  it("Scenario: Target without template lists is refused", async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [config({ environments: without(environments, "resourceTypes") }), "environments.resourceTypes"],
+      [withEnvironments({ resourceTypes: [] }), "environments.resourceTypes"],
+      ...(["test", "prod"] as const).flatMap((name): [Record<string, unknown>, string][] => [
+        [withEnvironments({ [name]: without(environments[name], "parameters") }), `environments.${name}.parameters`],
+        [withEnvironments({ [name]: { ...structuredClone(environments[name]), parameters: [] } }), `environments.${name}.parameters`],
+      ]),
+    ];
+    for (const [target, field] of cases) {
+      const error = await failure(await rootWith({ vocab: target }));
+      expect(error.target).toBe("vocab");
+      expect(error.field).toBe(field);
+      expect(error.message).toContain(`target vocab: invalid ${field}`);
+    }
+  });
+
+  it.each(["AWS::IAM::*", "AWS::*", "*", "AWS::IAM", "Custom::*", "Custom::", "Other::IAM::Role", "AWS::IAM::Role::MODULE"])("Scenario: Wildcard resource type is refused (%s)", async (type) => {
+    const error = await failure(await rootWith({ vocab: withEnvironments({ resourceTypes: ["AWS::IAM::Role", type] }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("environments.resourceTypes.1");
+    expect(error.message).toContain(type);
+  });
+
+  it.each(["vocab/base/cluster-arn", "/vocab/base/*", "/vocab/{env}/cluster-arn", "/vocab/base/", "/vocab//cluster-arn", "/vocab/base/cluster-arn:3", "/"])("refuses a parameter that is not a literal absolute name (%s)", async (parameter) => {
+    const error = await failure(await rootWith({ vocab: withEnvironments({ prod: { ...structuredClone(environments.prod), parameters: ["/vocab/base/cluster-arn", parameter] } }) }));
+    expect(error.field).toBe("environments.prod.parameters.1");
+    expect(error.message).toContain(parameter);
+  });
+
+  it("refuses a type or a parameter listed twice", async () => {
+    expect((await failure(await rootWith({ vocab: withEnvironments({ resourceTypes: ["AWS::S3::Bucket", "AWS::S3::Bucket"] }) }))).field).toBe("environments.resourceTypes");
+    const twice = { ...structuredClone(environments.test), parameters: ["/vocab/base/cluster-arn", "/vocab/base/cluster-arn"] };
+    expect((await failure(await rootWith({ vocab: withEnvironments({ test: twice }) }))).field).toBe("environments.test.parameters");
   });
 });

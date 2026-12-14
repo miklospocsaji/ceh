@@ -92,6 +92,23 @@ const stacks = z
   .min(1)
   .refine((names) => new Set(names).size === names.length, "must not list a stack twice");
 
+/** A list of plain strings that each match `pattern`, not empty and with none twice; an error names the value. */
+const literalList = (pattern: RegExp, what: string) =>
+  z
+    .array(
+      z.string().superRefine((value, ctx) => {
+        if (!pattern.test(value)) ctx.addIssue({ code: "custom", message: `${value} must be ${what}` });
+      }),
+    )
+    .min(1)
+    .refine((values) => new Set(values).size === values.length, "must not list a value twice");
+
+/** The CloudFormation resource types a template may hold (add-release-checks): AWS or custom, with no wildcard. */
+const resourceTypes = literalList(/^(AWS::[A-Za-z0-9]+::[A-Za-z0-9]+|Custom::[A-Za-z0-9_@-]+)$/, "an AWS::<service>::<type> or Custom::<name> resource type, with no wildcard");
+
+/** The SSM parameters an environment's template may read (add-release-checks): literal absolute names. */
+const parameters = literalList(/^(\/[A-Za-z0-9_.-]+)+$/, "a literal absolute SSM parameter name, such as /app/test/name");
+
 const testEnvironment = z.strictObject({
   /** The branch deployed to `test`: the default branch plus one change, force-pushed at every deploy. */
   branch: z.string().regex(BRANCH, "must be a branch name"),
@@ -99,6 +116,8 @@ const testEnvironment = z.strictObject({
   synth: synthCommand,
   /** The only stacks the deployer may deploy; an assembly with any other is refused. */
   stacks,
+  /** The only SSM parameters its template may read. */
+  parameters,
   /** Must answer 200 with the deployed commit. */
   smoke: httpsUrl,
   /** Where the owner tries the change. */
@@ -119,6 +138,8 @@ const prodEnvironment = z.strictObject({
   synth: synthCommand,
   /** The only stacks the deployer may deploy to production; none of them may be a test stack. */
   stacks,
+  /** The only SSM parameters its template may read. */
+  parameters,
   /** Must answer 200 with the deployed commit. */
   smoke: httpsUrl,
   /** Where the change is released to. */
@@ -130,6 +151,8 @@ const environments = z
   .strictObject({
     account: z.string().regex(/^\d{12}$/, "must be a 12-digit AWS account id, quoted"),
     region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d+$/, "must be an AWS region"),
+    /** The only resource types a template may hold, in both environments: one app stack is deployed twice. */
+    resourceTypes,
     test: testEnvironment,
     prod: prodEnvironment,
   })

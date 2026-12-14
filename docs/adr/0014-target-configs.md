@@ -1,6 +1,6 @@
 # 0014 Target configs
 
-Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments) and 2026-12-07 (QA origins and sign-in)
+Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files) and 2026-12-14 (template lists)
 
 ## Context
 
@@ -156,3 +156,33 @@ qa:
 - **The loader refuses** a name that is not a plain file name, a name listed twice, and a file that is missing or not a regular file, a symbolic link included.
 - **`about` goes into the QA explorer's prompt** outside the untrusted fences: it is the owner's text, as the rest of the config is.
 - A target's work items cannot change the files: they change only through `ceh`. A copy from the change branch would let agent-written work choose what it is tested with.
+
+## Amendment, 2026-12-14: what a template may hold
+
+The deployer checks every template before it deploys it (add-release-checks; ADR 0018, amendment of 2026-12-14). Most of its rules hold for any CDK target and are code. Two depend on the target, so it lists them:
+
+```yaml
+environments:
+  # … account and region as above, plus:
+  resourceTypes:
+    - AWS::IAM::Policy
+    - AWS::Lambda::Function
+    - Custom::Migrations
+    # …
+  test:
+    # … as above, plus:
+    parameters:
+      - /vocab/base/cluster-arn
+      - /vocab/base/test/database-secret-arn
+  prod:
+    # … as above, plus:
+    parameters:
+      - /vocab/base/cluster-arn
+      - /vocab/base/prod/database-secret-arn
+```
+
+- **`resourceTypes` is one list for both environments,** since one app stack is deployed twice. A type only one environment uses, such as `vocab`'s `Custom::S3AutoDeleteObjects` in `test`, is allowed in both.
+- **`parameters` is a list per environment:** the SSM parameters its template may read. `vocab`'s two differ only in the database secret's ARN, which is what keeps `test` out of production's database.
+- **All three are required and not empty.** The loader refuses a type that is not `AWS::<service>::<type>` or `Custom::<name>`, a parameter that is not a literal absolute name, a wildcard or placeholder in either, and a value listed twice.
+- **`vocab`'s lists are exactly what its two templates use** at `5f0dfab`. A change that needs a new type or parameter is refused at its test deploy until the owner adds it here and deploys `ceh`; for an issue known to need new infrastructure, the lists are extended first.
+- As with the stacks, a target's work items cannot change them: they change only through `ceh`.

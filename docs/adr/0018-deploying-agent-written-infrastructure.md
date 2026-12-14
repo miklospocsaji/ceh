@@ -1,6 +1,6 @@
 # 0018 Deploying agent-written infrastructure
 
-Status: accepted (owner decisions of 2026-12-03, `openspec/changes/archive/2026-12-14-add-test-deploy/design.md`, "Settled with the owner"; add-test-deploy)
+Status: accepted (owner decisions of 2026-12-03, `openspec/changes/archive/2026-12-14-add-test-deploy/design.md`, "Settled with the owner"; add-test-deploy); amended 2026-12-12 (production) and 2026-12-14 (the template check)
 
 ## Context
 
@@ -63,3 +63,33 @@ Release deploys production through the same two tasks. Only the deploy's input d
 - **One numbering for a change's deploys.** Test and production deploys share `deploys/<change-id>/<n>/`. The ledger numbers attempts per state, so a deploy's number is kept in its attempt's store prefix: a production deploy goes after every test deploy of the change, and a later test deploy goes after it. A production deploy is one `deploy` attempt in state `releasing`, and its result is the deployed commit.
 - **No retry for production.** CheckProd escalates any failed step at once, or a task that left no outcome: no classifier, no second deploy. The comment names the step, the commit and the end of the log, and `/resume` deploys again. The tasks' crash retries in the state machine stay, as for `test`. This replaces decision 3's `infra` redeploy for production only. A production stack that failed is left as CloudFormation rolled it back, and the owner decides.
 - **`test` is the release lock (replaces decision 1's "until the issue closes").** A work item holds `test` until it is `released` or `rejected`, or stops. Its own merge closes its issue, and that no longer frees `test`: `command --closed` does nothing for a work item whose pull request is merged. So one release runs at a time, and no older production deploy can finish after a newer one. A work item merged by hand that does not hold `test` queues for it before its release, and deploys nothing to `test`. CheckProd frees `test` once the smoke check passes and the work item is `released`. Freeing still deploys nothing.
+
+## Amendment 2026-12-14: the template check (add-release-checks)
+
+The assembly check says which stacks may be deployed, not what is in them, so a template inside `VocabApp-test` could read production's database secret with only the reviewer in the way. Before it runs the CDK CLI, for `test` and for `prod`, the deployer now also checks the template of every stack it would deploy (`checkTemplate`, a pure function in `factory/worker/src/template.ts`, called by `checkAssembly`). A refused template is a refused assembly: nothing is deployed, no classifier runs, and the work item escalates with a comment that names the stack, the rule and the resource or parameter.
+
+- **Allow lists, not deny lists.** Each rule names what may be there and refuses the rest, a value it cannot resolve included. A rule such as "no mention of `prod`" would miss a name put together with `Fn::Join`.
+- **The rules:**
+  - `resource-type`: every resource is of a type the target lists.
+  - `parameter`: every parameter is an `AWS::SSM::Parameter::Value<String>` that the target lists for the environment being deployed, or the CDK's bootstrap version.
+  - `reference`: no dynamic reference, also when one is put together from parts, no `Fn::ImportValue`, no macro, and no function or template section the check does not know.
+  - `trust`: a statement that allows, or a Lambda permission, names an AWS service or, outside a role's trust policy, a role of the same template.
+  - `access`: a statement that allows reaches only resources of the same template, its listed parameters' values and the CDK's asset bucket; `*` is for CloudFront invalidations only. `NotAction`, `NotResource` and `NotPrincipal` are refused. The only AWS managed policy is the Lambda basic execution role's, and a policy is attached only to the template's own roles.
+- **Policy statements are found by walking the template,** not by a list of places, so a policy of a new kind is covered. A policy written as text is refused, since its statements cannot be seen. A statement that denies passes.
+- **What a custom resource answers is not the template's own resource,** since its handler, which is the app's code, can answer any ARN.
+- **The resource types and the parameters are the target's** (ADR 0014, amendment of 2026-12-14). The rest holds for any CDK target and is code.
+
+| Option | For | Against |
+| --- | --- | --- |
+| **In the deployer (chosen)** | The last step before CloudFormation, runs no agent code, covers `test` and `prod` | A refusal comes after Build and Review |
+| In the synth task | Earlier by one task | Agent code runs there and could change the result |
+| `cdk-nag` or CloudFormation Guard | Ready-made rules | General rule sets and a dependency; neither knows which parameter belongs to which environment |
+
+Consequences:
+- This replaces the consequence above that only the review keeps a `test` template from production's resources.
+- A refusal that is right to allow needs the type or parameter added in `ceh`, a deploy, and `/resume`.
+- A CDK upgrade can change what templates hold. The tests check `vocab`'s two real templates, which are regenerated with it.
+- **What the check does not see:**
+  - what deployed code does with the permissions its template legitimately grants
+  - Route 53 records, since the hosted zone is shared; CloudFormation refuses to create one that exists
+  - a property other than a policy that names something outside the stack, such as a Lambda function's `Role`, a Lambda permission's `FunctionName`, an API route's `ApiId`, an API mapping's `DomainName`, a Cognito client's `UserPoolId`, a bucket policy's `Bucket` or a custom resource's `ServiceToken`, given as a literal. The owner accepted this on 2026-12-14 as not critical; the review remains the check on these.

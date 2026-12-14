@@ -59,7 +59,7 @@ async function writeInput(input: QaInput = qaInput()): Promise<void> {
 function report(): QaReport {
   return {
     verdict: "clean",
-    scenarios: SCENARIOS.flatMap((scenario) => (["desktop", "mobile"] as const).map((viewport) => ({ scenario, viewport, status: "pass" as const, steps: ["Opened the app"], screenshots: [`${viewport}.png`], note: "" }))),
+    scenarios: SCENARIOS.flatMap((scenario) => (["desktop", "mobile"] as const).map((viewport) => ({ scenario, viewport, status: "pass" as const, skipReason: null, steps: ["Opened the app"], screenshots: [`${viewport}.png`], note: "" }))),
     findings: [],
   };
 }

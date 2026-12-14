@@ -32,7 +32,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ClassificationResult, QaCheck, QaOutcome, QaPublished, QaReport, type QaFinding, type QaInput } from "@ceh/factory-artifacts";
+import { ClassificationResult, QaCheck, QaOutcome, QaPublished, QaReport, type QaFinding, type QaInput, type QaSkipReason } from "@ceh/factory-artifacts";
 import {
   closeAttempt,
   heldEnvironment,
@@ -59,6 +59,7 @@ import type { HandlerContext } from "./handler.ts";
 import { DEPLOY_ROLE, DEPLOYING_TEST } from "./prepare-test.ts";
 import { qaCheckKey, qaEvidenceKey, qaMessagesKey, qaOutcomeKey, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";
 import {
+  checkedScenarios,
   expectedPairs,
   failedScenarios,
   MAX_QA_ATTEMPTS,
@@ -88,7 +89,13 @@ export const QA_TRAILER = "Factory-QA";
 const NO_RETRY: readonly string[] = ["max-turns", "budget", "auth-mode-mismatch"];
 const BUILD = "build";
 
-const STATUS_CELL: Readonly<Record<string, string>> = { pass: "✅ pass", fail: "❌ **fail**", blocked: "⛔ **blocked**", skipped: "⏭️ skipped" };
+const STATUS_CELL: Readonly<Record<string, string>> = { pass: "✅ pass", fail: "❌ **fail**", blocked: "⛔ **blocked**", skipped: "⏭️ skipped", unchecked: "❔ unchecked" };
+const SKIP_CELL: Readonly<Record<QaSkipReason, string>> = {
+  "not-observable": "no browser can observe it",
+  "missing-file": "a file is missing",
+  "cannot-arrange": "the situation cannot be arranged",
+  "other-viewport": "about the other viewport",
+};
 
 export interface CheckQaContext extends HandlerContext {
   store: QaStore;
@@ -182,6 +189,11 @@ function parseJson(text: string): unknown {
  * Why a report that parsed is not acceptable (decision 10), or undefined: every scenario of the
  * input on every viewport of the target exactly once and nothing else, findings only on those
  * scenarios, and every screenshot it names uploaded under its viewport, a PNG, at most 5 MB.
+ *
+ * It must also be complete (add-release-checks, decisions 7 and 8). With the verdict `clean` it has
+ * no `unchecked` scenario; one with issues counts all the same, since its fix round ends in a fresh
+ * QA run. And a scenario checked on one viewport is skipped on another only as `other-viewport`:
+ * a browser can observe it, its files are there and its situation can be arranged.
  */
 export async function reportProblem(ctx: Pick<CheckQaContext, "store" | "target" | "home">, item: WorkItemRow, n: number, input: QaInput, report: QaReport): Promise<string | undefined> {
   const viewports = ctx.target.qa.viewports;
@@ -199,6 +211,15 @@ export async function reportProblem(ctx: Pick<CheckQaContext, "store" | "target"
   for (const entry of unknown) problems.push(`${JSON.stringify(entry.scenario)} on \`${entry.viewport}\` is not a scenario of the change on a viewport of the target. Use the titles in scenarios.json exactly, on ${viewports.join(" and ")}.`);
   for (const finding of report.findings) {
     if (finding.scenario !== null && !input.scenarios.includes(finding.scenario)) problems.push(`A finding names the scenario ${JSON.stringify(finding.scenario)}, which is not in scenarios.json; use a title from it, or null.`);
+  }
+  for (const viewport of report.verdict === "clean" ? viewports : []) {
+    const unchecked = report.scenarios.filter((entry) => entry.viewport === viewport && entry.status === "unchecked");
+    if (unchecked.length > 0) problems.push(`Unchecked on \`${viewport}\`: ${unchecked.map((entry) => JSON.stringify(entry.scenario)).join(", ")}. A clean report has checked every scenario a browser can check.`);
+  }
+  const checked = checkedScenarios(report);
+  for (const entry of report.scenarios) {
+    if (entry.skipReason === null || entry.skipReason === "other-viewport" || !checked.has(entry.scenario)) continue;
+    problems.push(`${JSON.stringify(entry.scenario)} is skipped on \`${entry.viewport}\` as \`${entry.skipReason}\`, but was checked on another viewport, so it can be checked there too.`);
   }
   if (problems.length > 0) return problems.join("\n");
 
@@ -528,7 +549,11 @@ function cell(text: string): string {
 /** The report as a pull request comment: a table of scenarios by viewport, the notes and findings fenced, then the screenshots. */
 export function reportBody(ctx: Pick<CheckQaContext, "target">, item: WorkItemRow, n: number, input: QaInput, report: QaReport, images: Map<string, string>, marker: string): string {
   const viewports = ctx.target.qa.viewports;
-  const status = (scenario: string, viewport: string) => STATUS_CELL[report.scenarios.find((entry) => entry.scenario === scenario && entry.viewport === viewport)?.status ?? ""] ?? "";
+  const status = (scenario: string, viewport: string) => {
+    const entry = report.scenarios.find((other) => other.scenario === scenario && other.viewport === viewport);
+    const text = STATUS_CELL[entry?.status ?? ""] ?? "";
+    return entry === undefined || entry.skipReason === null ? text : `${text}: ${SKIP_CELL[entry.skipReason]}`;
+  };
   const table = [`| Scenario | ${viewports.join(" | ")} |`, `| --- | ${viewports.map(() => "---").join(" | ")} |`, ...input.scenarios.map((scenario) => `| ${cell(scenario)} | ${viewports.map((viewport) => status(scenario, viewport)).join(" | ")} |`)];
   const notes = report.scenarios.filter((entry) => entry.note.trim() !== "").map((entry) => `- ${entry.scenario} on ${entry.viewport} (${entry.status}): ${entry.note}`);
   const shots = report.scenarios.flatMap((entry) =>

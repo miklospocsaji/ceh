@@ -129,7 +129,7 @@ async function main(): Promise<number> {
       loadRole: (name, role) => loadRole(name, role),
       createRunRole: ({ recorder, mcpServers }) => {
         const fake = fakeQuery(
-          success({ verdict: "clean", scenarios: ["desktop", "mobile"].map((viewport) => ({ scenario: FIXTURE_SCENARIO, viewport, status: "pass", steps: ["Driven by the boundary check"], screenshots: [], note: "" })), findings: [] }),
+          success({ verdict: "clean", scenarios: ["desktop", "mobile"].map((viewport) => ({ scenario: FIXTURE_SCENARIO, viewport, status: "pass", skipReason: null, steps: ["Driven by the boundary check"], screenshots: [], note: "" })), findings: [] }),
           async (options) => {
             check.environRead = await guardDecision(options.hooks, "/proc/self/environ", options.cwd ?? "");
             check.inputRead = await guardDecision(options.hooks, join(home, "input", "README.md"), options.cwd ?? "");

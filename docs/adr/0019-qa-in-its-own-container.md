@@ -75,3 +75,18 @@ The QA explorer had `browser_file_upload` but no file to give it, so it could no
 - **Only the PNG files directly in an output folder are uploaded as evidence**, so the copies never reach the artifact bucket. They are removed with the session.
 - **A scenario that needs a file QA was not given is `skipped`**, with a note naming the file, not `blocked`: no build role can fix it, so it must not start a fix round. The report on the pull request shows it, and the owner checks it or adds the file.
 - **The prompt no longer says that the browsers share nothing.** Their state is separate, but both are the same user on the server, which matters once data can be uploaded twice.
+
+## Amendment, 2026-12-14: what `clean` means (add-release-checks)
+
+In M4's exit run (`vocab` #49) both accepted reports checked 15 of 38 scenarios. Most of the others cannot be seen in a browser or needed a file QA was not given, but 8 and 6 of them were `skipped` on one viewport because they had been checked on the other, which the prompt forbade and nothing enforced. One attempt was also spoiled by data an earlier one had left behind.
+
+- **A skip names its reason.** `skipReason` is on every entry of the report, `null` unless the status is `skipped`: `not-observable`, `missing-file`, `cannot-arrange` or `other-viewport`. The worker can compare a field; a note is free text.
+- **`unchecked` is a status of its own,** for a scenario QA could have checked but did not. Without it, a session that ran short had to call it `skipped` or `blocked`. It does not make the verdict `issues`: no build role can fix it, so it must not reach the classifier.
+- **The worker refuses two kinds of report** (`reportProblem`), as `invalid-result`, so the existing retry runs the whole plan again with the list as evidence, and the third failure escalates:
+  - a `clean` report with an `unchecked` scenario. One with the verdict `issues` counts all the same, since its fix round ends in a fresh QA run.
+  - a report that skips a scenario on one viewport after checking it (`pass` or `fail`) on the other, unless the reason is `other-viewport`. If it was checked once, a browser can observe it, its files are there and its situation can be arranged.
+- **QA works on data of its own.** The prompt says that what the app holds may be left from an earlier run or belong to a person, so QA creates its own entries, changes no other, and deletes its own before it signs out. A session that stops early leaves them behind, and the next one does not rely on them.
+- **The owner sees the coverage:** the report's table names each skip's reason, and the acceptance comment says how many scenarios QA checked on at least one viewport.
+- **`maxTurns` rises from 60 to 100.** The exit run's attempts took about 50 turns and would have had 6 to 8 more scenarios to run. One session per viewport stays the fallback (D9).
+
+What this does not catch: a scenario called `not-observable` on both viewports that a browser could observe, or `other-viewport` used wrongly. The reasons in the table and the count show both to the owner.

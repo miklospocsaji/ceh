@@ -1,5 +1,6 @@
 // The QA explorer's role (add-qa-explorer task 3.2; design.md, "Roles" and decision 12).
 import { describe, expect, it } from "vitest";
+import { QA_SKIP_REASONS } from "@ceh/factory-artifacts";
 import { testTarget } from "@ceh/factory-target/testing";
 import { loadRole } from "../src/config.ts";
 import { limitMessage } from "../src/limits.ts";
@@ -67,5 +68,24 @@ describe("the qa-explorer role", () => {
     expect(prompt).toContain("the same user");
     expect(prompt).toMatch(/one saves on the server is there for the other/);
     expect(prompt).not.toContain("They share nothing");
+  });
+
+  it("Scenario: QA explorer knows unchecked from skipped", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    for (const reason of QA_SKIP_REASONS) expect(prompt, reason).toContain(`- \`${reason}\`:`);
+    expect(prompt).toMatch(/- `unchecked`: you could have checked it but did not, such as one you ran out of turns for/);
+    expect(prompt).toContain("never `skipped`");
+    expect(prompt).toMatch(/one you checked on `desktop` must be checked on `mobile` too/);
+    expect(prompt).toContain("`skipReason`");
+  });
+
+  it("Scenario: QA explorer does not rely on leftover data", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/may hold data from an earlier run or from a person/);
+    expect(prompt).toMatch(/Create your own entries and check the scenarios on those, instead of using entries you find/);
+    expect(prompt).toMatch(/Never change or delete an entry you did not create/);
+    expect(prompt).toMatch(/delete the entries you created/);
+    // It cannot delete them once both browsers are signed out.
+    expect(prompt).toMatch(/before you sign out/);
   });
 });

@@ -8,17 +8,17 @@ How it is built:
 
 ## 1. The template check
 
-- [ ] 1.1 Write failing tests, then `environments.resourceTypes` and `parameters` of `test` and `prod` in the target schema, `vocab`'s lists and the test target's. Amend ADR 0014. Verify with `factory/target/test/target.test.ts`. Scenarios:
+- [x] 1.1 Write failing tests, then `environments.resourceTypes` and `parameters` of `test` and `prod` in the target schema, `vocab`'s lists and the test target's. Amend ADR 0014. Verify with `factory/target/test/target.test.ts`. Scenarios:
   - vocab's template lists load
   - Target without template lists is refused
   - Wildcard resource type is refused
-- [ ] 1.2 Add both of `vocab`'s real templates as fixtures, from `pnpm infra:synth --env test` and `--env prod` at a recorded `master` commit, and say in the fixture's README how to regenerate them. Verify that neither holds a secret or an email address, and that the existing assembly tests still pass.
-- [ ] 1.3 Write failing tests, then the types, parameters and references rules in `factory/worker/src/template.ts` (design, decisions 2 to 4). Scenarios:
+- [x] 1.2 Add both of `vocab`'s real templates as fixtures, from `pnpm infra:synth --env test` and `--env prod` at a recorded `master` commit, and say in the fixture's README how to regenerate them. Verify that neither holds a secret or an email address, and that the existing assembly tests still pass.
+- [x] 1.3 Write failing tests, then the types, parameters and references rules in `factory/worker/src/template.ts` (design, decisions 2 to 4). Scenarios:
   - Unlisted resource type is refused
   - Other environment's secret is refused
   - Dynamic reference is refused
   - Stack import is refused
-- [ ] 1.4 Write failing tests, then the trust and access rules (design, decision 5). Cover `NotAction`, `NotResource`, `NotPrincipal`, an unresolved intrinsic and a Lambda permission for an account. Scenarios:
+- [x] 1.4 Write failing tests, then the trust and access rules (design, decision 5). Cover `NotAction`, `NotResource`, `NotPrincipal`, an unresolved intrinsic and a Lambda permission for an account. Scenarios:
   - Trust outside the account is refused
   - Public bucket is refused
   - Denial for everyone passes
@@ -26,32 +26,33 @@ How it is built:
   - Access to a literal resource is refused
   - Administrator policy is refused
   - Policy on another stack's role is refused
-- [ ] 1.5 Write failing tests, then call the check from `checkAssembly` with the deployed environment's lists. Amend ADR 0018. Verify with `assembly.test.ts`, `deploy.test.ts` and `test-deploy.test.ts`. Scenarios:
+- [x] 1.5 Write failing tests, then call the check from `checkAssembly` with the deployed environment's lists. Amend ADR 0018. Verify with `assembly.test.ts`, `deploy.test.ts` and `test-deploy.test.ts`. Scenarios:
   - vocab's templates pass
   - Refused template deploys nothing
 
 ## 2. QA reports
 
-- [ ] 2.1 Write failing tests, then `unchecked` and `skipReason` in `factory/artifacts/src/qa.ts`, with every fixture report updated. Verify with `factory/artifacts/test/qa.test.ts`. Scenarios:
+- [x] 2.1 Write failing tests, then `unchecked` and `skipReason` in `factory/artifacts/src/qa.ts`, with every fixture report updated. Verify with `factory/artifacts/test/qa.test.ts`. Scenarios:
   - Clean verdict with a failed scenario is refused
   - Skipped scenario needs a reason
   - Checked scenario has no skip reason
-- [ ] 2.2 Write failing tests, then both refusals in `reportProblem` (design, decisions 7 and 8). Verify with `factory/orchestrator/test/check-qa.test.ts`. Scenarios:
+- [x] 2.2 Write failing tests, then both refusals in `reportProblem` (design, decisions 7 and 8). Verify with `factory/orchestrator/test/check-qa.test.ts`. Scenarios:
   - Clean report with unchecked scenarios is refused
   - Issues with unchecked scenarios still count
   - Scenario checked on one viewport only is refused
   - Phone-only scenario is skipped on desktop
-- [ ] 2.3 Write failing tests, then the skip reasons in the report's table and the coverage line of the acceptance comment. Scenarios:
+- [x] 2.3 Write failing tests, then the skip reasons in the report's table and the coverage line of the acceptance comment. Scenarios:
   - Skipped cell names its reason
   - Acceptance comment says what QA covered
   - Repeated acceptance comment is posted once
-- [ ] 2.4 Write failing tests, then the `qa-explorer` prompt (statuses, skip reasons, its own data, what to return), and `maxTurns: 100`. Amend ADR 0019. Scenarios:
+- [x] 2.4 Write failing tests, then the `qa-explorer` prompt (statuses, skip reasons, its own data, what to return), and `maxTurns: 100`. Amend ADR 0019. Scenarios:
   - QA explorer knows unchecked from skipped
   - QA explorer does not rely on leftover data
 
 ## 3. Gates
 
-- [ ] 3.1 Run `pnpm gates coverage --change add-release-checks --tests factory`, `pnpm check` and `pnpm test:docker`. Verify that all three pass, and record the results here.
+- [x] 3.1 Run `pnpm gates coverage --change add-release-checks --tests factory`, `pnpm check` and `pnpm test:docker`. Verify that all three pass, and record the results here.
+  - Run on 2026-12-14: coverage passed (every scenario has a test); `pnpm check` passed (1,864 tests in 100 files, 4 of 4 OpenSpec items valid); `pnpm test:docker` passed (24 tests in 4 files).
 - [ ] 3.2 Run the QA explorer's live test (`factory/worker/test/qa.live.test.ts`). Verify that its report parses and is accepted, and record its turns and cost here.
 
 ## 4. Documents and the cloud

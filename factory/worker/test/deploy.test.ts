@@ -17,6 +17,7 @@ import { FsStore } from "../src/store.ts";
 const CHANGE_ID = "add-word-lists";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const FIXTURE = join(import.meta.dirname, "fixtures/vocab-assembly");
+const TEMPLATES = join(import.meta.dirname, "fixtures/vocab-templates");
 
 let tmp: string;
 let home: string;
@@ -148,6 +149,7 @@ describe("factory-deploy", () => {
       rmSync(join(dir, file));
     }
     for (const file of ["manifest.json", "tree.json"]) writeFileSync(join(dir, file), readFileSync(join(dir, file), "utf8").replaceAll("VocabApp-test", "VocabApp-prod"));
+    cpSync(join(TEMPLATES, "VocabApp-prod.template.json"), join(dir, "VocabApp-prod.template.json"));
     await prepare(false, "prod");
     await putAssembly(dir);
     const f = fake({ cdk: () => Promise.resolve({ ok: true, log: "✅  VocabApp-prod\n" }) });
@@ -230,6 +232,26 @@ describe("factory-deploy", () => {
 
     expect(f.events).toEqual([]);
     expect(await outcome()).toMatchObject({ passed: false, reason: "assembly-refused", detail: expect.stringContaining("made by a command") as string });
+  });
+
+  it("Scenario: Refused template deploys nothing", async () => {
+    const dir = join(tmp, "intruder");
+    cpSync(FIXTURE, dir, { recursive: true });
+    const template = JSON.parse(readFileSync(join(TEMPLATES, "VocabApp-test.template.json"), "utf8")) as { Resources: Record<string, unknown> };
+    template.Resources["Intruder"] = { Type: "AWS::IAM::User" };
+    writeFileSync(join(dir, "VocabApp-test.template.json"), JSON.stringify(template));
+    await prepare(false);
+    await putAssembly(dir);
+    const f = fake();
+
+    expect(await deploy(f)).toBe(DEPLOY_EXIT.ok);
+
+    // No stack is read and no cdk runs.
+    expect(f.events).toEqual([]);
+    const refused = await outcome();
+    expect(refused).toMatchObject({ passed: false, reason: "assembly-refused" });
+    expect(refused.detail).toContain("resource-type");
+    expect(refused.detail).toContain("Intruder");
   });
 
   it("refuses an archive with a link before it unpacks it", async () => {

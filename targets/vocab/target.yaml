@@ -45,12 +45,49 @@ budgetUsd:
 environments:
   account: "100159507559"
   region: eu-central-1
+  # What a template may hold, checked by the deployer before every deploy (add-release-checks,
+  # ADR 0018): the resource types, for both environments, and below each environment's SSM
+  # parameters. Exactly what vocab's two templates use. A vocab change that needs another type or
+  # parameter needs it here first, and a deploy of ceh.
+  resourceTypes:
+    - AWS::ApiGatewayV2::Api
+    - AWS::ApiGatewayV2::ApiMapping
+    - AWS::ApiGatewayV2::Authorizer
+    - AWS::ApiGatewayV2::DomainName
+    - AWS::ApiGatewayV2::Integration
+    - AWS::ApiGatewayV2::Route
+    - AWS::ApiGatewayV2::Stage
+    - AWS::CDK::Metadata
+    - AWS::CloudFront::Distribution
+    - AWS::CloudFront::OriginAccessControl
+    - AWS::Cognito::ManagedLoginBranding
+    - AWS::Cognito::UserPool
+    - AWS::Cognito::UserPoolClient
+    - AWS::Cognito::UserPoolDomain
+    - AWS::IAM::Policy
+    - AWS::IAM::Role
+    - AWS::Lambda::Function
+    - AWS::Lambda::LayerVersion
+    - AWS::Lambda::Permission
+    - AWS::Logs::LogGroup
+    - AWS::Route53::RecordSet
+    - AWS::S3::Bucket
+    - AWS::S3::BucketPolicy
+    - Custom::CDKBucketDeployment
+    - Custom::Migrations
+    - Custom::S3AutoDeleteObjects
   test:
     # Reset to the default branch plus one change at every deploy; never the default branch.
     branch: test
     # Run by the synth task, with no credentials; {out} is a folder outside the clone.
     synth: pnpm infra:synth --env test --out {out}
     stacks: [VocabApp-test]
+    # The database secret is what keeps test out of production's database: never list prod's here.
+    parameters:
+      - /vocab/base/hosted-zone-id
+      - /vocab/base/cluster-arn
+      - /vocab/base/test/database-secret-arn
+      - /vocab/base/api-certificate-arn
     # Must answer 200 with the deployed commit (`{ status, database, commit }`).
     smoke: https://api.test.vocab.logtion.app/health
     web: https://test.vocab.logtion.app
@@ -68,6 +105,11 @@ environments:
   prod:
     synth: pnpm infra:synth --env prod --out {out}
     stacks: [VocabApp-prod]
+    parameters:
+      - /vocab/base/hosted-zone-id
+      - /vocab/base/cluster-arn
+      - /vocab/base/prod/database-secret-arn
+      - /vocab/base/api-certificate-arn
     # Answers `{ status, database, commit }`; about 10 seconds on a cold database.
     smoke: https://api.vocab.logtion.app/health
     web: https://vocab.logtion.app

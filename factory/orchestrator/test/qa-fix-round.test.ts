@@ -57,7 +57,7 @@ const REPORT: QaReport = {
   scenarios: SCENARIOS.flatMap((scenario) =>
     (["desktop", "mobile"] as const).map((viewport) => {
       const failed = scenario === BOOKS_SCENARIO && viewport === "mobile";
-      return { scenario, viewport, status: failed ? ("fail" as const) : ("pass" as const), steps: ["open the import page"], screenshots: [], note: failed ? "The book list is empty on mobile." : "" };
+      return { scenario, viewport, status: failed ? ("fail" as const) : ("pass" as const), skipReason: null, steps: ["open the import page"], screenshots: [], note: failed ? "The book list is empty on mobile." : "" };
     }),
   ),
   findings: [{ severity: "major", location: "/import on mobile", summary: "Books are not listed after the import.", scenario: BOOKS_SCENARIO }],

@@ -71,7 +71,7 @@ async function asking(issueNumber: number): Promise<WorkItemRow> {
 /** The report of an earlier, finished QA attempt. */
 const ISSUES_REPORT = {
   verdict: "issues",
-  scenarios: [{ scenario: "Thing is shown", viewport: "mobile", status: "fail", steps: ["open"], screenshots: [], note: "missing" }],
+  scenarios: [{ scenario: "Thing is shown", viewport: "mobile", status: "fail", skipReason: null, steps: ["open"], screenshots: [], note: "missing" }],
   findings: [],
 };
 
