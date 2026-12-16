@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-16
+goal: "M4.5 fix: a green-gate failure caused by the task's own test goes back to the test author,
+  and the implementer's last patch is checked again on the fixed test"
+x-complexity: large
