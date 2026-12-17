@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-17
+goal: "M4.5 fix: QA reports what it did not check, CheckQA refuses skips of scenarios a browser can
+  check, and further QA attempts check the rest before a report is clean"
+x-complexity: large
