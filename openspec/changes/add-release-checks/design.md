@@ -75,3 +75,33 @@ See `proposal.md` for the motivation. What shapes the approach:
 1. Deploy with no execution running or paused, and no work item stopped in `qa`: a stored report without `skipReason` no longer parses, and `/resume` of such a work item would not find its findings.
 2. No ledger migration, and no change to the state machine, IAM or `vocab`.
 3. Rollback: deploy the previous commit, under the same condition.
+
+## Proof run (task 4.3, in progress)
+
+`vocab` issue #53 (pull request #54), resumed by the owner's `/revise` after the deploy of 17 December 2026. Times are CET. Still open: an accepted QA report, the count in the acceptance comment, and a production deploy.
+
+| Time | Step |
+|---|---|
+| 18 Dec 18:36 | `/revise`; Triage reopens task 1.2 (18:38) |
+| 18:53 to 19:24 | Review asks for a fix on task 1.5, then approves |
+| 19:27 | `test` deploy 2: the template check passes; the deploy fails, since Aurora was paused |
+| 19:33 | `test` deploy 4: refused by CloudFormation (`UPDATE_ROLLBACK_FAILED`); escalated at 19:34 |
+| 19 Dec 09:18 | `VocabApp-test` repaired with `continue-update-rollback` |
+| 10:39 | `/resume`; Review approves at 10:40 |
+| 10:43 to 10:45 | `test` deploy 6: the template check and the deploy pass |
+| 10:46 to 10:58 | QA attempts 3 to 5, all refused; escalated at 10:58 |
+
+**Template check.** It accepted `VocabApp-test` in deploys 2 and 6. It refused nothing, so the run shows only that it lets a right template through.
+
+**QA.** The change has 59 scenarios on two viewports, 118 results. All three reports said `clean` and were refused for their `unchecked` scenarios:
+
+| Attempt | pass | skipped | unchecked | Turns (of 100) | Estimated cost |
+|---|---|---|---|---|---|
+| 3 | 48 | 3 | 67 | 91 | $0.67 |
+| 4 | 18 | 1 | 99 | 32 | $0.26 |
+| 5 | 39 | 55 | 24 | 69 | $0.56 |
+
+- The rule held: before it, attempt 2's report (17 December) skipped 77 of the 118 and was accepted as `clean`.
+- The only scenario skipped on one viewport alone was "Trajectory page fits a phone", as `other-viewport`.
+- Attempts 4 and 5 stopped with turns left, though each was given the scenarios the last one had not checked.
+- Each attempt starts from nothing, so passes are not carried over. A change of this size needs the continuation attempts that `add-qa-skip-check` proposes.
