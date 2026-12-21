@@ -76,9 +76,9 @@ See `proposal.md` for the motivation. What shapes the approach:
 2. No ledger migration, and no change to the state machine, IAM or `vocab`.
 3. Rollback: deploy the previous commit, under the same condition.
 
-## Proof run (task 4.3, in progress)
+## Proof run (task 4.3)
 
-`vocab` issue #53 (pull request #54), resumed by the owner's `/revise` after the deploy of 17 December 2026. Times are CET. Still open: an accepted QA report, the count in the acceptance comment, and a production deploy.
+`vocab` issue #53 (pull request #54), resumed by the owner's `/revise` after the deploy of 17 December 2026. It was released on 21 December 2026, after `add-qa-skip-check` was deployed. Times are CET.
 
 | Time | Step |
 |---|---|
@@ -90,10 +90,15 @@ See `proposal.md` for the motivation. What shapes the approach:
 | 10:39 | `/resume`; Review approves at 10:40 |
 | 10:43 to 10:45 | `test` deploy 6: the template check and the deploy pass |
 | 10:46 to 10:58 | QA attempts 3 to 5, all refused; escalated at 10:58 |
+| 21 Dec 19:37 | `/resume`, with `add-qa-skip-check` deployed |
+| 19:39 to 19:43 | `test` deploy 7: the template check and the deploy pass |
+| 19:43 to 20:07 | QA attempts 6 to 12: the run ends `clean`, and acceptance is asked |
+| 20:48 | `/approve`; the archive, then the factory merges #54 as `1447360` |
+| 20:54 to 20:56 | production deploy 8: the template check and the deploy pass, and the smoke check answers with `1447360` |
 
-**Template check.** It accepted `VocabApp-test` in deploys 2 and 6. It refused nothing, so the run shows only that it lets a right template through.
+**Template check.** It accepted `VocabApp-test` in deploys 2, 6 and 7, and `VocabApp-prod` in deploy 8. It refused nothing, so the run shows only that it lets a right template through.
 
-**QA.** The change has 59 scenarios on two viewports, 118 results. All three reports said `clean` and were refused for their `unchecked` scenarios:
+**QA under this change.** The change has 59 scenarios on two viewports, 118 results. All three reports said `clean` and were refused for their `unchecked` scenarios:
 
 | Attempt | pass | skipped | unchecked | Turns (of 100) | Estimated cost |
 |---|---|---|---|---|---|
@@ -105,3 +110,7 @@ See `proposal.md` for the motivation. What shapes the approach:
 - The only scenario skipped on one viewport alone was "Trajectory page fits a phone", as `other-viewport`.
 - Attempts 4 and 5 stopped with turns left, though each was given the scenarios the last one had not checked.
 - Each attempt starts from nothing, so passes are not carried over. A change of this size needs the continuation attempts that `add-qa-skip-check` proposes.
+
+**The accepted QA report** came from `add-qa-skip-check`'s run (its `design.md`, "Proof run", has each session's turns and cost: 6 sessions and an estimated $7.59).
+- The only scenario skipped on one viewport alone is "Trajectory page fits a phone" on `desktop`, as `other-viewport`.
+- The acceptance comment says that QA checked 31 of 33 browser scenarios and that 26 more are covered by tests, as the report does.

@@ -354,7 +354,7 @@ Eleven milestones, each ending in a working end-to-end path; app features enter 
    - Workload: auth with Cognito (after `add-reviewer`), trajectories CRUD, and the upload of `vocab.db` with a minimal unstyled UI as the exit run.
    - Exit: in `docs/m4-review-preview-qa-release.md`, section 14. A seeded UI bug is caught by the reviewer or the QA explorer and fixed; a second work item waits for `test`; the owner sends a `/revise` and then `/approve`s; the factory archives, merges, deploys production, and `openspec/specs/` reflects the change.
 8. **M4.5 Hardening the release path (settled 14 December 2026, extended 21 December 2026; closes when its three changes ship)**
-   - Three OpenSpec changes in `ceh`, in this order. The last two come from `vocab` #53, which QA and the build loop could not finish.
+   - Three OpenSpec changes in `ceh`, in this order. The last two come from `vocab` #53, which QA and the build loop could not finish. The first two are done: archived on 21 December 2026, after #53 got through QA and was released to production.
    - `add-release-checks`:
      - The deployer checks every template it deploys, to `test` and to production, against the resource types and SSM parameters the target lists, and lets it trust and reach only its own stack's resources (ADR 0018, amendment of 14 December 2026). This narrows the risk of `test` and `prod` sharing a target account.
      - A QA report names why it skipped a scenario, and the worker refuses one that leaves out what QA could have checked (ADR 0019, amendment of 14 December 2026; the refusal is replaced by the next change).
