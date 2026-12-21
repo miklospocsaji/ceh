@@ -53,7 +53,7 @@ import {
   type TaskRow,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { CodeReviewResult, QaReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
+import { CodeReviewResult, QaRunReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
 import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { isContractTask, nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
@@ -167,7 +167,9 @@ async function fixRoundOf(ctx: StepContext, item: WorkItemRow, task: TaskRow): P
   const tasks = await listTasks(ctx.db, item.id);
   const replanned = BigInt(task.planAttemptId) > BigInt(task.reopenedBy);
   if (reopening?.role === QA_ROLE) {
-    const report = QaReport.safeParse(reopening.result);
+    // The report of the attempt the task names, not the last run's: it holds what the task was
+    // reopened for. One of an older format says nothing.
+    const report = QaRunReport.safeParse(reopening.result);
     // The app failed, not a test: the implementer fixes it against the task's committed tests.
     return { qa: report.success ? qaFindingsFor(report.data, tasks, task.taskId) : { scenarios: [], findings: [] }, testFirst: replanned };
   }

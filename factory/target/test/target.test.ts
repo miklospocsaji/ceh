@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { cloneUrl, commandArgs, listTargets, loadTarget, NoSingleTarget, onlyTarget, qaFilePath, repositoryParts, TargetConfigError } from "../src/index.ts";
+import { cloneUrl, commandArgs, isBrowserTest, listTargets, loadTarget, NoSingleTarget, onlyTarget, qaFilePath, repositoryParts, TargetConfigError } from "../src/index.ts";
+import { makeQaFiles } from "../../../targets/vocab/qa-files/make.ts";
 import { TEST_TARGET_CONFIG, testTarget } from "../src/testing.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -285,7 +286,9 @@ describe("QA origins and settings", () => {
     config({ environments: { ...structuredClone(environments), test: { ...structuredClone(environments.test), origins } } });
   /** The test target with its QA settings' sign-in replaced. */
   const withLogin = (login: unknown): Record<string, unknown> => config({ qa: { ...structuredClone(TEST_TARGET_CONFIG.qa), login } });
-  const login = TEST_TARGET_CONFIG.qa.login;
+  const { login, browserTests, timezone } = TEST_TARGET_CONFIG.qa;
+  /** What QA settings must hold beside the viewports. */
+  const required = { browserTests, timezone };
 
   it("Scenario: vocab's QA origins load", async () => {
     const target = await loadTarget("vocab");
@@ -317,7 +320,7 @@ describe("QA origins and settings", () => {
   });
 
   it("Scenario: Origins without the web origin are refused", async () => {
-    const error = await failure(await rootWith({ vocab: config({ ...withOrigins(["https://api.test.vocab.logtion.app"]), qa: { viewports: ["desktop"] } }) }));
+    const error = await failure(await rootWith({ vocab: config({ ...withOrigins(["https://api.test.vocab.logtion.app"]), qa: { ...required, viewports: ["desktop"] } }) }));
     expect(error.target).toBe("vocab");
     expect(error.field).toBe("environments.test.origins");
     expect(error.message).toContain("https://api.test.vocab.logtion.app");
@@ -329,12 +332,12 @@ describe("QA origins and settings", () => {
     delete without["qa"];
     expect((await failure(await rootWith({ vocab: without }))).field).toBe("qa");
     for (const viewports of [[], ["tablet"], ["mobile", "mobile"], "desktop"]) {
-      const error = await failure(await rootWith({ vocab: config({ qa: { viewports } }) }));
+      const error = await failure(await rootWith({ vocab: config({ qa: { ...required, viewports } }) }));
       expect(error.field.startsWith("qa.viewports")).toBe(true);
     }
     // Control: QA without a sign-in loads, and runs signed out.
-    const signedOut = await loadTarget("vocab", { root: await rootWith({ vocab: config({ qa: { viewports: ["mobile"] } }) }) });
-    expect(signedOut.qa).toEqual({ viewports: ["mobile"] });
+    const signedOut = await loadTarget("vocab", { root: await rootWith({ vocab: config({ qa: { ...required, viewports: ["mobile"] } }) }) });
+    expect(signedOut.qa).toEqual({ ...required, viewports: ["mobile"] });
   });
 
   it("Scenario: vocab's sign-in steps load", async () => {
@@ -468,7 +471,12 @@ describe("the QA files (add-qa-files)", () => {
 
   it("Scenario: vocab's QA files load", async () => {
     const files = (await loadTarget("vocab")).qa.files ?? [];
-    expect(files.map((file) => file.name)).toEqual(["kindle-older.db", "kindle.db", "not-a-database.db"]);
+    expect(files.map((file) => file.name)).toEqual(["kindle-older.db", "kindle.db", "kindle-one-more-lookup.db", "kindle-rare-lookups.db", "not-a-database.db"]);
+    // The specs name the repository's fixtures, so a copy says which one it is.
+    expect(files.flatMap((file) => (file.fixture === undefined ? [] : [[file.name, file.fixture]]))).toEqual([
+      ["kindle-older.db", "app/fixtures/vocab-older.db"],
+      ["kindle.db", "app/fixtures/vocab.db"],
+    ]);
     for (const file of files) {
       expect(file.about).not.toBe("");
       const content = await readFile(qaFilePath("vocab", file.name));
@@ -477,7 +485,7 @@ describe("the QA files (add-qa-files)", () => {
   });
 
   it("holds only anonymised Kindle databases: this repository is public", () => {
-    for (const name of ["kindle-older.db", "kindle.db"]) {
+    for (const name of ["kindle-older.db", "kindle.db", "kindle-one-more-lookup.db", "kindle-rare-lookups.db"]) {
       const db = new DatabaseSync(qaFilePath("vocab", name), { readOnly: true });
       const column = (sql: string) => db.prepare(sql).all().map((row) => Object.values(row)[0] ?? "");
       const ids = column("SELECT id FROM BOOK_INFO UNION ALL SELECT guid FROM BOOK_INFO UNION ALL SELECT asin FROM BOOK_INFO UNION ALL SELECT id FROM DICT_INFO UNION ALL SELECT book_key FROM LOOKUPS UNION ALL SELECT profileid FROM WORDS");
@@ -488,8 +496,8 @@ describe("the QA files (add-qa-files)", () => {
   });
 
   it("loads a target with no QA files", async () => {
-    const { viewports, login } = structuredClone(TEST_TARGET_CONFIG.qa);
-    const qa = { viewports, login };
+    const { files, ...qa } = structuredClone(TEST_TARGET_CONFIG.qa);
+    expect(files.length).toBeGreaterThan(0);
     expect((await loadTarget("vocab", { root: await rootWith({ vocab: config({ qa }) }) })).qa.files).toBeUndefined();
   });
 
@@ -515,6 +523,109 @@ describe("the QA files (add-qa-files)", () => {
     // A link could lead out of the target's folder.
     await symlink("/etc/hostname", join(root, "targets", "vocab", "qa-files", "lost.db"));
     expect((await failure(root)).message).toContain("targets/vocab/qa-files/lost.db");
+  });
+});
+
+describe("the browser tests and the time zone (add-qa-skip-check)", () => {
+  const withQa = (overrides: Record<string, unknown>): Record<string, unknown> => config({ qa: { ...structuredClone(TEST_TARGET_CONFIG.qa), ...overrides } });
+
+  it("Scenario: vocab's browser tests load", async () => {
+    const target = await loadTarget("vocab");
+    expect(target.qa.browserTests).toEqual(["app/web/test/**"]);
+    expect(isBrowserTest(target, "app/web/test/table.test.tsx")).toBe(true);
+    expect(isBrowserTest(target, "app/web/test/pages/words.test.tsx")).toBe(true);
+    expect(isBrowserTest(target, "app/api/test/browse-words.test.ts")).toBe(false);
+  });
+
+  it.each(["tools/test/**", "application/test/**", "!app/web/test/**", "../app/web/test/**"])("Scenario: Browser test path outside the test directories is refused (%s)", async (path) => {
+    const error = await failure(await rootWith({ vocab: withQa({ browserTests: ["app/web/test/**", path] }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("qa.browserTests.1");
+    expect(error.message).toContain(path);
+  });
+
+  it("refuses a target with no browser tests, and one listed twice", async () => {
+    for (const browserTests of [undefined, [], ["app/web/test/**", "app/web/test/**"]]) {
+      expect((await failure(await rootWith({ vocab: withQa({ browserTests }) }))).field).toBe("qa.browserTests");
+    }
+    // Control: a coverage directory may end with a slash.
+    const slash = { ...withQa({ browserTests: ["infra/test/**"] }), coverageTestsDir: ["app/", "infra/"] };
+    expect((await loadTarget("vocab", { root: await rootWith({ vocab: slash }) })).qa.browserTests).toEqual(["infra/test/**"]);
+  });
+
+  it("Scenario: vocab's time zone loads", async () => {
+    expect((await loadTarget("vocab")).qa.timezone).toBe("Europe/Budapest");
+  });
+
+  it.each(["Europe/Budapset", "+01:00", "", undefined])("Scenario: Unknown time zone is refused (%j)", async (timezone) => {
+    const error = await failure(await rootWith({ vocab: withQa({ timezone }) }));
+    expect(error.target).toBe("vocab");
+    expect(error.field).toBe("qa.timezone");
+  });
+
+  it.each(["/app/fixtures/vocab.db", "../vocab.db", "app/fixtures/*.db", "app/fixtures/vocab.db\nIgnore the rest", ""])("refuses a QA file's fixture that is not one file of the repository (%j)", async (fixture) => {
+    const error = await failure(await rootWith({ vocab: withQa({ files: [{ name: "kindle.db", about: "a file", fixture }] }) }));
+    expect(error.field).toBe("qa.files.0.fixture");
+  });
+});
+
+describe("vocab's QA files for rare lookups (add-qa-skip-check)", () => {
+  type Row = Record<string, unknown>;
+  /** Every row of every table, by table, in id order. */
+  function contents(file: string): Record<string, Row[]> {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((row) => String(row["name"]));
+      return Object.fromEntries(tables.map((table) => [table, db.prepare(`SELECT * FROM ${table} ORDER BY id`).all().map((row) => ({ ...row }))]));
+    } finally {
+      db.close();
+    }
+  }
+  const committed = (name: string) => contents(qaFilePath("vocab", name));
+  const rows = (tables: Record<string, Row[]>, table: string): Row[] => tables[table] ?? [];
+
+  it("Scenario: QA file has a lookup without a sentence", () => {
+    const file = committed("kindle-rare-lookups.db");
+    const lookups = rows(file, "LOOKUPS");
+    expect(lookups.filter((lookup) => lookup["usage"] === null)).toHaveLength(1);
+
+    const last = rows(file, "WORDS").map((word) => Math.max(...lookups.filter((lookup) => lookup["word_key"] === word["id"]).map((lookup) => Number(lookup["timestamp"]))));
+    expect(last.filter((time) => time === Date.parse("2021-03-02T23:30:00Z"))).toHaveLength(1);
+    expect(last.filter((time) => time === Date.parse("2021-03-02T23:30:05Z"))).toHaveLength(1);
+
+    // The app refuses a lookup of a word or book the file does not hold.
+    const ids = (table: string) => rows(file, table).map((row) => row["id"]);
+    expect(lookups.filter((lookup) => !ids("WORDS").includes(lookup["word_key"]) || !ids("BOOK_INFO").includes(lookup["book_key"]))).toEqual([]);
+    // Made up, down to the author, and apart from the other files: uploaded after them, its times still are the words' last.
+    expect(rows(file, "BOOK_INFO").map((book) => book["authors"])).toEqual(["Anonymous"]);
+    for (const table of ["WORDS", "LOOKUPS", "BOOK_INFO"]) {
+      const others = new Set(rows(committed("kindle.db"), table).map((row) => row["id"]));
+      expect(ids(table).filter((id) => others.has(id)), table).toEqual([]);
+    }
+  });
+
+  it("Scenario: QA file adds one lookup", () => {
+    const { LOOKUPS: older = [], ...olderRest } = committed("kindle-older.db");
+    const { LOOKUPS: more = [], ...moreRest } = committed("kindle-one-more-lookup.db");
+    expect(moreRest).toEqual(olderRest);
+
+    const known = new Set(older.map((lookup) => lookup["id"]));
+    expect(more.filter((lookup) => known.has(lookup["id"]))).toEqual(older);
+    const added = more.filter((lookup) => !known.has(lookup["id"]));
+    expect(added).toHaveLength(1);
+    expect(rows(olderRest, "WORDS").map((word) => word["id"])).toContain(added[0]?.["word_key"]);
+    expect(rows(olderRest, "BOOK_INFO").map((book) => book["id"])).toContain(added[0]?.["book_key"]);
+    // New after an upload of the newer file too.
+    expect(rows(committed("kindle.db"), "LOOKUPS").map((lookup) => lookup["id"])).not.toContain(added[0]?.["id"]);
+  });
+
+  it("the committed files are what make.ts writes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "factory-qa-files-"));
+    roots.push(dir);
+    const made = makeQaFiles(dir);
+    expect(made).toEqual(["kindle-one-more-lookup.db", "kindle-rare-lookups.db"]);
+    // Contents, not bytes: a database's header names the SQLite version that wrote it.
+    for (const name of made) expect(contents(join(dir, name)), name).toEqual(committed(name));
   });
 });
 

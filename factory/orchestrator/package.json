@@ -16,6 +16,7 @@
     "@aws-sdk/client-ssm": "3.1161.0",
     "@ceh/factory-artifacts": "workspace:*",
     "@ceh/factory-forge": "workspace:*",
+    "@ceh/factory-gates": "workspace:*",
     "@ceh/factory-ledger": "workspace:*",
     "@ceh/factory-roles": "workspace:*",
     "@ceh/factory-target": "workspace:*"

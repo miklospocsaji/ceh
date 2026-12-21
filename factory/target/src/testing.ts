@@ -78,6 +78,8 @@ export const TEST_TARGET_CONFIG = {
   merge: { checks: ["check"] },
   qa: {
     viewports: ["desktop", "mobile"],
+    timezone: "Europe/Budapest",
+    browserTests: ["app/web/test/**"],
     login: {
       start: "https://test.vocab.logtion.app",
       steps: [
@@ -89,8 +91,14 @@ export const TEST_TARGET_CONFIG = {
       ],
     },
     files: [
-      { name: "kindle-older.db", about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups" },
-      { name: "kindle.db", about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more" },
+      { name: "kindle-older.db", about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups", fixture: "app/fixtures/vocab-older.db" },
+      { name: "kindle.db", about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more", fixture: "app/fixtures/vocab.db" },
+      { name: "kindle-one-more-lookup.db", about: "kindle-older.db and exactly one lookup more: of its word stampede, in its book Your Money and Your Brain, on 1 June 2022" },
+      {
+        name: "kindle-rare-lookups.db",
+        about:
+          "a small made-up vocab.db: 1 English book, 4 words and 5 lookups. The only lookup of gossamer has no sentence; the last lookup of thimble is at 2021-03-02T23:30:00Z and that of lantern at 2021-03-02T23:30:05Z",
+      },
       { name: "not-a-database.db", about: "a line of text, not a SQLite database: an invalid file" },
     ],
   },

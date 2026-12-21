@@ -13,8 +13,8 @@ import { basename, join, resolve } from "node:path";
 import { QaOutcome } from "@ceh/factory-artifacts";
 import { qaOutcomeKey, qaOutputPrefix } from "@ceh/factory-orchestrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { FixtureNetwork, writeFixtureInput } from "./qa-fixture/harness.ts";
-import { METADATA, type CaseResult, type DriveResult } from "./qa-fixture/probe.ts";
+import { advanceFixture, FixtureNetwork, writeFixtureInput } from "./qa-fixture/harness.ts";
+import { LIVE_LIMITS, METADATA, REFUSAL_TEXT, REFUSED_PATH, type CaseResult, type DriveResult } from "./qa-fixture/probe.ts";
 import { QA_BROWSER_VERSIONS } from "../src/qa.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -71,6 +71,8 @@ describe("QA image", () => {
     expect(docker("history", "--no-trunc", IMAGE)).not.toContain(SECRET);
     // No target code: only the targets' configs.
     expect(sh("ls /app")).not.toMatch(/^app$/m);
+    expect(sh("ls /app/targets/vocab/qa-files")).toContain("kindle-rare-lookups.db");
+    expect(sh("find /app/targets -name '*.ts'")).toBe("");
   });
 
   it("runs factory-qa, which refuses a factory credential with exit 2 before reading anything", () => {
@@ -138,6 +140,26 @@ describe("QA browsers as factory-qa configures them", () => {
   it("Scenario: Mobile viewport has touch", () => {
     expect(caseOf("viewport on mobile").answers.join("\n")).toMatch(/viewport 390x844 touch [1-9]\d* mobile true/);
     expect(caseOf("viewport on desktop").answers.join("\n")).toContain("viewport 1280x800 touch 0 mobile false");
+  });
+
+  it("Scenario: Page reads the target's time zone", () => {
+    for (const viewport of ["desktop", "mobile"]) {
+      expect(caseOf(`local time on ${viewport}`).answers.join("\n"), viewport).toMatch(/local time 3 March 2021(,| at) 00:30:05/);
+    }
+  });
+
+  it("gives the live test's session what it needs: both scenarios in full, the role's model, and one turn cap", () => {
+    for (const viewport of ["desktop", "mobile"]) expect(caseOf(`refusal on ${viewport}`).answers.join("\n"), viewport).toContain(REFUSAL_TEXT);
+    const { model, maxTurns, prompt } = result.session;
+    expect(model).toBe("claude-opus-5-5");
+    expect(maxTurns).toBe(LIVE_LIMITS.maxTurns);
+    expect(prompt).toContain(`This session has ${String(maxTurns)} turns`);
+    expect(prompt).toContain(REFUSED_PATH);
+
+    // A report that passes both scenarios on both viewports settles the run.
+    const { next, progress } = advanceFixture(store, CHANGE_ID);
+    expect(next).toEqual({ kind: "verdict", verdict: "clean" });
+    expect(progress.checks.map((check) => check.settled)).toEqual([true, true, true, true]);
   });
 
   it("Scenario: Browser uploads a QA file", () => {

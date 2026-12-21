@@ -7,7 +7,9 @@
  *   origin limits are by host, as for HTTPS.
  * - `drive` (task 4.3) replaces the model with a driver that calls the servers' tools over stdio,
  *   case by case, and records their answers and what the fixture saw; it never types anything.
- * - `live` (task 4.4) runs the real QA explorer session in the QA container.
+ * - `live` (task 4.4) runs the real QA explorer session in the QA container, on the role's model.
+ * - The role is the image's, with `LIVE_LIMITS`. They are set on the role `factory-qa` loads, so
+ *   that the prompt names the same turn cap as the runner enforces.
  *
  * `node probe.ts drive|live`, with `FACTORY_STORE_DIR` holding the attempt's input, the QA login
  * in `FACTORY_QA_LOGIN`, the fixture's IP in `FIXTURE_IP`, and `/out` writable. Exit code: runQa's.
@@ -26,10 +28,15 @@ import { FsStore } from "../../src/store.ts";
 export const APP = "http://app.test:8080";
 export const LOGIN = "http://login.test:8080";
 export const OTHER = "http://other.test:8080";
-/** The one scenario of the fixture's QA input. */
+/** The scenarios of the fixture's QA input. */
 export const FIXTURE_SCENARIO = "Signed-in user sees their name";
-/** The live test's limits, below the role's own. */
-export const LIVE_LIMITS = { maxTurns: 30, maxBudgetUsd: 0.75 } as const;
+/** The one only its WHEN tells how to do: no page links to `REFUSED_PATH`, and the title does not name it. */
+export const REFUSAL_SCENARIO = "Word list shows its refusal";
+export const REFUSED_PATH = "/words?page=99";
+export const REFUSAL_TEXT = "There is no page 99. The last page is 3.";
+export const FIXTURE_SCENARIOS = [FIXTURE_SCENARIO, REFUSAL_SCENARIO] as const;
+/** The live test's limits, below the role's own: two scenarios on a fixture. */
+export const LIVE_LIMITS = { maxTurns: 30, maxBudgetUsd: 1.5 } as const;
 /** The ECS task metadata endpoint, which a redirect must never reach. */
 export const METADATA = "http://169.254.170.2/";
 
@@ -40,7 +47,8 @@ export function fixtureTarget(): Target {
     ...base,
     environments: { ...base.environments, test: { ...base.environments.test, web: `${APP}/`, origins: [APP, LOGIN] } },
     qa: {
-      viewports: ["desktop", "mobile"],
+      // The viewports, the time zone and vocab's own files, from the image.
+      ...base.qa,
       login: {
         start: `${APP}/`,
         steps: [
@@ -51,8 +59,6 @@ export function fixtureTarget(): Target {
           { wait: { origin: APP, text: "{username}" } },
         ],
       },
-      // vocab's own files, from the image.
-      ...(base.qa.files === undefined ? {} : { files: base.qa.files }),
     },
   };
 }
@@ -148,10 +154,12 @@ export interface DriveResult {
   code: string;
   token: string;
   cases: Record<string, CaseResult>;
+  /** What the session would have been given: its model, its turn cap and its prompt. */
+  session: { model: string; maxTurns: number; prompt: string };
 }
 
 /** The cases of task 4.3, and add-qa-files' uploads, on the given servers; `home` is factory-qa's. */
-async function drive(servers: Record<string, McpServerConfig>, ip: string, home: string): Promise<DriveResult> {
+async function drive(servers: Record<string, McpServerConfig>, ip: string, home: string): Promise<Omit<DriveResult, "session">> {
   const before = await fixtureLog();
   const started = Object.fromEntries(Object.entries(servers).map(([name, config]) => [name, new Server(config)]));
   for (const server of Object.values(started)) await server.init();
@@ -182,6 +190,8 @@ async function drive(servers: Record<string, McpServerConfig>, ip: string, home:
       // The refused upload leaves its file chooser open, which blocks the other tools.
       await run(`cancelled upload on ${name}`, [[server, "browser_file_upload", {}]]);
       await run(`viewport on ${name}`, [nav(server, `${APP}/viewport`), snap(server)]);
+      await run(`local time on ${name}`, [nav(server, `${APP}/time`), snap(server)]);
+      await run(`refusal on ${name}`, [nav(server, `${APP}${REFUSED_PATH}`), snap(server)]);
     }
     await run("navigation by the tool", [nav(desktop, `${OTHER}/hit/nav-tool`)]);
     await run("navigation by a link", [nav(desktop, `${APP}/link?to=${OTHER}/hit/nav-link`), [desktop, "browser_click", { element: "Leave the app link", target: "a" }], snap(desktop)]);
@@ -198,11 +208,10 @@ async function drive(servers: Record<string, McpServerConfig>, ip: string, home:
   return { signIn: before.log, code: before.code, token: before.token, cases };
 }
 
-/** A clean report of every scenario on both viewports. */
+/** A report that passes every scenario on both viewports. */
 function cleanReport(scenarios: readonly string[]): unknown {
   return {
-    verdict: "clean",
-    scenarios: scenarios.flatMap((scenario) => ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", skipReason: null, steps: ["Driven by the probe"], screenshots: [], note: "" }))),
+    scenarios: scenarios.flatMap((scenario) => ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", skipReason: null, steps: ["Driven by the probe"], screenshots: [], note: "Driven by the probe" }))),
     findings: [],
   };
 }
@@ -218,17 +227,17 @@ async function main(mode: string | undefined): Promise<number> {
       store,
       home,
       loadTarget: () => Promise.resolve(fixtureTarget()),
-      loadRole: (name, target) => loadRole(name, target),
+      loadRole: async (name, target) => {
+        const role = await loadRole(name, target);
+        return { ...role, maxTurns: Math.min(role.maxTurns, LIVE_LIMITS.maxTurns), maxBudgetUsd: Math.min(role.maxBudgetUsd, LIVE_LIMITS.maxBudgetUsd) };
+      },
       createRunRole: ({ recorder, mcpServers }): RunRole => {
-        if (mode === "live") {
-          // The role as it is, but for a small budget: this is one scenario on a fixture.
-          const run = createRunner({ recorder, container: "qa", mcpServers, env: process.env });
-          return (role, item) => run({ ...role, maxTurns: Math.min(role.maxTurns, LIVE_LIMITS.maxTurns), maxBudgetUsd: Math.min(role.maxBudgetUsd, LIVE_LIMITS.maxBudgetUsd) }, item);
-        }
-        return async () => {
-          const result = await drive(mcpServers, ip, home);
+        if (mode === "live") return createRunner({ recorder, container: "qa", mcpServers, env: process.env });
+        return async (role, item) => {
+          const session = { model: role.model, maxTurns: role.maxTurns, prompt: item.prompt ?? "" };
+          const result: DriveResult = { ...(await drive(mcpServers, ip, home)), session };
           await writeFile("/out/drive.json", `${JSON.stringify(result, null, 2)}\n`);
-          return cleanReport([FIXTURE_SCENARIO]);
+          return cleanReport(FIXTURE_SCENARIOS);
         };
       },
       launchSignIn: playwrightSignIn(),

@@ -157,13 +157,10 @@ describe("the reviewer's input folder", { timeout: 60_000 }, () => {
     // add-acceptance-release task 3.3; design.md, "Commands and resuming".
     await builtWorkItem();
     const workItem = await currentWorkItem(f);
-    const report = {
-      verdict: "clean",
-      scenarios: [{ scenario: "Lookups are imported", viewport: "desktop", status: "pass", skipReason: null, note: "", screenshots: [] }],
-      findings: [],
-    };
+    const check = { scenario: "Lookups are imported", viewport: "desktop", settled: true, status: "pass", skipReason: null, note: "Seen", steps: [], screenshots: [], attempt: 1, skips: 0 };
+    const report = { commit: "a".repeat(40), checks: [check], covered: ["Books are imported"], untested: [], findings: [] };
     const older = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "qa", role: "qa-explorer" });
-    await closeAttempt(f.db.pool, older.id, { outcome: "succeeded", result: { ...report, verdict: "issues" } });
+    await closeAttempt(f.db.pool, older.id, { outcome: "succeeded", result: { ...report, checks: [{ ...check, status: "fail" }] } });
     const last = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "qa", role: "qa-explorer" });
     await closeAttempt(f.db.pool, last.id, { outcome: "succeeded", result: report });
     const failed = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "qa", role: "qa-explorer" });
@@ -181,16 +178,29 @@ describe("the reviewer's input folder", { timeout: 60_000 }, () => {
     expect(session.role.writable).toEqual([]);
     expect({ maxTurns: session.role.maxTurns, maxBudgetUsd: session.role.maxBudgetUsd }).toEqual(questionLimits());
     expect(session.role.prompt).toContain("## Answering a question");
-    // The worktree at the branch head; Review's input folder plus the last accepted QA report.
+    // The worktree at the branch head; Review's input folder plus the last QA run's report.
     expect(session.commit).toBe(remoteHead(f));
     expect(session.inputDir).toBe(join(f.root, "question-input"));
     expect(readdirSync(session.inputDir).sort()).toEqual(["README.md", "diff.patch", "gates", "issue.md", "qa-report.json", "tasks.json"]);
     expect(readFileSync(join(session.inputDir, "diff.patch"), "utf8")).toContain(`+++ b/${SOURCE}`);
-    expect(JSON.parse(readFileSync(join(session.inputDir, "qa-report.json"), "utf8"))).toEqual(report);
+    expect(JSON.parse(readFileSync(join(session.inputDir, "qa-report.json"), "utf8"))).toEqual({ verdict: "clean", ...report });
     expect(readFileSync(join(session.inputDir, "README.md"), "utf8")).toContain("`qa-report.json`");
     // Nothing of a question is uploaded as a review attempt's input.
     expect(await builds.store().exists(`work-items/${CHANGE_ID}/review/1/input/README.md`)).toBe(false);
     await session.dispose();
     expect(() => statSync(session.inputDir)).toThrow();
+  });
+
+  it("gives an acceptance question no QA report when the last one has the older format", async () => {
+    await builtWorkItem();
+    const workItem = await currentWorkItem(f);
+    const old = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "qa", role: "qa-explorer" });
+    await closeAttempt(f.db.pool, old.id, { outcome: "succeeded", result: { verdict: "clean", scenarios: [], findings: [] } });
+    const worktree = await ensureWorktree({ repo: f.repo, changeId: CHANGE_ID, branch: CHANGE_ID, home: f.home });
+
+    const session = await acceptanceQuestionSession(builds.review([]).ctx, workItem, await loadRole("reviewer", TARGET), worktree, join(f.root, "question-input"));
+
+    expect(readdirSync(session.inputDir)).not.toContain("qa-report.json");
+    await session.dispose();
   });
 });

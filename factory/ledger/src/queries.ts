@@ -9,7 +9,7 @@ import type { TokenUsage } from "./recorder.ts";
 
 export type AuthMode = "api-key" | "subscription";
 /** Why an attempt failed: a runner reason, a build reason, or a build task that left no outcome. */
-/** Since add-test-deploy also a failed test deploy, naming its step. */
+/** Since add-test-deploy also a failed test deploy, naming its step; since add-qa-skip-check a QA session that settled nothing. */
 export type FailureReason =
   | RoleFailureReason
   | "diff-check"
@@ -22,7 +22,8 @@ export type FailureReason =
   | "assembly-refused"
   | "deploy-failed"
   | "smoke-failed"
-  | "login-failed";
+  | "login-failed"
+  | "no-progress";
 export type AttemptOutcome = "succeeded" | "failed" | "aborted";
 
 export interface WorkItemRow {
@@ -595,6 +596,18 @@ export async function listAttemptUsage(db: Db, workItemId: string): Promise<Atte
     cacheReadTokens: Number(row.cache_read),
     cacheCreationTokens: Number(row.cache_creation),
   }));
+}
+
+/** The turns of each attempt's sessions, from its result messages, by attempt id; an attempt without one is left out. */
+export async function listAttemptTurns(db: Db, workItemId: string): Promise<Map<string, number>> {
+  const { rows } = await db.query<{ attempt_id: string; turns: string | null }>(
+    `SELECT a.id AS attempt_id, SUM((m.raw->>'num_turns')::int) AS turns
+     FROM attempts a JOIN messages m ON m.attempt_id = a.id AND m.type = 'result'
+     WHERE a.work_item_id = $1
+     GROUP BY a.id`,
+    [workItemId],
+  );
+  return new Map(rows.flatMap((row) => (row.turns === null ? [] : [[row.attempt_id, Number(row.turns)] as const])));
 }
 
 /** Stores an open approval with its task token; rejects with ApprovalAlreadyOpen if one is open. */

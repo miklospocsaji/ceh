@@ -88,4 +88,19 @@ describe("the qa-explorer role", () => {
     // It cannot delete them once both browsers are signed out.
     expect(prompt).toMatch(/before you sign out/);
   });
+
+  it("Scenario: QA explorer knows a pass needs a note", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/A `pass` without a note of what you saw does not count/);
+    expect(prompt).toMatch(/one by one[^\n]*on every viewport listed for it before you start the next/);
+  });
+
+  it("is given its batch as the whole task, with a second try at a skip, no verdict and no call to save turns (add-qa-skip-check)", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/the scenarios in your prompt are your whole task/i);
+    expect(prompt).toMatch(/An earlier session skipped it[^\n]*do what its WHEN says/);
+    for (const text of ["verdict", "scenarios.json", "economically"]) expect(prompt, text).not.toContain(text);
+    // The turn cap is in the runner's prompt, from the YAML.
+    expect(prompt).not.toContain(String(yamlLimits("qa-explorer.yaml").maxTurns));
+  });
 });

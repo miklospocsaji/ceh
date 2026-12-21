@@ -1,6 +1,6 @@
 # 0019 QA in its own container
 
-Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer)
+Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer); amended 2026-12-13 (uploads), 2026-12-14 (what `clean` means) and 2026-12-21 (the worker plans the run and judges it)
 
 ## Context
 
@@ -78,6 +78,8 @@ The QA explorer had `browser_file_upload` but no file to give it, so it could no
 
 ## Amendment, 2026-12-14: what `clean` means (add-release-checks)
 
+The amendment of 2026-12-21 replaces the refusal of a whole report, and the retry of the whole plan.
+
 In M4's exit run (`vocab` #49) both accepted reports checked 15 of 38 scenarios. Most of the others cannot be seen in a browser or needed a file QA was not given, but 8 and 6 of them were `skipped` on one viewport because they had been checked on the other, which the prompt forbade and nothing enforced. One attempt was also spoiled by data an earlier one had left behind.
 
 - **A skip names its reason.** `skipReason` is on every entry of the report, `null` unless the status is `skipped`: `not-observable`, `missing-file`, `cannot-arrange` or `other-viewport`. The worker can compare a field; a note is free text.
@@ -90,3 +92,35 @@ In M4's exit run (`vocab` #49) both accepted reports checked 15 of 38 scenarios.
 - **`maxTurns` rises from 60 to 100.** The exit run's attempts took about 50 turns and would have had 6 to 8 more scenarios to run. One session per viewport stays the fallback (D9).
 
 What this does not catch: a scenario called `not-observable` on both viewports that a browser could observe, or `other-viewport` used wrongly. The reasons in the table and the count show both to the owner.
+
+## Amendment, 2026-12-21: the worker plans the run and judges it (add-qa-skip-check)
+
+QA failed three times on `vocab` #53: 59 scenarios, so 118 results on two viewports. The rule of 14 December stopped each incomplete `clean` report, but nothing made the next attempt better:
+- The explorer read only the titles in `scenarios.json`, never a WHEN or a THEN.
+- 26 of the scenarios are about the API, which no browser shows.
+- A refused report was thrown away with its passes, and one session does not hold a change of that size.
+
+A *check* below is one scenario on one viewport.
+
+- **The worker chooses what QA checks (decision 1).** It reads the tests at the reviewed head when a QA run starts. A scenario that one of the target's browser tests names (`qa.browserTests`, ADR 0014), or that no test names, is checked in the browser. Every other one is covered by its tests, and QA is not asked about it. A change with no browser scenario runs no sign-in, browser or session, and is `clean` (decision 10).
+- **The scenarios are in the prompt, in full (decision 11):** requirement, WHEN, THEN and viewports, fenced as untrusted data, since agents wrote them. `scenarios.json` is gone. The prompt also names the turn cap and the browsers' time zone. The explorer still sees no code, and is told of no test.
+- **A run has batches of at most 10 scenarios, one session each (decisions 2, 5 and 6).** Requirements are kept whole where they fit. The worker keeps the run's state in the next attempt's `input.json`, which the QA task cannot write. A settled check is not given again in the same run. Once every batch has had its session, the checks still open are packed into new ones. A new deploy starts with every check open.
+- **A report is judged check by check (decisions 8 and 9).** A `pass` needs a note of what was seen, and its screenshots must be uploaded PNG files. `unchecked`, or a check left out of the report, stays open. Only a report that cannot be read, or that names a scenario the session was not given, is refused as a whole.
+- **A skip needs two sessions.** The first leaves the check open, and the next session gets the reason and the note. The second settles it, and the report and the acceptance comment name it. The rule of 14 December stays: a scenario checked on one viewport is skipped on the other only as `other-viewport`.
+- **The worker derives the verdict, and the explorer's report has none.** `issues`: a check is `fail` or `blocked`, or a finding is a `blocker` or `major`. `clean`: every check is settled, and none of that holds. A failure does not stop the run, so one fix round gets everything QA found. A session whose checks are all `blocked` does stop it.
+- **Limits (decision 7).** A session that fails, or that settles nothing and finds no defect, is a failed attempt, and its batch is given again with the evidence. A stop on the turn cap or the budget splits the batch in two and no longer escalates at once. The third failure in a row, or the session limit (the batches at the start plus 4), ends the run: with `issues` if a defect is known, otherwise with an escalation that lists the open checks.
+- **The model is Opus 5.5, with $5.00 a session (decision 16).** This is the owner's decision of 21 December 2026. The turn cap stays 100.
+
+Rejected:
+- **An incomplete run sent to acceptance,** with a list for the owner to try by hand. QA has to work without that.
+- **Refusing whole reports as before,** with a better prompt only. One wrong entry would still cost every pass.
+- **A `progress.json` beside the attempts.** It would be a second copy to keep in step with the input.
+- **The run's state in the ledger results alone.** A failed attempt has no result, but its notes, first skips and split batch must survive.
+- **Escalating at a limit when a defect is known.** The owner's `/resume` would only find the same defect again.
+- **Skipping the QA state for a change with no browser scenario.** It saves about a minute, for a second path to acceptance.
+- **Keeping Sonnet,** or Opus for retried batches only. The owner wants more capability, and two models in one run are harder to compare.
+
+Accepted:
+- **"Covered by tests" trusts a test's name.** A web test that mocks the API names its scenario as a browser one, so the browser still checks that the two work together.
+- **Nothing judges a note's wording,** so a pass can still be wrong. The note and the screenshot are on the pull request, and the owner still approves.
+- **A run costs more and holds `test` longer.** A change like #53 needs 4 or 5 sessions, and may have 8. The model's cost is an estimate in `subscription` mode, but it counts toward the budget that `/revise` and `/question` are checked against.

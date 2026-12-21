@@ -77,6 +77,7 @@ import {
   openPr,
   plan,
   prepareTest,
+  recordQaHandover,
   proposal,
   review,
   checkQa,
@@ -356,7 +357,7 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
     case "await-acceptance": {
       if (token === undefined) throw new InvalidInput(`await-acceptance needs the task token in ${ENV.taskToken}`);
       const workItem = await requireWorkItem(deps, issueNumber);
-      await awaitAcceptance({ db, forge, target, store: deps.store }, workItem, token.value);
+      await awaitAcceptance({ db, forge, target }, workItem, token.value);
       deps.out(`factory-worker: await-acceptance for ${issue}: work item ${workItem.changeId} awaits the owner's acceptance\n`);
       return WORKER_EXIT.ok;
     }
@@ -655,6 +656,8 @@ async function runCheckQa(args: WorkerArgs, deps: WorkerDeps, token: TaskToken |
   const exitCode = checkQaExit(outcome);
   await requireTaskTokens(deps).succeed(token.value, JSON.stringify({ exitCode, tasks: outcome.kind === "fix-round" ? outcome.tasks : [] }));
   token.resumed = true;
+  // From here on, a QA attempt with no outcome is one whose task left none (add-qa-skip-check).
+  if (outcome.kind === "retry") await recordQaHandover(deps.db, outcome.workItem);
   const subject = `check-qa for issue #${String(args.issueNumber)}`;
   if (outcome.kind === "escalate") deps.err(`factory-worker: ${subject}: work item ${outcome.workItem.changeId} escalated: ${outcome.reason}\n`);
   else deps.out(`factory-worker: ${subject}: ${outcome.kind}${outcome.kind === "fix-round" ? ` (tasks ${outcome.tasks.join(", ")})` : ""}; work item ${outcome.workItem.changeId} is ${outcome.workItem.state}\n`);

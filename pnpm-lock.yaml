@@ -283,6 +283,9 @@ importers:
       '@ceh/factory-forge':
         specifier: workspace:*
         version: link:../forge
+      '@ceh/factory-gates':
+        specifier: workspace:*
+        version: link:../gates
       '@ceh/factory-ledger':
         specifier: workspace:*
         version: link:../ledger

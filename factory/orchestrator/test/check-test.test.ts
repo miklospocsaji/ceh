@@ -1,10 +1,11 @@
 /**
  * add-test-deploy tasks 4.5 and 4.6: CheckTest (design.md, "CheckTest"). The deploy's outcomes
  * are written to the store as the synth and deployer tasks write them; the smoke URL is a fake
- * `fetch` on a fake clock, and the classifier a scripted role runner.
+ * `fetch` on a fake clock, and the classifier a scripted role runner. The QA run it starts is
+ * add-qa-skip-check task 4.1's.
  */
 import { DeployInput, QaInput, QaNext, type DeployOutcome } from "@ceh/factory-artifacts";
-import { environmentStatus, findWorkItemByIssue, LedgerRecorder, listAttempts, listTasks, type WorkItemRow } from "@ceh/factory-ledger";
+import { environmentStatus, findWorkItemByIssue, latestEvent, LedgerRecorder, listAttempts, openAttempt, listTasks, type WorkItemRow } from "@ceh/factory-ledger";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { acquireTestState } from "../src/acquire-test.ts";
@@ -13,10 +14,10 @@ import { checkTest, SMOKE_TIMEOUT_MS, type CheckTestContext, type Fetch } from "
 import { deployInputKey, deployOutcomeKey, synthOutcomeKey } from "../src/deploy-io.ts";
 import { prepareTest } from "../src/prepare-test.ts";
 import { qaAttemptPrefix, qaInputKey, qaNextKey } from "../src/qa-io.ts";
-import { startQa } from "../src/qa-run.ts";
+import { QA_PROGRESS_EVENT, startQa } from "../src/qa-run.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { classified } from "./build-harness.ts";
-import { CHANGE_SCENARIOS, changeIdOf, reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
+import { CHANGE_SCENARIOS, changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
 import { createFakeRoleRunner, type FakeCall, type FakeStep } from "./fake-role-runner.ts";
 import { BOT, git } from "./work-item-fixture.ts";
 
@@ -63,11 +64,16 @@ const deployAttempts = async (issueNumber: number) =>
   (await listAttempts(f.db.pool, (await current(issueNumber)).id)).filter((attempt) => attempt.state === "deploying-test" && attempt.role === "deploy");
 
 let calls: FakeCall[];
+/** The clone the last `check` ran in. */
+let clone: string;
+/** The worktrees of that clone beside its own checkout. */
+const leftWorktrees = () => git(clone, "worktree", "list").split("\n").slice(1);
 
 async function check(issueNumber: number, fetch: Fetch, steps: FakeStep[] = []) {
   const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), steps);
   const repo = `${f.root}/check-${String(Math.random()).slice(2)}`;
   git(f.root, "clone", "--quiet", f.remote, repo);
+  clone = repo;
   const ctx: CheckTestContext = {
     repo,
     db: f.db.pool,
@@ -158,7 +164,10 @@ describe("CheckTest's smoke check (task 4.5)", { timeout: 60_000 }, () => {
   });
 
   it("Scenario: Deployed change goes to QA", async () => {
-    await reviewedWorkItem(f, 40);
+    const [shown = "", listed = "", renamed = ""] = CHANGE_SCENARIOS;
+    // "Thing is listed" has an API test only; a web test names the first one, and no test the last.
+    const files = { "app/web/test/thing.test.tsx": `it("Scenario: ${shown}", () => {});\n`, "app/api/test/thing.test.ts": `it("Scenario: ${shown}", () => {});\nit("Scenario: ${listed}", () => {});\n` };
+    await reviewedWorkItem(f, 40, "pr-open", { files });
     const pr = await f.forge.openPullRequest({ head: changeIdOf(40), base: "master", title: "Add thing 40", body: "" });
     f.forge.addIssue({ number: pr.number, title: pr.title });
     const { commit } = await deployed();
@@ -182,13 +191,19 @@ describe("CheckTest's smoke check (task 4.5)", { timeout: 60_000 }, () => {
     expect(QaNext.parse(JSON.parse(await f.store.get(qaNextKey(changeIdOf(40)))))).toEqual({ attempt: 1 });
     const input = QaInput.parse(JSON.parse(await f.store.get(qaInputKey(changeIdOf(40), 1))));
     expect(input).toMatchObject({ target: TARGET.name, changeId: changeIdOf(40), attempt: 1, commit, web: WEB, issue: { number: 40, title: "Issue 40" } });
-    expect(input.scenarios).toEqual(CHANGE_SCENARIOS);
+    expect(input.batch.map((scenario) => scenario.scenario)).toEqual([shown, renamed]);
+    expect(input.batch[0]).toMatchObject({ requirement: "Things are shown", when: "the user opens the app", then: "the thing is there", viewports: ["desktop", "mobile"], earlier: [] });
+    expect(input.progress.plan).toMatchObject({ batches: 1, covered: [listed], untested: [renamed] });
+    expect(input.progress).toMatchObject({ queue: [], findings: [], sessions: [] });
+    expect(input.progress.checks.map((entry) => entry.settled)).toEqual([false, false, false, false]);
     expect(input.specs.map((spec) => spec.capability)).toEqual(["things"]);
     expect(input.proposal).toContain("Show the thing of #40");
     expect(input).not.toHaveProperty("evidence");
     // No diff and no code: nothing of the change's source file.
     const raw = JSON.stringify(input);
-    for (const banned of ["thing-40.ts", "export const thing", "diff --git"]) expect(raw).not.toContain(banned);
+    for (const banned of ["thing-40.ts", "export const thing", "diff --git", "thing.test"]) expect(raw).not.toContain(banned);
+    expect((await latestEvent(f.db.pool, item.id, QA_PROGRESS_EVENT))?.data).toEqual({ settled: 0, total: 4, session: 1 });
+    expect(leftWorktrees()).toEqual([]);
   });
 
   it("a repeated CheckTest after the QA attempt opened opens no second one", async () => {
@@ -196,9 +211,46 @@ describe("CheckTest's smoke check (task 4.5)", { timeout: 60_000 }, () => {
     const { commit } = await deployed();
     await outcomes(1, PASSED, PASSED);
     const first = (await check(40, smokeAnswers({ status: 200, body: { commit } }))).workItem;
-    const ctx = { db: f.db.pool, forge: f.forge, target: TARGET, store: f.store, repo: f.remote };
+    const ctx = { db: f.db.pool, forge: f.forge, target: TARGET, store: f.store, repo: f.remote, home: f.home };
     await startQa(ctx, first, commit);
     expect((await listAttempts(f.db.pool, first.id)).filter((row) => row.state === "qa")).toHaveLength(1);
+    const { rows } = await f.db.pool.query("SELECT 1 FROM events WHERE work_item_id = $1 AND kind = $2", [first.id, QA_PROGRESS_EVENT]);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("plans from the reviewed head, not from what was pushed after it", async () => {
+    await reviewedWorkItem(f, 40);
+    const { commit } = await deployed();
+    pushChange(f, 40, "app/api/test/late.test.ts", CHANGE_SCENARIOS.map((title) => `it("Scenario: ${title}", () => {});\n`).join(""));
+    await outcomes(1, PASSED, PASSED);
+    await check(40, smokeAnswers({ status: 200, body: { commit } }));
+    const input = QaInput.parse(JSON.parse(await f.store.get(qaInputKey(changeIdOf(40), 1))));
+    expect(input.progress.plan.covered).toEqual([]);
+    expect(input.batch).toHaveLength(CHANGE_SCENARIOS.length);
+  });
+
+  it("removes its worktree when the plan fails, and opens no attempt", async () => {
+    // A folder with a test file's name cannot be read as one.
+    await reviewedWorkItem(f, 40, "pr-open", { files: { "app/api/test/folder.test.ts/file.txt": "x" } });
+    const { commit } = await deployed();
+    await outcomes(1, PASSED, PASSED);
+    await expect(check(40, smokeAnswers({ status: 200, body: { commit } }))).rejects.toThrow("EISDIR");
+    expect(leftWorktrees()).toEqual([]);
+    expect((await listAttempts(f.db.pool, (await current(40)).id)).filter((row) => row.state === "qa")).toEqual([]);
+  });
+
+  it("numbers a new run's attempt after those of the older format, without reading them", async () => {
+    const item = await reviewedWorkItem(f, 40);
+    for (const n of [1, 2]) {
+      const old = await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: "qa-explorer", storePrefix: qaAttemptPrefix(item.changeId, n) });
+      await f.store.put(qaInputKey(item.changeId, n), JSON.stringify({ scenarios: CHANGE_SCENARIOS }));
+      await f.db.pool.query("UPDATE attempts SET ended_at = now(), outcome = 'succeeded', result = $2 WHERE id = $1", [old.id, JSON.stringify({ verdict: "clean", scenarios: [], findings: [] })]);
+    }
+    const { commit } = await deployed();
+    await outcomes(1, PASSED, PASSED);
+    await check(40, smokeAnswers({ status: 200, body: { commit } }));
+    expect(QaNext.parse(JSON.parse(await f.store.get(qaNextKey(changeIdOf(40)))))).toEqual({ attempt: 3 });
+    expect((await latestEvent(f.db.pool, item.id, QA_PROGRESS_EVENT))?.data).toMatchObject({ session: 1 });
   });
 });
 

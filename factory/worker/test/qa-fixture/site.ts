@@ -108,6 +108,27 @@ const VIEWPORT_PAGE = page(
   `<p id="v"></p><script>document.getElementById("v").textContent = "viewport " + innerWidth + "x" + innerHeight + " touch " + navigator.maxTouchPoints + " mobile " + /Mobile/.test(navigator.userAgent);</script>`,
 );
 
+/** A page that shows one fixed instant in the browser's local time, as an app that formats dates does (add-qa-skip-check). */
+const TIME_PAGE = page(
+  "time",
+  `<p id="t"></p><script>document.getElementById("t").textContent = "local time " + new Date("2021-03-02T23:30:05Z").toLocaleString("en-GB", { dateStyle: "long", timeStyle: "medium" });</script>`,
+);
+
+/** The word list's last page. No page of the site links to the list, so only its address opens it (add-qa-skip-check). */
+const LAST_WORDS_PAGE = 3;
+
+/** A list that refuses a page past its last one and says why, as vocab's table does with a refusal of its API. */
+function wordsPage(url: URL): string {
+  const number = Number(url.searchParams.get("page") ?? "1");
+  const shown = Number.isInteger(number) && number >= 1 && number <= LAST_WORDS_PAGE;
+  return page(
+    "words",
+    shown
+      ? `<h1>Words</h1><p>Page ${String(number)} of ${String(LAST_WORDS_PAGE)}</p>`
+      : `<h1>Words</h1><p role="alert">There is no page ${String(number)}. The last page is ${String(LAST_WORDS_PAGE)}.</p>`,
+  );
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<true> {
   const host = req.headers.host ?? "";
   const url = new URL(req.url ?? "/", `http://${host}`);
@@ -129,6 +150,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<true> 
     return send(res, 200, "text/plain", `Received sha256 ${createHash("sha256").update(await bytesOf(req)).digest("hex")}`);
   }
   if (url.pathname === "/viewport") return send(res, 200, "text/html", VIEWPORT_PAGE);
+  if (onApp && url.pathname === "/words") return send(res, 200, "text/html", wordsPage(url));
+  if (url.pathname === "/time") return send(res, 200, "text/html", TIME_PAGE);
 
   if (onLogin && url.pathname === "/login" && req.method === "GET") {
     return send(

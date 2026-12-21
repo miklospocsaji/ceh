@@ -9,6 +9,8 @@
 !factory/
 # The target configs: the worker and the build container load them (ADR 0014).
 !targets/
+# But not the script that makes QA files: the images hold no code of a target (add-qa-skip-check).
+targets/*/qa-files/*.ts
 !openspec/config.yaml
 # The test configs, for running the live boundary tests inside the image (task 1.16).
 !vitest.config.ts

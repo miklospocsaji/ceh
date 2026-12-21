@@ -29,7 +29,7 @@ import { playwrightSignIn } from "../../src/qa-browser.ts";
 import { QA_LOGIN_VAR, qaCredentialRefusal, runQa } from "../../src/qa.ts";
 import { FsStore } from "../../src/store.ts";
 import { writeFixtureInput } from "./harness.ts";
-import { FIXTURE_SCENARIO, Server } from "./probe.ts";
+import { FIXTURE_SCENARIOS, Server } from "./probe.ts";
 
 const CHANGE = "add-qa-boundary-check";
 /** An origin QA may not load, which the task itself can reach. */
@@ -129,7 +129,7 @@ async function main(): Promise<number> {
       loadRole: (name, role) => loadRole(name, role),
       createRunRole: ({ recorder, mcpServers }) => {
         const fake = fakeQuery(
-          success({ verdict: "clean", scenarios: ["desktop", "mobile"].map((viewport) => ({ scenario: FIXTURE_SCENARIO, viewport, status: "pass", skipReason: null, steps: ["Driven by the boundary check"], screenshots: [], note: "" })), findings: [] }),
+          success({ scenarios: FIXTURE_SCENARIOS.flatMap((scenario) => ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", skipReason: null, steps: ["Driven by the boundary check"], screenshots: [], note: "Driven by the boundary check" }))), findings: [] }),
           async (options) => {
             check.environRead = await guardDecision(options.hooks, "/proc/self/environ", options.cwd ?? "");
             check.inputRead = await guardDecision(options.hooks, join(home, "input", "README.md"), options.cwd ?? "");

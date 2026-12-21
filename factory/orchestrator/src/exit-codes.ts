@@ -27,7 +27,7 @@ export const WORKER_EXIT = {
   buildAfterWait: 21,
   /** CheckTest, or CheckQA on a QA report labelled `infra`: deploy again from PrepareTest after a wait (add-test-deploy, add-qa-explorer). */
   deployAfterWait: 22,
-  /** CheckQA: a QA attempt failed, or the first sign-in; the next attempt's input is written, and QA runs again (add-qa-explorer). */
+  /** CheckQA: the QA run goes on; the next attempt is open, and QA runs again (add-qa-explorer, add-qa-skip-check). */
   qaRetry: 23,
   /** Merge: a check the target names is pending or missing; WaitMerge, then Merge again (add-acceptance-release). */
   mergeAfterWait: 24,

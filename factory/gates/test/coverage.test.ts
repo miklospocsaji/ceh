@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { checkCoverage, missingScenarios, scenarioTitles, testNames } from "../src/coverage.ts";
+import { checkCoverage, missingScenarios, scenarioTests, scenarioTitles, testNames } from "../src/coverage.ts";
 import type { VitestFile } from "../src/vitest-report.ts";
 import { fixtures } from "./helpers/worktree.ts";
 
@@ -105,5 +105,60 @@ describe("coverage", () => {
   it("covers a title only when a test name contains it verbatim after Scenario:", () => {
     const names = ["import Scenario: Import reads every book", "import reads every book"];
     expect(missingScenarios(["Import reads every book", "import reads every book"], names)).toEqual(["import reads every book"]);
+  });
+});
+
+describe("the tests that name a scenario", () => {
+  async function inWorktree(files: Record<string, string>, check: (dir: string) => Promise<void>): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "scenario-tests-"));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        await mkdir(join(dir, path, ".."), { recursive: true });
+        await writeFile(join(dir, path), content);
+      }
+      await check(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("Scenario: Test names match exact titles", async () => {
+    await inWorktree(
+      {
+        "app/web/test/word.test.tsx": "it('Scenario: Word\\'s lookups are listed', () => {});\n",
+        "app/api/test/word.test.ts": 'it("Scenario: Word\'s lookups", () => {});\n',
+      },
+      async (dir) => {
+        const tests = await scenarioTests(dir, ["app"]);
+        expect(Object.fromEntries(tests)).toEqual({
+          "Word's lookups": ["app/api/test/word.test.ts"],
+          "Word's lookups are listed": ["app/web/test/word.test.tsx"],
+        });
+      },
+    );
+  });
+
+  it("names every file of a title once, in every test directory", async () => {
+    await inWorktree(
+      {
+        "app/web/test/a.test.tsx": 'it("Scenario: Table loads", () => {});\nit("Scenario: Table loads", () => {});\n',
+        "app/api/test/a.test.ts": "it(`Scenario: Table loads`, () => {});\n",
+        "infra/test/a.test.ts": 'it("Scenario: Table loads", () => {});\n',
+        "app/web/src/a.ts": 'const name = "Scenario: Table loads";\n',
+      },
+      async (dir) => {
+        expect((await scenarioTests(dir, ["app/", "infra"])).get("Table loads")).toEqual(["app/api/test/a.test.ts", "app/web/test/a.test.tsx", "infra/test/a.test.ts"]);
+      },
+    );
+  });
+
+  it("undoes every kind of escape", async () => {
+    await inWorktree({ "app/test/a.test.ts": 'it("Scenario: A \\"b\\" \\u00e9 \\u{1F600} \\x41 c\\\\d", () => {});\n' }, async (dir) => {
+      expect([...(await scenarioTests(dir, ["app"])).keys()]).toEqual(['A "b" \u00e9 \u{1F600} A c\\d']);
+    });
+  });
+
+  it("needs a tests directory", async () => {
+    await expect(scenarioTests(worktree, [])).rejects.toThrow("tests directory");
   });
 });

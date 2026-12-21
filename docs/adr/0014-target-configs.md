@@ -1,6 +1,6 @@
 # 0014 Target configs
 
-Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files) and 2026-12-14 (template lists)
+Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files), 2026-12-14 (template lists) and 2026-12-21 (browser tests, time zone and fixtures)
 
 ## Context
 
@@ -186,3 +186,25 @@ environments:
 - **All three are required and not empty.** The loader refuses a type that is not `AWS::<service>::<type>` or `Custom::<name>`, a parameter that is not a literal absolute name, a wildcard or placeholder in either, and a value listed twice.
 - **`vocab`'s lists are exactly what its two templates use** at `5f0dfab`. A change that needs a new type or parameter is refused at its test deploy until the owner adds it here and deploys `ceh`; for an issue known to need new infrastructure, the lists are extended first.
 - As with the stacks, a target's work items cannot change them: they change only through `ceh`.
+
+## Amendment, 2026-12-21: browser tests, the time zone and fixtures
+
+The worker now chooses which scenarios QA checks in the browser, and QA's skips showed what its browsers and files lacked (add-qa-skip-check; ADR 0019). A target names three more things:
+
+```yaml
+qa:
+  # … as above, plus:
+  timezone: Europe/Budapest
+  browserTests: [app/web/test/**]
+  files:
+    - name: kindle.db
+      about: "what the file holds, in one line"
+      fixture: app/fixtures/vocab.db
+```
+
+- **`browserTests` are the globs of the tests that render the app.** A scenario that one of them names is checked in the browser. They match as the writable globs do. Each lies under one of `coverageTestsDir`, where scenario titles are looked for. The loader refuses an empty list, a glob listed twice, one outside those directories and a `!` glob.
+- **`timezone` is the time zone of both viewports' browsers,** an IANA name that `Intl` knows. An offset such as `+01:00` is refused. The specs name local times, and a container runs in UTC.
+- **Both are required,** so a new target has to decide them.
+- **`fixture` is optional:** the path of the fixture in the target's repository that a QA file is a copy of. The specs use the fixtures' names, so the prompt gives it beside the file. It is the plain path of one file, with no wildcard.
+- **`vocab` gets two files for rare lookups:** `kindle-rare-lookups.db`, made up, and `kindle-one-more-lookup.db`, which is `kindle-older.db` with one more lookup. `targets/vocab/qa-files/make.ts` writes both, and a test compares the committed files with what it writes.
+- **That script is the one piece of code in a target's folder.** Nothing in the factory runs it but the test, and the images leave it out, so they still hold no code of a target.

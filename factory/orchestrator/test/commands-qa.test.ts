@@ -1,16 +1,17 @@
 /**
- * add-qa-explorer task 6.1: the owner's commands while QA runs. `qa` gets the busy reply,
- * `/status` names the QA rounds and the last QA verdict, and `/abort` stops the QA task, closes its
+ * add-qa-explorer task 6.1 and add-qa-skip-check task 5.3: the owner's commands while QA runs. `qa` gets the busy reply,
+ * `/status` names the QA rounds, the last QA verdict and how far the QA run is, and `/abort` stops the QA task, closes its
  * attempt `aborted` and frees `test`.
  */
-import { environmentStatus, findWorkItemByIssue, listAttempts, openAttempt, setQaRounds, type WorkItemRow } from "@ceh/factory-ledger";
+import { closeAttempt, environmentStatus, findWorkItemByIssue, listAttempts, openAttempt, recordEvent, setQaRounds, type WorkItemRow } from "@ceh/factory-ledger";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { cloudApprover, cloudReviser } from "../src/approval.ts";
 import { handleCommand, type CommandContext } from "../src/commands/handle.ts";
+import { openDeployAttempt } from "../src/prepare-test.ts";
 import { qaAttemptPrefix } from "../src/qa-io.ts";
-import { QA_ROLE } from "../src/qa-run.ts";
+import { QA_PROGRESS_EVENT, QA_ROLE, type QaProgressEvent } from "../src/qa-run.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { reviewedWorkItem, TARGET, useDeployFixture } from "./deploy-fixture.ts";
 import { FakeEcsTasks, FakeExecutions, submitted, taskArn } from "./fake-executions.ts";
@@ -68,12 +69,19 @@ async function asking(issueNumber: number): Promise<WorkItemRow> {
   return current(issueNumber);
 }
 
-/** The report of an earlier, finished QA attempt. */
-const ISSUES_REPORT = {
-  verdict: "issues",
-  scenarios: [{ scenario: "Thing is shown", viewport: "mobile", status: "fail", skipReason: null, steps: ["open"], screenshots: [], note: "missing" }],
-  findings: [],
-};
+const checkOf = (over: object) => ({ scenario: "Thing is shown", viewport: "mobile", settled: true, status: "pass", skipReason: null, note: "seen", steps: ["open"], screenshots: [], attempt: 1, skips: 0, ...over });
+const reportOf = (...checks: object[]) => ({ commit: "a".repeat(40), checks, covered: [], untested: [], findings: [] });
+/** The report of an earlier QA run that ended with issues. */
+const ISSUES_REPORT = reportOf(checkOf({ status: "fail", note: "missing" }));
+/** The report so far of a run that goes on. */
+const OPEN_REPORT = reportOf(checkOf({}), checkOf({ viewport: "desktop", settled: false, status: null, attempt: null }));
+
+/** A deploy of the work item to `test` that passed: a QA run follows it. */
+async function deployed(item: WorkItemRow): Promise<void> {
+  const deploy = await openDeployAttempt({ db: f.db.pool }, item);
+  await closeAttempt(f.db.pool, deploy.id, { outcome: "succeeded", result: { commit: "a".repeat(40) } });
+}
+const progressed = (item: WorkItemRow, event: QaProgressEvent) => recordEvent(f.db.pool, item.id, QA_PROGRESS_EVENT, event);
 
 /** #40 holds test, and its QA task runs attempt `n`; with `rounds` QA fix rounds before it. */
 async function inQa(issueNumber = 40, options: { rounds?: number } = {}): Promise<WorkItemRow> {
@@ -81,6 +89,7 @@ async function inQa(issueNumber = 40, options: { rounds?: number } = {}): Promis
   await f.db.pool.query("UPDATE work_items SET state = 'qa' WHERE id = $1", [item.id]);
   const rounds = options.rounds ?? 0;
   for (let n = 1; n <= rounds; n++) {
+    await deployed(item);
     const done = await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(item.changeId, n) });
     await f.db.pool.query("UPDATE attempts SET ended_at = now(), outcome = 'succeeded', result = $2, classification = $3 WHERE id = $1", [
       done.id,
@@ -89,6 +98,7 @@ async function inQa(issueNumber = 40, options: { rounds?: number } = {}): Promis
     ]);
   }
   if (rounds > 0) await setQaRounds(f.db.pool, item.id, rounds);
+  await deployed(item);
   await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(item.changeId, rounds + 1) });
   executions.histories.set(executionOf(issueNumber), [submitted(QA_TASK)]);
   return current(issueNumber);
@@ -131,6 +141,45 @@ describe("commands during QA (task 6.1)", { timeout: 60_000 }, () => {
     expect(reply).toMatch(/holds `test`, at /);
     expect(reply).toContain(TARGET.environments.test.web);
     expect(reply).toContain("Nothing waits for you");
+  });
+
+  it("Scenario: Status names the QA run's progress", async () => {
+    // The second run of the work item: two sessions have ended, and the third runs.
+    const item = await inQa(40, { rounds: 1 });
+    for (const [n, settled] of [[2, 20], [3, 41]] as const) {
+      const open = (await listAttempts(f.db.pool, item.id)).find((attempt) => attempt.role === QA_ROLE && attempt.endedAt === null);
+      await closeAttempt(f.db.pool, open?.id ?? "", { outcome: "succeeded", result: OPEN_REPORT });
+      await progressed(item, { settled, total: 66, session: n });
+      await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(item.changeId, n + 1) });
+    }
+
+    await command("/status", 40);
+
+    const [reply] = repliesOn(40);
+    expect(reply).toContain("41 of 66 checks settled, session 3");
+    // The run that goes on has no verdict: the last one is the first run's.
+    expect(reply).toContain("1 of 2 QA rounds, last QA verdict: `issues`");
+  });
+
+  it("shows no earlier run's progress, and none outside QA", async () => {
+    const item = await asking(40);
+    await deployed(item);
+    await progressed(item, { settled: 41, total: 66, session: 3 });
+    const replyIn = async (state: string) => {
+      await f.db.pool.query("UPDATE work_items SET state = $2 WHERE id = $1", [item.id, state]);
+      f.forge.comments.length = 0;
+      await command("/status", 40);
+      return repliesOn(40)[0];
+    };
+    expect(await replyIn("qa")).toContain("41 of 66 checks settled, session 3");
+    for (const state of ["build", "awaiting-acceptance", "escalated"]) expect(await replyIn(state)).not.toContain("checks settled");
+    // Another deploy, and the state is `qa` with no event of its run.
+    await deployed(item);
+    expect(await replyIn("qa")).not.toContain("checks settled");
+    await progressed(item, { settled: 0, total: 66, session: 1 });
+    expect(await replyIn("qa")).toContain("0 of 66 checks settled, session 1");
+    await progressed(item, { settled: 0, total: 0, session: 1 });
+    expect(await replyIn("qa")).toContain("nothing to check in a browser");
   });
 
   it("names no QA verdict before the first report", async () => {

@@ -121,6 +121,11 @@ merge:
 # mobile 390x844 with touch.
 qa:
   viewports: [desktop, mobile]
+  # The time zone of both browsers, which the specs' local times are in.
+  timezone: Europe/Budapest
+  # The tests that render the app (add-qa-skip-check). QA checks a scenario in the browser if one
+  # of them names it; a scenario only other tests name is covered by those.
+  browserTests: [app/web/test/**]
   # Run by the QA task before the session, never by the model. The credential is in ceh's SSM,
   # /ceh/targets/vocab/qa-login. {password} may appear only as a fill value, {username} as a
   # fill value or a wait's text; an element is named by role and name, or by label.
@@ -132,13 +137,20 @@ qa:
       - fill: { label: Password, value: "{password}" }
       - click: { role: button, name: Sign in }
       - wait: { origin: https://test.vocab.logtion.app, text: "{username}" }
-  # Files QA may upload, in qa-files/ beside this file (add-qa-files). The two Kindle databases
-  # are copies of vocab's anonymised fixtures, app/fixtures/ (its ADR 0005). None is named
+  # Files QA may upload, in qa-files/ beside this file (add-qa-files). A file with a fixture is a
+  # copy of that anonymised fixture of vocab's (its ADR 0005). kindle-one-more-lookup.db and
+  # kindle-rare-lookups.db are written by qa-files/make.ts (add-qa-skip-check). None is named
   # vocab.db: the image tests refuse that name anywhere, to keep the owner's original out.
   files:
     - name: kindle-older.db
       about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups"
+      fixture: app/fixtures/vocab-older.db
     - name: kindle.db
       about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more"
+      fixture: app/fixtures/vocab.db
+    - name: kindle-one-more-lookup.db
+      about: "kindle-older.db and exactly one lookup more: of its word stampede, in its book Your Money and Your Brain, on 1 June 2022"
+    - name: kindle-rare-lookups.db
+      about: "a small made-up vocab.db: 1 English book, 4 words and 5 lookups. The only lookup of gossamer has no sentence; the last lookup of thimble is at 2021-03-02T23:30:00Z and that of lantern at 2021-03-02T23:30:05Z"
     - name: not-a-database.db
       about: "a line of text, not a SQLite database: an invalid file"

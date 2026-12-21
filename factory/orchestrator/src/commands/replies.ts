@@ -6,6 +6,7 @@
  * reaches a reply.
  */
 import type { AuthMode, WorkItemRow } from "@ceh/factory-ledger";
+import type { QaProgressEvent } from "../qa-run.ts";
 import { KNOWN_VERBS, type Command, type KnownVerb } from "./parse.ts";
 
 /** How much of a command's first line a reply quotes. */
@@ -289,8 +290,8 @@ export interface StatusFigures {
   tasks: { done: number; total: number } | undefined;
   /** The review rounds so far, and the limit (add-reviewer). */
   reviewRounds: { done: number; limit: number };
-  /** The QA rounds so far, the limit, and the last accepted QA report's verdict (add-qa-explorer). */
-  qa: { rounds: number; limit: number; verdict: string | undefined };
+  /** The QA rounds so far, the limit, the verdict of the last QA run that ended (add-qa-explorer), and how far the current run is, in `qa` only (add-qa-skip-check). */
+  qa: { rounds: number; limit: number; verdict: string | undefined; progress: QaProgressEvent | undefined };
   /** The limit the last failed attempt stopped on, as `limitMessage` names it; undefined if it stopped on none (D9). */
   limit?: string | undefined;
   attempts: number;
@@ -314,6 +315,7 @@ export function statusReply(figures: StatusFigures | undefined): string {
     `- Tasks: ${tasks === undefined ? "no plan yet" : `${String(tasks.done)} of ${String(tasks.total)} tasks done`}`,
     `- Review: ${String(reviewRounds.done)} of ${String(reviewRounds.limit)} review rounds`,
     `- QA: ${String(qa.rounds)} of ${String(qa.limit)} QA rounds, ${qa.verdict === undefined ? "no QA report yet" : `last QA verdict: \`${qa.verdict}\``}`,
+    ...(qa.progress === undefined ? [] : [`- QA run: ${qaRunLine(qa.progress)}`]),
     ...(revisions === undefined ? [] : [`- Acceptance: ${String(revisions.done)} of ${String(revisions.limit)} revisions`]),
     ...(limit === undefined ? [] : [`- Last failure: ${limit}`]),
     ...(test === undefined ? [] : [`- Test: ${testLine(test)}`]),
@@ -323,6 +325,11 @@ export function statusReply(figures: StatusFigures | undefined): string {
     "",
     waitsFor(state),
   ].join("\n");
+}
+
+/** `41 of 66 checks settled, session 3`; a run with no browser scenario has no session. */
+function qaRunLine({ settled, total, session }: QaProgressEvent): string {
+  return total === 0 ? "nothing to check in a browser" : `${String(settled)} of ${String(total)} checks settled, session ${String(session)}`;
 }
 
 function testLine(test: NonNullable<StatusFigures["test"]>): string {

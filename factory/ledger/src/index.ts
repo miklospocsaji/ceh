@@ -31,6 +31,7 @@ export {
   IssueHasWorkItem,
   latestReview,
   listAttempts,
+  listAttemptTurns,
   listAttemptUsage,
   listComments,
   listMessages,

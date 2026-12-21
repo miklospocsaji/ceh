@@ -3,7 +3,9 @@
 # reports what a user can see. It never sees the diff or the code, and writes no file: its
 # screenshots are written by the browser servers into folders the QA task gives them.
 name: qa-explorer
-model: claude-sonnet-5-5
+# The owner's decision of 21 December 2026 (add-qa-skip-check, decision 16): Sonnet skipped scenarios
+# that a browser could check.
+model: claude-opus-5-5
 # Only in the QA container (ADR 0019): the browser runs agent-written JavaScript, without its own
 # sandbox, so it runs where there is nothing to steal but the model credential and a test login.
 runsIn: qa
@@ -51,6 +53,8 @@ skills: []
 # viewports need more than this, the fallback is one session per viewport (design.md, D9). Raised
 # from 60 by add-release-checks: M4's exit runs took about 50 and left one viewport partly unchecked.
 maxTurns: 100
-maxBudgetUsd: 1.5
+# Opus costs twice what Sonnet does per token, and earlier runs already ran short of $1.50. A session
+# that stops on its budget costs the run its batch, which is then split.
+maxBudgetUsd: 5
 resultSchema: qa-report
 authMode: subscription
