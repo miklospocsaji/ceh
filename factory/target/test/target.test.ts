@@ -126,7 +126,7 @@ describe("target config", () => {
   it("loads a budget per auth mode", async () => {
     const budgetUsd = { "api-key": 7.5, subscription: 30 };
     expect((await loadTarget("vocab", { root: await rootWith({ vocab: config({ budgetUsd }) }) })).budgetUsd).toEqual(budgetUsd);
-    expect((await loadTarget("vocab")).budgetUsd).toEqual({ "api-key": 5, subscription: 20 });
+    expect((await loadTarget("vocab")).budgetUsd).toEqual({ "api-key": 5, subscription: 50 });
   });
 
   it("Scenario: Contracts writable by a build role are refused", async () => {

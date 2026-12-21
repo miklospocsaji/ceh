@@ -37,7 +37,8 @@ writable:
 # /question; not enforced during a run before M6.
 budgetUsd:
   api-key: 5
-  subscription: 20
+  # 20 until 21 December 2026: issue #53 had passed it before its QA on Opus.
+  subscription: 50
 # Where the app runs (add-test-deploy; docs/m4-review-preview-qa-release.md, section 8). The
 # deployer takes the account, the region and the stacks from here, never from the assembly, and
 # refuses an assembly that names anything else. The URLs are literal: the worker never reads them

@@ -42,6 +42,8 @@ See `proposal.md` for the motivation and the evidence. A *check* here is one sce
 4. **A `blocker` or `major` finding counts as progress.** Otherwise a session that settles no check but finds a real defect would be a failed attempt, and decision 3 would lose the finding.
 
 5. **Batches are packed by first fit.** Each requirement's scenarios go whole into the first batch with room for them, and a requirement with more than 10 is cut into tens. #53 gets 4 batches: 6 and 4, 8, 7, and 8. `QA_BATCH_SCENARIOS = 10` is a constant in `qa-run.ts`. At the half check per turn that attempts 3 and 5 managed on Sonnet, 20 checks need about 40 to 50 of the 100 turns. Task 7.1 measures the rate again on Opus (decision 16).
+   - *Measured (task 7.1, 21 December 2026):* #53's first batch, 10 scenarios and 20 checks, run in the local QA image against `test` at `019d21d`. One Opus session settled all 20: 19 passes, and one skip as `other-viewport`. It took 159 seconds and 65 model responses with 94 tool calls. The size stays 10.
+   - The SDK reported 95 turns, which is the tool calls plus one, as in attempts 2 to 5. The cap of 100 seems to count responses instead: `add-qa-explorer`'s proof run reported more turns than its cap and was not stopped. If it did count tool calls, this batch would only just have fitted.
    - *Rejected:* filling every batch to 10 in order. It splits requirements, and each session would repeat their set-up.
 
 6. **What comes next:**
@@ -84,6 +86,7 @@ See `proposal.md` for the motivation and the evidence. A *check* here is one sce
 15. **One comment per run, within GitHub's 65,536 characters.** 66 checks now have notes. The table, the findings and the notes of failed, blocked and skipped checks come first. Notes on passes are cut first, then images of passes, and the comment says so.
 
 16. **The QA explorer runs Opus 5.5, with $5.00 a session.** This is the owner's decision of 21 December 2026: QA should be more capable. `qa-explorer.yaml` gets `model: claude-opus-5-5` and `maxBudgetUsd: 5`; `maxTurns` stays 100. Opus costs twice what Sonnet does per token ($4 and $20 per million input and output tokens, against $2 and $10). At $1.50, an Opus session would have half the room, earlier runs already ran short of budget, and decision 6 splits a batch after every budget stop. Cloud runs use the subscription (ADR 0006), so the budget limits an estimate and charges nothing. No spec names a role's model, so no delta changes.
+    - *Measured (task 7.1):* an estimated $1.42 for a full batch of 10, just above the $0.50 to $1.35 expected below, and well within the $5.00.
     - *Rejected:* keeping Sonnet and relying on this change's prompt and batches. They are still the main remedy, and the owner wants more capability on top of them.
     - *Rejected:* Opus only for a retried batch. That means two models in one run, costs and behaviour that are harder to compare, and more code.
 
@@ -94,10 +97,10 @@ See `proposal.md` for the motivation and the evidence. A *check* here is one sce
 - **The model skips too easily,** and a second skip is accepted. → The second session gets the note and is told to do what the WHEN says. The report and the acceptance comment name every one.
 - **A pass can still be wrong.** Nothing judges a note's wording. → The note and the screenshot are on the pull request, and the owner still approves.
 - **"Covered by tests" trusts a test's name.** A web test that mocks the API never proves the two work together. → Such a scenario has a browser test path, so it goes to the browser. Only API and infrastructure scenarios are left out.
-- **A run costs more.** #53 may have up to 8 sessions at the role's $5.00 cap, so $40 at worst. That is above `vocab`'s $20 per work item, which nothing enforces before M6. → Sonnet sessions have cost $0.26 to $0.67, so Opus sessions should cost about $0.50 to $1.35, and 4 or 5 sessions about $4 to $7. The report shows each one's cost.
+- **A run costs more.** #53 may have up to 8 sessions at the role's $5.00 cap, so $40 at worst. That is above the $20 per work item `vocab` had until 21 December 2026, which nothing enforces before M6. → Sonnet sessions have cost $0.26 to $0.67, so Opus sessions should cost about $0.50 to $1.35, and 4 or 5 sessions about $4 to $7. The report shows each one's cost.
   - In `subscription` mode, nothing is charged, but Opus sessions use up the plan's usage limits faster.
   - In `api-key` mode, one QA run can cost more than the $5 per work item.
-  - `/revise` and `/question` are refused once the estimated cost so far plus their session's budget passes $20. An expensive QA run can therefore leave the owner without them at acceptance. → Raise `vocab`'s `budgetUsd` if that happens; M6 revisits the budget.
+  - `/revise` and `/question` are refused once the estimated cost so far plus their session's budget passes the target's budget. An expensive QA run can therefore leave the owner without them at acceptance. → #53 had reached $20.16 before its new QA run, so the owner raised `vocab`'s `subscription` budget from $20 to $50 on 21 December 2026 (ADR 0015); M6 revisits the budget.
 - **`test` is held longer,** as sessions run one after another. → The four so far took 100 to 208 seconds each. Other work items wait, as today.
 - **Ten scenarios may be the wrong size.** → A turn cap halves the batch by itself, and the local run measures it before any deploy.
 - **Later sessions meet what a dead session left behind.** → As today: each works on entries of its own.

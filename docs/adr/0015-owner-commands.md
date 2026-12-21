@@ -1,6 +1,6 @@
 # 0015 Owner commands
 
-Status: accepted (2026-11-20; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 2 and 12; add-owner-commands); amended 2026-11-20 (`/revise` and `/question`, add-approval-feedback), 2026-11-26 (`/abort`, `/resume` and the closed issue, add-work-item-resume) and 2026-12-04 (the budget check per auth mode, add-cloud-subscription-auth)
+Status: accepted (2026-11-20; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 2 and 12; add-owner-commands); amended 2026-11-20 (`/revise` and `/question`, add-approval-feedback), 2026-11-26 (`/abort`, `/resume` and the closed issue, add-work-item-resume), 2026-12-04 (the budget check per auth mode, add-cloud-subscription-auth) and 2026-12-21 (a larger `subscription` budget)
 
 ## Context
 
@@ -93,3 +93,11 @@ Owner decisions of 3 and 4 December 2026 (add-cloud-subscription-auth; ADR 0006,
 - **`/revise` and `/question` are checked against the amount for the mode their session would run in:** `FACTORY_AUTH_MODE` if set, otherwise the author's `authMode`. It is the runner's own rule (`effectiveAuthMode`), so the check and the session cannot disagree. A refusal names the cost so far, the budget and the mode.
 - **The cost so far counts every attempt, whatever its mode.** After a switch to `api-key`, a work item that used $12 on the subscription is refused both commands. Counting per mode would need a new ledger query for a rare case.
 - **Session budgets doubled:** an answer has at most $0.60, and the proposal author and the architect $3.00 per attempt. Turn caps stay. Three Proposal attempts ($9) fit the subscription budget and not the `api-key` one, where a `/revise` is now refused once the work item has cost over $2.00. If `api-key` becomes the normal mode again, its budget needs another look.
+
+## Amendment 2026-12-21: a larger `subscription` budget
+
+Owner decision of 21 December 2026 (add-qa-skip-check). `vocab`'s `budgetUsd` rises from $20 to $50 in `subscription` mode, and stays $5 in `api-key` mode.
+
+- `vocab` #53 had an estimated cost of $20.16 before its new QA run, so `/revise` and `/question` would have been refused at its acceptance. A QA run on Opus adds about $5 to $6 for a change of that size.
+- The check itself does not change: only `/revise` and `/question` read the budget, and nothing stops a running work item before M6.
+- In `subscription` mode the amount is an estimate and charges nothing, but the sessions use up the plan's usage limits.

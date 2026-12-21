@@ -32,7 +32,8 @@ import { COMMANDS_INSTRUCTION } from "../src/summary.ts";
 import { CHANGE_FILES, createFakeRoleRunner, validResult, type FakeCall, type FakeStep } from "./fake-role-runner.ts";
 import { BOT, CHANGE, CHANGE_ID, git, ISSUE, metadata, planPaths, planStep, proposalStep, proposedWorkItem, remoteHead, SPEC, useWorkItemFixture } from "./work-item-fixture.ts";
 
-const TARGET = testTarget();
+// The budgets the scenarios name, whatever the real target's are.
+const TARGET = { ...testTarget(), budgetUsd: { "api-key": 5, subscription: 20 } };
 const OWNER = TARGET.owner;
 const TOKEN = "AQB8AAAAKgAAAAMAAAAAAAAAAeFirstToken";
 const TOKEN_2 = "AQB8AAAAKgAAAAMAAAAAAAAAAeSecondToken";
