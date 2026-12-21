@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-21
+goal: "Fix what QA's proof run on vocab #53 showed: a sign-in that loses what it types, a limit that
+  one bad sign-in nearly uses up, checks that can never settle, and QA data the explorer cannot see into"
+x-complexity: large
