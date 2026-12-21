@@ -43,7 +43,7 @@ See `proposal.md` for the motivation and the evidence. A *check* here is one sce
 
 5. **Batches are packed by first fit.** Each requirement's scenarios go whole into the first batch with room for them, and a requirement with more than 10 is cut into tens. #53 gets 4 batches: 6 and 4, 8, 7, and 8. `QA_BATCH_SCENARIOS = 10` is a constant in `qa-run.ts`. At the half check per turn that attempts 3 and 5 managed on Sonnet, 20 checks need about 40 to 50 of the 100 turns. Task 7.1 measures the rate again on Opus (decision 16).
    - *Measured (task 7.1, 21 December 2026):* #53's first batch, 10 scenarios and 20 checks, run in the local QA image against `test` at `019d21d`. One Opus session settled all 20: 19 passes, and one skip as `other-viewport`. It took 159 seconds and 65 model responses with 94 tool calls. The size stays 10.
-   - The SDK reported 95 turns, which is the tool calls plus one, as in attempts 2 to 5. The cap of 100 seems to count responses instead: `add-qa-explorer`'s proof run reported more turns than its cap and was not stopped. If it did count tool calls, this batch would only just have fitted.
+   - The SDK reported 95 turns, which is the tool calls plus one, as in attempts 2 to 5. The cap of 100 does not count those: three sessions of the proof run below reported 110 to 125 and were not stopped.
    - *Rejected:* filling every batch to 10 in order. It splits requirements, and each session would repeat their set-up.
 
 6. **What comes next:**
@@ -112,3 +112,30 @@ See `proposal.md` for the motivation and the evidence. A *check* here is one sce
 3. Deploy with nothing running or paused. #53 may stay stopped in `qa`: its old reports and inputs are ignored, its `/resume` enters at Review, and the next QA attempt is number 6.
 4. No ledger migration, and no change to the state machine, task definitions, IAM, secrets or `vocab`. The diff should show new images only.
 5. Rollback: deploy the previous commit with no work item in `qa` or `awaiting-acceptance`, and none escalated on a QA report. The old code cannot read the new results.
+
+## Proof run (task 7.3)
+
+`vocab` #53 (pull request #54), resumed on 21 December 2026 at 19:37 CET. Review, the `test` deploy and its template check passed. QA ran from 19:43 to 20:07 on commit `9780811` and ended `clean`, and the work item awaits acceptance. The old-format reports and inputs of attempts 1 to 5 did no harm.
+
+| Attempt | Scenarios | Settled after it (of 66) | Reported turns | Estimated cost |
+| --- | --- | --- | --- | --- |
+| 6 | 10 | 20 | 110 | $1.54 |
+| 7 | 8 | 34 | 92 | $1.36 |
+| 8 | 7 | 48 | 111 | $1.18 |
+| 9 | 8 | 48 | none: the sign-in failed | $0 |
+| 10 | 8 | 62 | 125 | $2.18 |
+| 11 | 2 | 64 | 81 | $0.88 |
+| 12 | 1 | 66 | 43 | $0.45 |
+
+Six sessions cost an estimated $7.59, and the work item stands at $27.91.
+
+- **Coverage:** 31 of 33 browser scenarios checked, 26 more covered by tests. The report on the pull request and the acceptance comment say the same. The screenshots were compared with the results and agree.
+- **The nine scenarios no session had passed:** eight passed on both viewports. "Stem differing only in case is not shown" was skipped twice, since no QA file holds the word "Rocky".
+- **Also skipped twice:** "Upload on the page shows the same messages". The result messages matched, but the browser tool returns only once the API has answered, so "Uploading…" is never seen.
+- **Findings:** 7, all minor.
+
+Left for later:
+- **The sign-in can lose what it types.** In attempt 9 the email field was empty when the form was sent, though the password was there. The likely cause is that the page was still loading. The sign-in should check each field after filling it.
+- **Two failed sign-ins end a run,** a limit from when a run had one session. With 5 to 8, two in a row would fit better.
+- **`unchecked` never settles.** Attempt 10 called "Uploading…" `unchecked`, and only a change to `skipped` in the next two sessions let the run end. The prompt should say that a state too brief for the browser tools is `cannot-arrange`.
+- **A QA file with the word "Rocky" and the stem "rocky".**
