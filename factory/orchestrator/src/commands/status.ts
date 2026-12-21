@@ -3,14 +3,15 @@
  * only. No Step Functions call, so it answers the same in the cloud and locally. With add-reviewer
  * it names the review rounds, and the limit the last failed attempt stopped on, if it did: the
  * role is loaded by name for its limits (D9). With add-qa-explorer it names the QA rounds and the
- * last QA report's verdict. With add-acceptance-release it names the acceptance revisions, the
+ * verdict of the last QA run that ended, and with add-qa-skip-check how far the current one is, from
+ * the event each session records as it opens. With add-acceptance-release it names the acceptance revisions, the
  * release step (recorded as an event by each Release state) and, once released, the production
  * commit.
  */
 import { environmentStatus, heldEnvironment, listAttempts, listComments, listTasks, workItemCost, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import { limitMessage, loadRole, questionRole } from "@ceh/factory-roles";
 import type { HandlerContext } from "../handler.ts";
-import { MAX_QA_ROUNDS, QA, QA_ROLE } from "../qa-run.ts";
+import { currentQaProgress, lastQaRun, MAX_QA_ROUNDS } from "../qa-run.ts";
 import { MAX_REVIEW_ROUNDS } from "../review.ts";
 import { MAX_REVISIONS } from "../feedback.ts";
 import { describeReleaseStep, latestReleaseStep } from "../release-step.ts";
@@ -50,7 +51,7 @@ export async function statusFigures(ctx: Pick<HandlerContext, "db" | "target">, 
     step,
     tasks: tasks.length === 0 ? undefined : { done: tasks.filter((task) => task.status === "done").length, total: tasks.length },
     reviewRounds: { done: workItem.reviewRounds, limit: MAX_REVIEW_ROUNDS },
-    qa: { rounds: workItem.qaRounds, limit: MAX_QA_ROUNDS, verdict: lastQaVerdict(attempts) },
+    qa: { rounds: workItem.qaRounds, limit: MAX_QA_ROUNDS, verdict: lastQaRun(attempts)?.verdict, progress: await currentQaProgress(ctx.db, workItem, attempts) },
     limit: await lastLimit(ctx, attempts),
     attempts: attempts.length,
     costUsd,
@@ -70,12 +71,6 @@ async function acceptanceFigures(ctx: Pick<HandlerContext, "db" | "target">, wor
   const deployed = attempts.filter((attempt) => attempt.state === "releasing" && attempt.role === "deploy" && attempt.outcome === "succeeded").at(-1)?.result as { commit?: unknown } | null | undefined;
   const commit = typeof deployed?.commit === "string" ? deployed.commit : undefined;
   return commit === undefined ? revisions : { ...revisions, production: { web: ctx.target.environments.prod.web, commit } };
-}
-
-/** The verdict of the work item's last accepted QA report; undefined before one. */
-function lastQaVerdict(attempts: readonly AttemptRow[]): string | undefined {
-  const report = attempts.filter((attempt) => attempt.state === QA && attempt.role === QA_ROLE && attempt.outcome === "succeeded").at(-1)?.result as { verdict?: unknown } | null | undefined;
-  return typeof report?.verdict === "string" ? report.verdict : undefined;
 }
 
 /** Whether the work item holds `test` or waits for it; nothing for one that does neither. */

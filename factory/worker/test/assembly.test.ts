@@ -5,11 +5,15 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { testTarget } from "@ceh/factory-target/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ALLOWED_ARTIFACT_TYPES, checkAssembly, unpackAssembly, type AssemblyCheck, type AssemblyEnvironment } from "../src/assembly.ts";
 
 const FIXTURE = join(import.meta.dirname, "fixtures/vocab-assembly");
-const VOCAB: AssemblyEnvironment = { account: "100159507559", region: "eu-central-1", stacks: ["VocabApp-test"] };
+const TEMPLATES = join(import.meta.dirname, "fixtures/vocab-templates");
+const { account, region, resourceTypes, test, prod } = testTarget().environments;
+const VOCAB: AssemblyEnvironment = { account, region, resourceTypes, stacks: test.stacks, parameters: test.parameters };
+const PROD: AssemblyEnvironment = { account, region, resourceTypes, stacks: prod.stacks, parameters: prod.parameters };
 const ASSETS = "VocabApp-test.assets.json";
 
 let tmp: string;
@@ -224,6 +228,48 @@ describe("checkAssembly", () => {
     expect(refused(await checkAssembly(dir, VOCAB)).rule).toBe("manifest");
     writeFileSync(join(dir, "manifest.json"), "{");
     expect(refused(await checkAssembly(dir, VOCAB)).rule).toBe("manifest");
+  });
+});
+
+describe("the templates (add-release-checks)", () => {
+  const TEMPLATE = "VocabApp-test.template.json";
+
+  /** Makes the copy the assembly of one environment, with vocab's real template for it. */
+  function useTemplate(name: "test" | "prod"): void {
+    const stack = `VocabApp-${name}`;
+    for (const file of ["manifest.json", ASSETS]) writeFileSync(join(dir, file.replace("VocabApp-test", stack)), readFileSync(join(dir, file), "utf8").replaceAll("VocabApp-test", stack));
+    writeFileSync(join(dir, `${stack}.metadata.json`), "{}");
+    cpSync(join(TEMPLATES, `${stack}.template.json`), join(dir, `${stack}.template.json`));
+  }
+
+  it("Scenario: vocab's templates pass", async () => {
+    useTemplate("test");
+    expect(await checkAssembly(dir, VOCAB)).toEqual({ ok: true, stacks: ["VocabApp-test"] });
+    useTemplate("prod");
+    expect(await checkAssembly(dir, PROD)).toEqual({ ok: true, stacks: ["VocabApp-prod"] });
+  });
+
+  it("refuses a template that breaks a rule, naming the stack, the rule and the resource", async () => {
+    useTemplate("test");
+    const template = readJson(TEMPLATE);
+    (template["Resources"] as Json)["Intruder"] = { Type: "AWS::IAM::User" };
+    writeJson(TEMPLATE, template);
+
+    const check = refused(await checkAssembly(dir, VOCAB));
+    expect(check.rule).toBe("resource-type");
+    expect(check.detail).toContain("VocabApp-test");
+    expect(check.detail).toContain("Intruder");
+  });
+
+  it("checks against the deployed environment's parameters", async () => {
+    useTemplate("test");
+    const check = refused(await checkAssembly(dir, { ...VOCAB, parameters: prod.parameters }));
+    expect(check).toMatchObject({ rule: "parameter", detail: expect.stringContaining("/vocab/base/test/database-secret-arn") as string });
+  });
+
+  it("refuses a template that is not JSON", async () => {
+    writeFileSync(join(dir, TEMPLATE), "Resources: {}");
+    expect(refused(await checkAssembly(dir, VOCAB))).toMatchObject({ rule: "manifest", detail: expect.stringContaining(TEMPLATE) as string });
   });
 });
 

@@ -169,7 +169,7 @@ describe("commands at acceptance, in Release and after it (task 7.1)", { timeout
   it("Scenario: Status at acceptance", async () => {
     const workItem = await awaitingAcceptance();
     await revisedOnce(workItem);
-    await f.db.pool.query("INSERT INTO attempts (work_item_id, state, role, n, outcome, result, ended_at) VALUES ($1, 'qa', 'qa-explorer', 1, 'succeeded', $2, now())", [workItem.id, JSON.stringify({ verdict: "clean" })]);
+    await f.db.pool.query("INSERT INTO attempts (work_item_id, state, role, n, outcome, result, ended_at) VALUES ($1, 'qa', 'qa-explorer', 1, 'succeeded', $2, now())", [workItem.id, JSON.stringify({ commit: "a".repeat(40), checks: [], covered: ["Thing is shown"], untested: [], findings: [] })]);
 
     await command("/status");
 

@@ -1,0 +1,2346 @@
+{
+ "Parameters": {
+  "SsmParameterValuevocabbasehostedzoneidC96584B6F00A464EAD1953AFF4B05118Parameter": {
+   "Type": "AWS::SSM::Parameter::Value<String>",
+   "Default": "/vocab/base/hosted-zone-id"
+  },
+  "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter": {
+   "Type": "AWS::SSM::Parameter::Value<String>",
+   "Default": "/vocab/base/cluster-arn"
+  },
+  "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter": {
+   "Type": "AWS::SSM::Parameter::Value<String>",
+   "Default": "/vocab/base/test/database-secret-arn"
+  },
+  "SsmParameterValuevocabbaseapicertificatearnC96584B6F00A464EAD1953AFF4B05118Parameter": {
+   "Type": "AWS::SSM::Parameter::Value<String>",
+   "Default": "/vocab/base/api-certificate-arn"
+  },
+  "BootstrapVersion": {
+   "Type": "AWS::SSM::Parameter::Value<String>",
+   "Default": "/cdk-bootstrap/hnb659fds/version",
+   "Description": "Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]"
+  }
+ },
+ "Resources": {
+  "AuthPool693BB957": {
+   "Type": "AWS::Cognito::UserPool",
+   "Properties": {
+    "AccountRecoverySetting": {
+     "RecoveryMechanisms": [
+      {
+       "Name": "verified_email",
+       "Priority": 1
+      }
+     ]
+    },
+    "AdminCreateUserConfig": {
+     "AllowAdminCreateUserOnly": true
+    },
+    "AutoVerifiedAttributes": [
+     "email"
+    ],
+    "DeletionProtection": "INACTIVE",
+    "EmailVerificationMessage": "The verification code to your new account is {####}",
+    "EmailVerificationSubject": "Verify your new account",
+    "SmsVerificationMessage": "The verification code to your new account is {####}",
+    "UserPoolTier": "ESSENTIALS",
+    "UsernameAttributes": [
+     "email"
+    ],
+    "VerificationMessageTemplate": {
+     "DefaultEmailOption": "CONFIRM_WITH_CODE",
+     "EmailMessage": "The verification code to your new account is {####}",
+     "EmailSubject": "Verify your new account",
+     "SmsMessage": "The verification code to your new account is {####}"
+    }
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Auth/Pool/Resource"
+   }
+  },
+  "AuthPoolDomainAA39D4C7": {
+   "Type": "AWS::Cognito::UserPoolDomain",
+   "Properties": {
+    "Domain": "vocab-test",
+    "ManagedLoginVersion": 2,
+    "UserPoolId": {
+     "Ref": "AuthPool693BB957"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Auth/Pool/Domain/Resource"
+   }
+  },
+  "AuthPoolClient77C12006": {
+   "Type": "AWS::Cognito::UserPoolClient",
+   "Properties": {
+    "AllowedOAuthFlows": [
+     "code"
+    ],
+    "AllowedOAuthFlowsUserPoolClient": true,
+    "AllowedOAuthScopes": [
+     "openid",
+     "email"
+    ],
+    "CallbackURLs": [
+     "https://test.vocab.logtion.app"
+    ],
+    "GenerateSecret": false,
+    "LogoutURLs": [
+     "https://test.vocab.logtion.app"
+    ],
+    "PreventUserExistenceErrors": "ENABLED",
+    "SupportedIdentityProviders": [
+     "COGNITO"
+    ],
+    "UserPoolId": {
+     "Ref": "AuthPool693BB957"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Auth/Pool/Client/Resource"
+   }
+  },
+  "AuthBranding34BB87FD": {
+   "Type": "AWS::Cognito::ManagedLoginBranding",
+   "Properties": {
+    "ClientId": {
+     "Ref": "AuthPoolClient77C12006"
+    },
+    "UseCognitoProvidedValues": true,
+    "UserPoolId": {
+     "Ref": "AuthPool693BB957"
+    }
+   },
+   "DependsOn": [
+    "AuthPoolDomainAA39D4C7"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Auth/Branding"
+   }
+  },
+  "WebBucketE51352C0": {
+   "Type": "AWS::S3::Bucket",
+   "Properties": {
+    "BucketEncryption": {
+     "ServerSideEncryptionConfiguration": [
+      {
+       "ServerSideEncryptionByDefault": {
+        "SSEAlgorithm": "AES256"
+       }
+      }
+     ]
+    },
+    "PublicAccessBlockConfiguration": {
+     "BlockPublicAcls": true,
+     "BlockPublicPolicy": true,
+     "IgnorePublicAcls": true,
+     "RestrictPublicBuckets": true
+    },
+    "Tags": [
+     {
+      "Key": "aws-cdk:auto-delete-objects",
+      "Value": "true"
+     },
+     {
+      "Key": "aws-cdk:cr-owned:257032b7",
+      "Value": "true"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/Bucket/Resource"
+   }
+  },
+  "WebBucketPolicy86AC1D44": {
+   "Type": "AWS::S3::BucketPolicy",
+   "Properties": {
+    "Bucket": {
+     "Ref": "WebBucketE51352C0"
+    },
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "s3:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "WebBucketE51352C0",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "WebBucketE51352C0",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "s3:PutBucketPolicy",
+        "s3:GetBucket*",
+        "s3:List*",
+        "s3:DeleteObject*"
+       ],
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": {
+         "Fn::GetAtt": [
+          "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092",
+          "Arn"
+         ]
+        }
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "WebBucketE51352C0",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "WebBucketE51352C0",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "s3:GetObject",
+       "Condition": {
+        "StringEquals": {
+         "AWS:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":cloudfront::",
+            {
+             "Ref": "AWS::AccountId"
+            },
+            ":distribution/",
+            {
+             "Ref": "WebDistributionCF3E234B"
+            }
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "cloudfront.amazonaws.com"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "WebBucketE51352C0",
+            "Arn"
+           ]
+          },
+          "/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/Bucket/Policy/Resource"
+   }
+  },
+  "WebBucketAutoDeleteObjectsCustomResource7321A185": {
+   "Type": "Custom::S3AutoDeleteObjects",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F",
+      "Arn"
+     ]
+    },
+    "BucketName": {
+     "Ref": "WebBucketE51352C0"
+    }
+   },
+   "DependsOn": [
+    "WebBucketPolicy86AC1D44"
+   ],
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/Bucket/AutoDeleteObjectsCustomResource/Default"
+   }
+  },
+  "WebDistributionOrigin1S3OriginAccessControl4C02D402": {
+   "Type": "AWS::CloudFront::OriginAccessControl",
+   "Properties": {
+    "OriginAccessControlConfig": {
+     "Name": "VocabApptestWebDistributionOrigin1S3OriginAccessControl220F0ED9",
+     "OriginAccessControlOriginType": "s3",
+     "SigningBehavior": "always",
+     "SigningProtocol": "sigv4"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/Distribution/Origin1/S3OriginAccessControl/Resource"
+   }
+  },
+  "WebDistributionCF3E234B": {
+   "Type": "AWS::CloudFront::Distribution",
+   "Properties": {
+    "DistributionConfig": {
+     "Aliases": [
+      "test.vocab.logtion.app"
+     ],
+     "CustomErrorResponses": [
+      {
+       "ErrorCode": 403,
+       "ResponseCode": 200,
+       "ResponsePagePath": "/index.html"
+      },
+      {
+       "ErrorCode": 404,
+       "ResponseCode": 200,
+       "ResponsePagePath": "/index.html"
+      }
+     ],
+     "DefaultCacheBehavior": {
+      "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6",
+      "Compress": true,
+      "TargetOriginId": "VocabApptestWebDistributionOrigin181D8C563",
+      "ViewerProtocolPolicy": "https-only"
+     },
+     "DefaultRootObject": "index.html",
+     "Enabled": true,
+     "HttpVersion": "http2",
+     "IPV6Enabled": true,
+     "Origins": [
+      {
+       "DomainName": {
+        "Fn::GetAtt": [
+         "WebBucketE51352C0",
+         "RegionalDomainName"
+        ]
+       },
+       "Id": "VocabApptestWebDistributionOrigin181D8C563",
+       "OriginAccessControlId": {
+        "Fn::GetAtt": [
+         "WebDistributionOrigin1S3OriginAccessControl4C02D402",
+         "Id"
+        ]
+       },
+       "S3OriginConfig": {
+        "OriginAccessIdentity": ""
+       }
+      }
+     ],
+     "PriceClass": "PriceClass_100",
+     "ViewerCertificate": {
+      "AcmCertificateArn": "arn:aws:acm:us-east-1:100159507559:certificate/e1ae7504-651c-4e91-ac5e-57bddf86745a",
+      "MinimumProtocolVersion": "TLSv1.2_2021",
+      "SslSupportMethod": "sni-only"
+     }
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/Distribution/Resource"
+   }
+  },
+  "WebDeploymentAwsCliLayer4B746EA5": {
+   "Type": "AWS::Lambda::LayerVersion",
+   "Properties": {
+    "Content": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "98f62bef9320f8c0a0a7be21d7c746f069131f196f51ffe3008a6bb730b368ec.zip"
+    },
+    "Description": "/opt/awscli/aws"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/Deployment/AwsCliLayer/Resource",
+    "aws:asset:path": "asset.98f62bef9320f8c0a0a7be21d7c746f069131f196f51ffe3008a6bb730b368ec.zip",
+    "aws:asset:is-bundled": false,
+    "aws:asset:property": "Content"
+   }
+  },
+  "WebDeploymentCustomResource2C19AB5F": {
+   "Type": "Custom::CDKBucketDeployment",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536",
+      "Arn"
+     ]
+    },
+    "SourceBucketNames": [
+     "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "cdk-hnb659fds-assets-100159507559-eu-central-1"
+    ],
+    "SourceObjectKeys": [
+     "b485419e1f1112e24b5b2b1d81f8e262e01d62eea8e34c8f04a6fd064b43a21d.zip",
+     "34b2b6bbd7a051300fa2e33e9bf35c268c1be58e01faebad08522b45f8cfae59.zip"
+    ],
+    "SourceMarkers": [
+     {},
+     {
+      "<<marker:0xbaba:0>>": {
+       "Fn::Join": [
+        "",
+        [
+         "\"",
+         {
+          "Fn::GetAtt": [
+           "AuthPool693BB957",
+           "ProviderURL"
+          ]
+         },
+         "\""
+        ]
+       ]
+      },
+      "<<marker:0xbaba:1>>": {
+       "Fn::Join": [
+        "",
+        [
+         "\"",
+         {
+          "Ref": "AuthPoolClient77C12006"
+         },
+         "\""
+        ]
+       ]
+      },
+      "<<marker:0xbaba:2>>": {
+       "Fn::Join": [
+        "",
+        [
+         "\"",
+         {
+          "Ref": "AuthPoolDomainAA39D4C7"
+         },
+         ".auth.eu-central-1.amazoncognito.com\""
+        ]
+       ]
+      }
+     }
+    ],
+    "SourceMarkersConfig": [
+     {},
+     {}
+    ],
+    "DestinationBucketName": {
+     "Ref": "WebBucketE51352C0"
+    },
+    "WaitForDistributionInvalidation": true,
+    "Prune": true,
+    "DistributionId": {
+     "Ref": "WebDistributionCF3E234B"
+    },
+    "DistributionPaths": [
+     "/*"
+    ],
+    "OutputObjectKeys": true
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/Deployment/CustomResource/Default"
+   }
+  },
+  "WebAliasA47D66DAA": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "WebDistributionCF3E234B",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "SsmParameterValuevocabbasehostedzoneidC96584B6F00A464EAD1953AFF4B05118Parameter"
+    },
+    "Name": "test.vocab.logtion.app.",
+    "Type": "A"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/AliasA/Resource"
+   }
+  },
+  "WebAliasAaaaEFCAF084": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "WebDistributionCF3E234B",
+       "DomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::FindInMap": [
+       "AWSCloudFrontPartitionHostedZoneIdMap",
+       {
+        "Ref": "AWS::Partition"
+       },
+       "zoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "SsmParameterValuevocabbasehostedzoneidC96584B6F00A464EAD1953AFF4B05118Parameter"
+    },
+    "Name": "test.vocab.logtion.app.",
+    "Type": "AAAA"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Web/AliasAaaa/Resource"
+   }
+  },
+  "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ]
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Custom::S3AutoDeleteObjectsCustomResourceProvider/Role"
+   }
+  },
+  "CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "faa95a81ae7d7373f3e1f242268f904eb748d8d0fdd306e8a6fe515a1905a7d6.zip"
+    },
+    "Timeout": 900,
+    "MemorySize": 128,
+    "Handler": "index.handler",
+    "Role": {
+     "Fn::GetAtt": [
+      "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Description": {
+     "Fn::Join": [
+      "",
+      [
+       "Lambda function for auto-deleting objects in ",
+       {
+        "Ref": "WebBucketE51352C0"
+       },
+       " S3 bucket."
+      ]
+     ]
+    }
+   },
+   "DependsOn": [
+    "CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Custom::S3AutoDeleteObjectsCustomResourceProvider/Handler",
+    "aws:asset:path": "asset.faa95a81ae7d7373f3e1f242268f904eb748d8d0fdd306e8a6fe515a1905a7d6",
+    "aws:asset:property": "Code"
+   }
+  },
+  "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Custom::CDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C/ServiceRole/Resource"
+   }
+  },
+  "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "s3:GetObject*",
+        "s3:GetBucket*",
+        "s3:List*"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::Join": [
+          "",
+          [
+           "arn:",
+           {
+            "Ref": "AWS::Partition"
+           },
+           ":s3:::cdk-hnb659fds-assets-100159507559-eu-central-1"
+          ]
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           "arn:",
+           {
+            "Ref": "AWS::Partition"
+           },
+           ":s3:::cdk-hnb659fds-assets-100159507559-eu-central-1/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "s3:GetObject*",
+        "s3:GetBucket*",
+        "s3:List*",
+        "s3:DeleteObject*",
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+        "s3:Abort*"
+       ],
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "WebBucketE51352C0",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "WebBucketE51352C0",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "cloudfront:GetInvalidation",
+        "cloudfront:CreateInvalidation"
+       ],
+       "Effect": "Allow",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF",
+    "Roles": [
+     {
+      "Ref": "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Custom::CDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C/ServiceRole/DefaultPolicy/Resource"
+   }
+  },
+  "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Architectures": [
+     "arm64"
+    ],
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "35328da138f26fbd9160297abc9a2522d93dbf75878cd5114a9c050419fc1ce0.zip"
+    },
+    "Environment": {
+     "Variables": {
+      "AWS_CA_BUNDLE": "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
+     }
+    },
+    "Handler": "index.handler",
+    "Layers": [
+     {
+      "Ref": "WebDeploymentAwsCliLayer4B746EA5"
+     }
+    ],
+    "MemorySize": 1024,
+    "Role": {
+     "Fn::GetAtt": [
+      "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265",
+      "Arn"
+     ]
+    },
+    "Runtime": "python3.13",
+    "Timeout": 900
+   },
+   "DependsOn": [
+    "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF",
+    "CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Custom::CDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C/Resource",
+    "aws:asset:path": "asset.35328da138f26fbd9160297abc9a2522d93dbf75878cd5114a9c050419fc1ce0",
+    "aws:asset:is-bundled": false,
+    "aws:asset:property": "Code"
+   }
+  },
+  "ApiDomain95042711": {
+   "Type": "AWS::ApiGatewayV2::DomainName",
+   "Properties": {
+    "DomainName": "api.test.vocab.logtion.app",
+    "DomainNameConfigurations": [
+     {
+      "CertificateArn": {
+       "Ref": "SsmParameterValuevocabbaseapicertificatearnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "EndpointType": "REGIONAL"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/Domain/Resource"
+   }
+  },
+  "ApiHttpApi4C294DC0": {
+   "Type": "AWS::ApiGatewayV2::Api",
+   "Properties": {
+    "CorsConfiguration": {
+     "AllowHeaders": [
+      "authorization",
+      "content-type"
+     ],
+     "AllowMethods": [
+      "*"
+     ],
+     "AllowOrigins": [
+      "https://test.vocab.logtion.app"
+     ],
+     "MaxAge": 3600
+    },
+    "Description": "Kindle Vocab API (api.test.vocab.logtion.app)",
+    "Name": "HttpApi",
+    "ProtocolType": "HTTP"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/Resource"
+   }
+  },
+  "ApiHttpApiGEThealthHealth3EB31ECF": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "ApiHealthFunction73BAB935",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--health/Health/Resource"
+   }
+  },
+  "ApiHttpApiGEThealthHealthPermission114D41B1": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ApiHealthFunction73BAB935",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:eu-central-1:100159507559:",
+       {
+        "Ref": "ApiHttpApi4C294DC0"
+       },
+       "/*/*/health"
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--health/Health-Permission"
+   }
+  },
+  "ApiHttpApiGEThealth60A18DF0": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizationType": "NONE",
+    "RouteKey": "GET /health",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ApiHttpApiGEThealthHealth3EB31ECF"
+       }
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--health/Resource"
+   }
+  },
+  "ApiHttpApiGETmeMeF83878C1": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "ApiMeFunction90B0E4F7",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--me/Me/Resource"
+   }
+  },
+  "ApiHttpApiGETmeMePermission74C29A91": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ApiMeFunction90B0E4F7",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:eu-central-1:100159507559:",
+       {
+        "Ref": "ApiHttpApi4C294DC0"
+       },
+       "/*/*/me"
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--me/Me-Permission"
+   }
+  },
+  "ApiHttpApiGETme4BEB0723": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "ApiHttpApiJwt1E5191D2"
+    },
+    "RouteKey": "GET /me",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ApiHttpApiGETmeMeF83878C1"
+       }
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--me/Resource"
+   }
+  },
+  "ApiHttpApiJwt1E5191D2": {
+   "Type": "AWS::ApiGatewayV2::Authorizer",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizerType": "JWT",
+    "IdentitySource": [
+     "$request.header.Authorization"
+    ],
+    "JwtConfiguration": {
+     "Audience": [
+      {
+       "Ref": "AuthPoolClient77C12006"
+      }
+     ],
+     "Issuer": {
+      "Fn::GetAtt": [
+       "AuthPool693BB957",
+       "ProviderURL"
+      ]
+     }
+    },
+    "Name": "Jwt"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/Jwt/Resource"
+   }
+  },
+  "ApiHttpApiGETtrajectoriesTrajectories4B3BF57B": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "ApiTrajectoriesFunction7F0FD992",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--trajectories/Trajectories/Resource"
+   }
+  },
+  "ApiHttpApiGETtrajectoriesTrajectoriesPermissionA6EA9AD2": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ApiTrajectoriesFunction7F0FD992",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:eu-central-1:100159507559:",
+       {
+        "Ref": "ApiHttpApi4C294DC0"
+       },
+       "/*/*/trajectories"
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--trajectories/Trajectories-Permission"
+   }
+  },
+  "ApiHttpApiGETtrajectoriesD2B5CF22": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "ApiHttpApiJwt1E5191D2"
+    },
+    "RouteKey": "GET /trajectories",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ApiHttpApiGETtrajectoriesTrajectories4B3BF57B"
+       }
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/GET--trajectories/Resource"
+   }
+  },
+  "ApiHttpApiPOSTtrajectoriesTrajectoriesPermissionFBB90467": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ApiTrajectoriesFunction7F0FD992",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:eu-central-1:100159507559:",
+       {
+        "Ref": "ApiHttpApi4C294DC0"
+       },
+       "/*/*/trajectories"
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/POST--trajectories/Trajectories-Permission"
+   }
+  },
+  "ApiHttpApiPOSTtrajectories13CBEBD0": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "ApiHttpApiJwt1E5191D2"
+    },
+    "RouteKey": "POST /trajectories",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ApiHttpApiGETtrajectoriesTrajectories4B3BF57B"
+       }
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/POST--trajectories/Resource"
+   }
+  },
+  "ApiHttpApiPATCHtrajectoriesidTrajectoriesPermissionD3CB59B2": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ApiTrajectoriesFunction7F0FD992",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:eu-central-1:100159507559:",
+       {
+        "Ref": "ApiHttpApi4C294DC0"
+       },
+       "/*/*/trajectories/{id}"
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/PATCH--trajectories--{id}/Trajectories-Permission"
+   }
+  },
+  "ApiHttpApiPATCHtrajectoriesid0E52DE3D": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "ApiHttpApiJwt1E5191D2"
+    },
+    "RouteKey": "PATCH /trajectories/{id}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ApiHttpApiGETtrajectoriesTrajectories4B3BF57B"
+       }
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/PATCH--trajectories--{id}/Resource"
+   }
+  },
+  "ApiHttpApiDELETEtrajectoriesidTrajectoriesPermission222BAAB9": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ApiTrajectoriesFunction7F0FD992",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:eu-central-1:100159507559:",
+       {
+        "Ref": "ApiHttpApi4C294DC0"
+       },
+       "/*/*/trajectories/{id}"
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/DELETE--trajectories--{id}/Trajectories-Permission"
+   }
+  },
+  "ApiHttpApiDELETEtrajectoriesid62C05D6A": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "ApiHttpApiJwt1E5191D2"
+    },
+    "RouteKey": "DELETE /trajectories/{id}",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ApiHttpApiGETtrajectoriesTrajectories4B3BF57B"
+       }
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/DELETE--trajectories--{id}/Resource"
+   }
+  },
+  "ApiHttpApiPOSTtrajectoriesiduploadsUploadsD222D80C": {
+   "Type": "AWS::ApiGatewayV2::Integration",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "IntegrationType": "AWS_PROXY",
+    "IntegrationUri": {
+     "Fn::GetAtt": [
+      "ApiUploadsFunction3E5F3F54",
+      "Arn"
+     ]
+    },
+    "PayloadFormatVersion": "2.0"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/POST--trajectories--{id}--uploads/Uploads/Resource"
+   }
+  },
+  "ApiHttpApiPOSTtrajectoriesiduploadsUploadsPermissionA308F6A6": {
+   "Type": "AWS::Lambda::Permission",
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Fn::GetAtt": [
+      "ApiUploadsFunction3E5F3F54",
+      "Arn"
+     ]
+    },
+    "Principal": "apigateway.amazonaws.com",
+    "SourceArn": {
+     "Fn::Join": [
+      "",
+      [
+       "arn:",
+       {
+        "Ref": "AWS::Partition"
+       },
+       ":execute-api:eu-central-1:100159507559:",
+       {
+        "Ref": "ApiHttpApi4C294DC0"
+       },
+       "/*/*/trajectories/{id}/uploads"
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/POST--trajectories--{id}--uploads/Uploads-Permission"
+   }
+  },
+  "ApiHttpApiPOSTtrajectoriesiduploads44FEA013": {
+   "Type": "AWS::ApiGatewayV2::Route",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AuthorizationType": "JWT",
+    "AuthorizerId": {
+     "Ref": "ApiHttpApiJwt1E5191D2"
+    },
+    "RouteKey": "POST /trajectories/{id}/uploads",
+    "Target": {
+     "Fn::Join": [
+      "",
+      [
+       "integrations/",
+       {
+        "Ref": "ApiHttpApiPOSTtrajectoriesiduploadsUploadsD222D80C"
+       }
+      ]
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HttpApi/POST--trajectories--{id}--uploads/Resource"
+   }
+  },
+  "ApiDefaultStage189A7074": {
+   "Type": "AWS::ApiGatewayV2::Stage",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "AutoDeploy": true,
+    "DefaultRouteSettings": {
+     "ThrottlingBurstLimit": 40,
+     "ThrottlingRateLimit": 20
+    },
+    "StageName": "$default"
+   },
+   "DependsOn": [
+    "ApiDomain95042711"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/DefaultStage/Resource"
+   }
+  },
+  "ApiDefaultStageVocabApptestApiDomainundefinedE9E17FC9": {
+   "Type": "AWS::ApiGatewayV2::ApiMapping",
+   "Properties": {
+    "ApiId": {
+     "Ref": "ApiHttpApi4C294DC0"
+    },
+    "DomainName": {
+     "Ref": "ApiDomain95042711"
+    },
+    "Stage": "$default"
+   },
+   "DependsOn": [
+    "ApiDefaultStage189A7074",
+    "ApiDomain95042711"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/DefaultStage/VocabApp-test--Api--Domainundefined/Resource"
+   }
+  },
+  "ApiHealthFunctionLogsACA12A3D": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "RetentionInDays": 30
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HealthFunctionLogs/Resource"
+   }
+  },
+  "ApiHealthFunctionServiceRole397A2AEE": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HealthFunction/ServiceRole/Resource"
+   }
+  },
+  "ApiHealthFunctionServiceRoleDefaultPolicy5183E1EC": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "rds-data:ExecuteStatement",
+        "rds-data:BatchExecuteStatement",
+        "rds-data:BeginTransaction",
+        "rds-data:CommitTransaction",
+        "rds-data:RollbackTransaction"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "ApiHealthFunctionServiceRoleDefaultPolicy5183E1EC",
+    "Roles": [
+     {
+      "Ref": "ApiHealthFunctionServiceRole397A2AEE"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HealthFunction/ServiceRole/DefaultPolicy/Resource"
+   }
+  },
+  "ApiHealthFunction73BAB935": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Architectures": [
+     "arm64"
+    ],
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "7ddf6807c9c64a1a585b528d6110f5dbf3aba265ae08dd99ce193b9880053e30.zip"
+    },
+    "Description": "GET /health: answers whether the API reaches its database",
+    "Environment": {
+     "Variables": {
+      "CLUSTER_ARN": {
+       "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_SECRET_ARN": {
+       "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_NAME": "vocab_test",
+      "COMMIT": "5f0dfabd334848491baee8513c698d02bc770dd1"
+     }
+    },
+    "Handler": "index.handler",
+    "LoggingConfig": {
+     "LogGroup": {
+      "Ref": "ApiHealthFunctionLogsACA12A3D"
+     }
+    },
+    "MemorySize": 256,
+    "Role": {
+     "Fn::GetAtt": [
+      "ApiHealthFunctionServiceRole397A2AEE",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 10
+   },
+   "DependsOn": [
+    "ApiHealthFunctionServiceRoleDefaultPolicy5183E1EC",
+    "ApiHealthFunctionServiceRole397A2AEE"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/HealthFunction/Resource",
+    "aws:asset:path": "asset.7ddf6807c9c64a1a585b528d6110f5dbf3aba265ae08dd99ce193b9880053e30",
+    "aws:asset:is-bundled": true,
+    "aws:asset:property": "Code"
+   }
+  },
+  "ApiMeFunctionLogs378921DA": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "RetentionInDays": 30
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/MeFunctionLogs/Resource"
+   }
+  },
+  "ApiMeFunctionServiceRoleF8BB4503": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/MeFunction/ServiceRole/Resource"
+   }
+  },
+  "ApiMeFunctionServiceRoleDefaultPolicy9D85548B": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "rds-data:ExecuteStatement",
+        "rds-data:BatchExecuteStatement",
+        "rds-data:BeginTransaction",
+        "rds-data:CommitTransaction",
+        "rds-data:RollbackTransaction"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "ApiMeFunctionServiceRoleDefaultPolicy9D85548B",
+    "Roles": [
+     {
+      "Ref": "ApiMeFunctionServiceRoleF8BB4503"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/MeFunction/ServiceRole/DefaultPolicy/Resource"
+   }
+  },
+  "ApiMeFunction90B0E4F7": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Architectures": [
+     "arm64"
+    ],
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "d1b9cc7f97cb619a79164764987c43655287100176a6581a29400ce0d6183d8a.zip"
+    },
+    "Description": "GET /me: returns the caller as an app user",
+    "Environment": {
+     "Variables": {
+      "CLUSTER_ARN": {
+       "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_SECRET_ARN": {
+       "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_NAME": "vocab_test",
+      "USERINFO_URL": {
+       "Fn::Join": [
+        "",
+        [
+         "https://",
+         {
+          "Ref": "AuthPoolDomainAA39D4C7"
+         },
+         ".auth.eu-central-1.amazoncognito.com/oauth2/userInfo"
+        ]
+       ]
+      }
+     }
+    },
+    "Handler": "index.handler",
+    "LoggingConfig": {
+     "LogGroup": {
+      "Ref": "ApiMeFunctionLogs378921DA"
+     }
+    },
+    "MemorySize": 256,
+    "Role": {
+     "Fn::GetAtt": [
+      "ApiMeFunctionServiceRoleF8BB4503",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 10
+   },
+   "DependsOn": [
+    "ApiMeFunctionServiceRoleDefaultPolicy9D85548B",
+    "ApiMeFunctionServiceRoleF8BB4503"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/MeFunction/Resource",
+    "aws:asset:path": "asset.d1b9cc7f97cb619a79164764987c43655287100176a6581a29400ce0d6183d8a",
+    "aws:asset:is-bundled": true,
+    "aws:asset:property": "Code"
+   }
+  },
+  "ApiTrajectoriesFunctionLogsCA703857": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "RetentionInDays": 30
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/TrajectoriesFunctionLogs/Resource"
+   }
+  },
+  "ApiTrajectoriesFunctionServiceRole88F02786": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/TrajectoriesFunction/ServiceRole/Resource"
+   }
+  },
+  "ApiTrajectoriesFunctionServiceRoleDefaultPolicyD197F00C": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "rds-data:ExecuteStatement",
+        "rds-data:BatchExecuteStatement",
+        "rds-data:BeginTransaction",
+        "rds-data:CommitTransaction",
+        "rds-data:RollbackTransaction"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "ApiTrajectoriesFunctionServiceRoleDefaultPolicyD197F00C",
+    "Roles": [
+     {
+      "Ref": "ApiTrajectoriesFunctionServiceRole88F02786"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/TrajectoriesFunction/ServiceRole/DefaultPolicy/Resource"
+   }
+  },
+  "ApiTrajectoriesFunction7F0FD992": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Architectures": [
+     "arm64"
+    ],
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "4ad05813fc12483e263d82f28573e1364f33fbd7372a33ee86068d7dfe6e7599.zip"
+    },
+    "Description": "/trajectories: lists, creates, renames and deletes the caller's trajectories",
+    "Environment": {
+     "Variables": {
+      "CLUSTER_ARN": {
+       "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_SECRET_ARN": {
+       "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_NAME": "vocab_test",
+      "USERINFO_URL": {
+       "Fn::Join": [
+        "",
+        [
+         "https://",
+         {
+          "Ref": "AuthPoolDomainAA39D4C7"
+         },
+         ".auth.eu-central-1.amazoncognito.com/oauth2/userInfo"
+        ]
+       ]
+      }
+     }
+    },
+    "Handler": "index.handler",
+    "LoggingConfig": {
+     "LogGroup": {
+      "Ref": "ApiTrajectoriesFunctionLogsCA703857"
+     }
+    },
+    "MemorySize": 256,
+    "Role": {
+     "Fn::GetAtt": [
+      "ApiTrajectoriesFunctionServiceRole88F02786",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 10
+   },
+   "DependsOn": [
+    "ApiTrajectoriesFunctionServiceRoleDefaultPolicyD197F00C",
+    "ApiTrajectoriesFunctionServiceRole88F02786"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/TrajectoriesFunction/Resource",
+    "aws:asset:path": "asset.4ad05813fc12483e263d82f28573e1364f33fbd7372a33ee86068d7dfe6e7599",
+    "aws:asset:is-bundled": true,
+    "aws:asset:property": "Code"
+   }
+  },
+  "ApiUploadsFunctionLogs6A64B4C6": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "RetentionInDays": 30
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/UploadsFunctionLogs/Resource"
+   }
+  },
+  "ApiUploadsFunctionServiceRole3857F375": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/UploadsFunction/ServiceRole/Resource"
+   }
+  },
+  "ApiUploadsFunctionServiceRoleDefaultPolicy7051E28A": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "rds-data:ExecuteStatement",
+        "rds-data:BatchExecuteStatement",
+        "rds-data:BeginTransaction",
+        "rds-data:CommitTransaction",
+        "rds-data:RollbackTransaction"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "ApiUploadsFunctionServiceRoleDefaultPolicy7051E28A",
+    "Roles": [
+     {
+      "Ref": "ApiUploadsFunctionServiceRole3857F375"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/UploadsFunction/ServiceRole/DefaultPolicy/Resource"
+   }
+  },
+  "ApiUploadsFunction3E5F3F54": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Architectures": [
+     "arm64"
+    ],
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "ce830fd1170fd23c7d606b5bcab766646666b8939e3e363abe4ff8be4f02041a.zip"
+    },
+    "Description": "POST /trajectories/{id}/uploads: imports a Kindle vocab.db into a trajectory",
+    "Environment": {
+     "Variables": {
+      "CLUSTER_ARN": {
+       "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_SECRET_ARN": {
+       "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_NAME": "vocab_test"
+     }
+    },
+    "Handler": "index.handler",
+    "LoggingConfig": {
+     "LogGroup": {
+      "Ref": "ApiUploadsFunctionLogs6A64B4C6"
+     }
+    },
+    "MemorySize": 256,
+    "Role": {
+     "Fn::GetAtt": [
+      "ApiUploadsFunctionServiceRole3857F375",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 30
+   },
+   "DependsOn": [
+    "ApiUploadsFunctionServiceRoleDefaultPolicy7051E28A",
+    "ApiUploadsFunctionServiceRole3857F375"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/UploadsFunction/Resource",
+    "aws:asset:path": "asset.ce830fd1170fd23c7d606b5bcab766646666b8939e3e363abe4ff8be4f02041a",
+    "aws:asset:is-bundled": true,
+    "aws:asset:property": "Code"
+   }
+  },
+  "ApiAliasAC79C4EB9": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "ApiDomain95042711",
+       "RegionalDomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::GetAtt": [
+       "ApiDomain95042711",
+       "RegionalHostedZoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "SsmParameterValuevocabbasehostedzoneidC96584B6F00A464EAD1953AFF4B05118Parameter"
+    },
+    "Name": "api.test.vocab.logtion.app.",
+    "Type": "A"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/AliasA/Resource"
+   }
+  },
+  "ApiAliasAaaa0980C9E7": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "ApiDomain95042711",
+       "RegionalDomainName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::GetAtt": [
+       "ApiDomain95042711",
+       "RegionalHostedZoneId"
+      ]
+     }
+    },
+    "HostedZoneId": {
+     "Ref": "SsmParameterValuevocabbasehostedzoneidC96584B6F00A464EAD1953AFF4B05118Parameter"
+    },
+    "Name": "api.test.vocab.logtion.app.",
+    "Type": "AAAA"
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Api/AliasAaaa/Resource"
+   }
+  },
+  "MigrationsFunctionLogs52A4A188": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "RetentionInDays": 30
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/FunctionLogs/Resource"
+   }
+  },
+  "MigrationsFunctionServiceRoleA6B8B4E3": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/Function/ServiceRole/Resource"
+   }
+  },
+  "MigrationsFunctionServiceRoleDefaultPolicy73214AD1": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "rds-data:ExecuteStatement",
+        "rds-data:BatchExecuteStatement",
+        "rds-data:BeginTransaction",
+        "rds-data:CommitTransaction",
+        "rds-data:RollbackTransaction"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": {
+        "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "MigrationsFunctionServiceRoleDefaultPolicy73214AD1",
+    "Roles": [
+     {
+      "Ref": "MigrationsFunctionServiceRoleA6B8B4E3"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/Function/ServiceRole/DefaultPolicy/Resource"
+   }
+  },
+  "MigrationsFunction0E989F76": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Architectures": [
+     "arm64"
+    ],
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "2e7dc1fb808d40f42b62bae6bc0bff54a5631161d91de485baabca631098b4d1.zip"
+    },
+    "Description": "Migrations: applies app/api's migrations to vocab_test",
+    "Environment": {
+     "Variables": {
+      "CLUSTER_ARN": {
+       "Ref": "SsmParameterValuevocabbaseclusterarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_SECRET_ARN": {
+       "Ref": "SsmParameterValuevocabbasetestdatabasesecretarnC96584B6F00A464EAD1953AFF4B05118Parameter"
+      },
+      "DATABASE_NAME": "vocab_test",
+      "RESET_DATABASE": "true"
+     }
+    },
+    "Handler": "index.handler",
+    "LoggingConfig": {
+     "LogGroup": {
+      "Ref": "MigrationsFunctionLogs52A4A188"
+     }
+    },
+    "MemorySize": 256,
+    "Role": {
+     "Fn::GetAtt": [
+      "MigrationsFunctionServiceRoleA6B8B4E3",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 300
+   },
+   "DependsOn": [
+    "MigrationsFunctionServiceRoleDefaultPolicy73214AD1",
+    "MigrationsFunctionServiceRoleA6B8B4E3"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/Function/Resource",
+    "aws:asset:path": "asset.2e7dc1fb808d40f42b62bae6bc0bff54a5631161d91de485baabca631098b4d1",
+    "aws:asset:is-bundled": true,
+    "aws:asset:property": "Code"
+   }
+  },
+  "MigrationsProviderframeworkonEventServiceRoleD433D245": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Fn::Join": [
+       "",
+       [
+        "arn:",
+        {
+         "Ref": "AWS::Partition"
+        },
+        ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+       ]
+      ]
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/Provider/framework-onEvent/ServiceRole/Resource"
+   }
+  },
+  "MigrationsProviderframeworkonEventServiceRoleDefaultPolicy1E17F8EF": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "lambda:InvokeFunction",
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "MigrationsFunction0E989F76",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "MigrationsFunction0E989F76",
+             "Arn"
+            ]
+           },
+           ":*"
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "lambda:GetFunction",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "MigrationsFunction0E989F76",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "MigrationsProviderframeworkonEventServiceRoleDefaultPolicy1E17F8EF",
+    "Roles": [
+     {
+      "Ref": "MigrationsProviderframeworkonEventServiceRoleD433D245"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/Provider/framework-onEvent/ServiceRole/DefaultPolicy/Resource"
+   }
+  },
+  "MigrationsProviderframeworkonEvent15E1BF06": {
+   "Type": "AWS::Lambda::Function",
+   "Properties": {
+    "Code": {
+     "S3Bucket": "cdk-hnb659fds-assets-100159507559-eu-central-1",
+     "S3Key": "e16ffb3b34af185b8b30c88fdb19faa13b6c42bb38580485c4e84b384ee48b63.zip"
+    },
+    "Description": "AWS CDK resource provider framework - onEvent (VocabApp-test/Migrations/Provider)",
+    "Environment": {
+     "Variables": {
+      "USER_ON_EVENT_FUNCTION_ARN": {
+       "Fn::GetAtt": [
+        "MigrationsFunction0E989F76",
+        "Arn"
+       ]
+      }
+     }
+    },
+    "Handler": "framework.onEvent",
+    "LoggingConfig": {
+     "ApplicationLogLevel": "FATAL",
+     "LogFormat": "JSON"
+    },
+    "Role": {
+     "Fn::GetAtt": [
+      "MigrationsProviderframeworkonEventServiceRoleD433D245",
+      "Arn"
+     ]
+    },
+    "Runtime": "nodejs24.x",
+    "Timeout": 900
+   },
+   "DependsOn": [
+    "MigrationsProviderframeworkonEventServiceRoleDefaultPolicy1E17F8EF",
+    "MigrationsProviderframeworkonEventServiceRoleD433D245"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/Provider/framework-onEvent/Resource",
+    "aws:asset:path": "asset.e16ffb3b34af185b8b30c88fdb19faa13b6c42bb38580485c4e84b384ee48b63",
+    "aws:asset:is-bundled": false,
+    "aws:asset:property": "Code"
+   }
+  },
+  "Migrations23B444C5": {
+   "Type": "Custom::Migrations",
+   "Properties": {
+    "ServiceToken": {
+     "Fn::GetAtt": [
+      "MigrationsProviderframeworkonEvent15E1BF06",
+      "Arn"
+     ]
+    },
+    "Commit": "5f0dfabd334848491baee8513c698d02bc770dd1",
+    "ResetDatabase": "true"
+   },
+   "UpdateReplacePolicy": "Delete",
+   "DeletionPolicy": "Delete",
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/Migrations/Resource/Default"
+   }
+  },
+  "CDKMetadata": {
+   "Type": "AWS::CDK::Metadata",
+   "Properties": {
+    "Analytics": "v2:deflate64:H4sIAAAAAAAA/5VTTW/bMAz9Lc1Z0bpkxYDdXAf7ANI2SLBdiiFgZMZjKkuGRDXLDP/3QVKceAN22ImP5CP5TNEzOXt/J29v4OinqnqZatrJbsOgXsQavQ1OoSj3ZgUOGmR0Ao5+2ylbG2Iru68e3cpaHTkXPICFbYDMOHWODG6pCQ2PCdfIAxiosVramsy9A1ORqXvh57K7D+oFEyej527S0E8ykw+T8VdEoX4uU8rLTC0C2wVqZHzaHVCxn/TfRU6trCZ1unbN/n/0zgUbBsYGzbj1PXjshdI2VHtnDctuQZ4d7QKTNWIzf3JUkymUQu9La9jlhf4jPC6OG9l2FbbanuLUs5bFJSDAe2Qvi2h6oaHZVSC7cm+WcEL3DZ1PGsjUGtmaj8GopOoCyr0Z4xW6hrxPs50NjHdz2RVrVNZVMZ/RBlkUAJC9XhA0sltbnY4p2eu+M+oFtFQD4xFOrzPZ5VN5hCaVjLzPzG3RUoxGE9111JHQF8NYOxjE/uVeeUXgH9bRL3Spz9WLyQ1DnaZmULT0AG1Lpj7PPHu90Lb2slva+pOzoY3ZAQ+b3hpb4cHLx2SGPfaiDJ5tM/7DLvhcqOPzbOHolSZZHH2pKb2YSC8ZlSVBf/RZOftKFbp4cPkfyrJVYm3dmeblQExXFrgN3IuoVB78m9fZOzl7K29vDp5o6oJhalCus/0NjYCc1y8EAAA="
+   },
+   "Metadata": {
+    "aws:cdk:path": "VocabApp-test/CDKMetadata/Default"
+   }
+  }
+ },
+ "Mappings": {
+  "AWSCloudFrontPartitionHostedZoneIdMap": {
+   "aws": {
+    "zoneId": "Z2FDTNDATAQYW2"
+   },
+   "aws-cn": {
+    "zoneId": "Z3RFFRIM2A3IF5"
+   }
+  }
+ },
+ "Outputs": {
+  "WebUrl": {
+   "Value": "https://test.vocab.logtion.app"
+  },
+  "ApiUrl": {
+   "Value": "https://api.test.vocab.logtion.app"
+  },
+  "Commit": {
+   "Value": "5f0dfabd334848491baee8513c698d02bc770dd1"
+  },
+  "UserPoolId": {
+   "Value": {
+    "Ref": "AuthPool693BB957"
+   }
+  },
+  "UserPoolClientId": {
+   "Value": {
+    "Ref": "AuthPoolClient77C12006"
+   }
+  }
+ },
+ "Rules": {
+  "CheckBootstrapVersion": {
+   "Assertions": [
+    {
+     "Assert": {
+      "Fn::Not": [
+       {
+        "Fn::Contains": [
+         [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5"
+         ],
+         {
+          "Ref": "BootstrapVersion"
+         }
+        ]
+       }
+      ]
+     },
+     "AssertDescription": "CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."
+    }
+   ]
+  }
+ }
+}

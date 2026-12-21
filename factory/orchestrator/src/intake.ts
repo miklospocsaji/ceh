@@ -162,7 +162,7 @@ const STOPPED: readonly string[] = ["aborted", "escalated"];
  * A work item escalated after a `changes-requested` review (add-reviewer: a spec ambiguity or the
  * round limit) resumes as a fix round: that review's tasks are reopened first, its review rounds
  * start again from 0, and it enters BuildTasks with them, so the `/resume` text reaches the first
- * build role. A work item escalated on an accepted QA report (add-qa-explorer: `design-flaw`,
+ * build role. A work item escalated on a QA run's report (add-qa-explorer: `design-flaw`,
  * `spec-ambiguity`, or a third `bug`) resumes the same way, on that report's tasks. In QA otherwise,
  * it enters Review, as from the test deploy.
  *

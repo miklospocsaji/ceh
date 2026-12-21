@@ -6,10 +6,12 @@
  *
  * 1. Refuse to start (exit 2) with any credential the synth task refuses. Read `next.json` and
  *    the current deploy's `input.json`, and load the target from the image: the account, region
- *    and the stacks of the input's environment come from there, never from the assembly.
+ *    and the stacks of the input's environment come from there, never from the assembly, and so do
+ *    the resource types and SSM parameters its templates may hold.
  * 2. Download the assembly; with none (the synth failed), write a failed outcome.
- * 3. Unpack it into an empty folder after listing it, then check it (`assembly.ts`). A refused
- *    assembly writes a failed outcome naming the rule, and nothing else happens.
+ * 3. Unpack it into an empty folder after listing it, then check it (`assembly.ts`) and its
+ *    templates (`template.ts`). A refused assembly writes a failed outcome naming the rule, and
+ *    nothing else happens.
  * 4. Wait, up to 30 minutes, until no listed stack has an operation in progress: an aborted
  *    deploy goes on in CloudFormation, and `cdk deploy` does not wait for it. The statuses are read
  *    through the target's CDK deploy role, assumed with no external id.
@@ -166,7 +168,7 @@ export async function runDeploy(argv: string[], deps: DeployDeps): Promise<numbe
 
 async function deploy(deps: DeployDeps, target: Target, input: DeployInput): Promise<number> {
   const { store } = deps;
-  const { account, region } = target.environments;
+  const { account, region, resourceTypes } = target.environments;
   // Only the input's environment's stacks; no stack is listed for both (add-acceptance-release, decision 14).
   const environment = target.environments[input.environment];
   const write = async (outcome: DeployOutcome): Promise<number> => {
@@ -187,7 +189,7 @@ async function deploy(deps: DeployDeps, target: Target, input: DeployInput): Pro
     if (error instanceof AssemblyRefused) return write({ passed: false, reason: "assembly-refused", detail: `${error.rule}: ${error.detail}`, log: "" });
     throw error;
   }
-  const check = await checkAssembly(dir, { account, region, stacks: environment.stacks });
+  const check = await checkAssembly(dir, { account, region, resourceTypes, stacks: environment.stacks, parameters: environment.parameters });
   if (!check.ok) return write({ passed: false, reason: "assembly-refused", detail: `${check.rule}: ${check.detail}`, log: "" });
 
   const stacks = await deps.connectStacks({ account, region });

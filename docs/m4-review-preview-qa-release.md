@@ -116,10 +116,10 @@ A pull request merged by hand in any other state stops what runs and starts a ne
 
 ## 5. QA explorer
 
-Settled in detail by `add-qa-explorer` (its `design.md`, decisions 1 to 13) and ADR 0019. In short:
+Settled in detail by `add-qa-explorer` (its `design.md`, decisions 1 to 13) and ADR 0019. `add-qa-skip-check` changed what a QA run checks and how it is judged (ADR 0019, amendment of 21 December 2026), and this section says it as changed. In short:
 
-- **Role:** `qa-explorer`, `claude-sonnet-5-5`, with Read on its input folder and two Playwright MCP servers. 60 turns, $1.50 per session, set only in `qa-explorer.yaml` (D9).
-- **When:** at once after a good deploy. CheckTest no longer comments on success: it writes the first QA input and the work item is `qa`. The owner hears once, when QA has run (decision 1).
+- **Role:** `qa-explorer`, `claude-opus-5-5`, with Read on its input folder and two Playwright MCP servers. 100 turns and $5.00 a session, set only in `qa-explorer.yaml` (D9; Sonnet 5.5, 60 turns and $1.50 at first).
+- **When:** at once after a good deploy. CheckTest no longer comments on success: it plans the QA run, writes the first QA input, and the work item is `qa`. The owner hears once, when QA has run (decision 1).
 - **Where it runs:** in a new **QA task**, not the worker (D4, ADR 0019). The browser runs JavaScript from an agent-written app, and Chromium in Fargate runs without its own sandbox. So the QA task follows the build container's pattern (ADR 0011):
   - its own image, the worker Dockerfile's `qa` stage: Playwright MCP and the Chromium headless shell its Playwright pins, pinned and owned by root
   - only the model credential and the target's QA login in its environment
@@ -127,25 +127,30 @@ Settled in detail by `add-qa-explorer` (its `design.md`, decisions 1 to 13) and 
   - input and output through the artifact bucket, under its own prefix `qa/<change-id>/<n>/`, which no build task can write (decision 11)
 
   The worker records the result (CheckQA).
+- **What it checks:** the worker plans the run from the change's tests at the reviewed head. A scenario that one of the target's browser tests names (`qa.browserTests`), or that no test names, is checked in the browser on every viewport; every other one is covered by tests. The run has batches of at most 10 scenarios, one session each. A change with no browser scenario runs no session.
 - **Two browsers, one session** (decision 2): two stdio servers, `desktop` (1280×800) and `mobile` (390×844, touch, a mobile user agent), whose tools are `mcp__desktop__browser_*` and `mcp__mobile__browser_*`. One session per viewport stays the fallback (D9).
 - **What it may browse:** only the origins in the target's `qa.origins` (for `vocab`: the web app, the API, the Cognito managed login and its script host, and the Cognito issuer). Three layers enforce them (decision 3): Chromium's host resolver rule maps every other host to nothing, which is the boundary; WebRTC is kept off the network; and the server's allowed-origins option refuses a tool's navigation. `file:` URLs are refused. Page content is data, never instructions; the prompt says so, and the origins hold regardless.
-- **Sign-in by the QA task, never the model** (decision 4): before the session, `factory-qa` follows the target's declared sign-in steps (`qa.login` in `target.yaml`: a start URL, then `click`, `fill` and `wait` steps by role or label, `{username}` and `{password}` only as fill values) in its own browser, saves the storage state to a file only it can read, and starts both servers isolated with it. Both browsers start signed in; signed-out scenarios come last on each viewport (decision 13). A failed step is `login-failed`, naming the step, with a screenshot kept in the store and not published; it runs no session, is retried once, and the second escalates.
+- **Sign-in by the QA task, never the model** (decision 4): before the session, `factory-qa` follows the target's declared sign-in steps (`qa.login` in `target.yaml`: a start URL, then `click`, `fill` and `wait` steps by role or label, `{username}` and `{password}` only as fill values) in its own browser, saves the storage state to a file only it can read, and starts both servers isolated with it. Both browsers start signed in; signed-out scenarios come last on each viewport (decision 13). A failed step is `login-failed`, naming the step, with a screenshot kept in the store and not published; it runs no session, is retried once, and the second of a QA run escalates.
 - **Tools** are pre-approved one by one (decision 12). Those that would read the tokens or the config (`browser_evaluate`, `browser_run_code_unsafe`, `browser_network_request`, `browser_get_config`, saving the storage state) are not, and `dontAsk` denies them. Pages cannot register tools (`webmcp: false`), and the login is redacted from the servers' answers as a backstop.
-- **Input:** the issue, `proposal.md` and the delta specs at the reviewed head (their scenarios are the QA plan), the commit deployed and the web URL. QA sees no diff and no code: it tests what a user can see.
+- **Input:** the issue, `proposal.md` and the delta specs at the reviewed head, the commit deployed and the web URL. The prompt holds the session's batch in full: each scenario's requirement, WHEN and THEN, its viewports and what an earlier session said of it. QA sees no diff and no code, and is told of no test: it tests what a user can see.
 - **Output:** `report.json`, the `QaReport` schema in `factory/artifacts`:
-  - `verdict`: `clean` or `issues`, which must match the statuses
-  - per scenario and viewport: `status` (`pass`, `fail`, `blocked` when the page did not load or showed the user signed out, or `skipped` with a note when no browser can observe it; decision 7), the steps taken, the screenshot names and a note
+  - per scenario and viewport: `status` (`pass`, `fail`, `blocked` when the page did not load or showed the user signed out, `skipped` with its reason, or `unchecked`), the steps taken, the screenshot names and a note
   - `findings`, with severity as in a review, each on a scenario or none
 
-  Screenshots are PNGs in the attempt's output folder.
-- **CheckQA checks before it routes or publishes** (decision 10): every scenario on every viewport exactly once, findings only on the change's scenarios, and each named screenshot uploaded, a PNG by its first bytes and at most 5 MB. A failed check, a session that failed or a task that left no outcome is retried with its evidence, up to 3 attempts per QA run; a session stopped on its turn cap or budget escalates at once.
-- **Issues:** the classifier labels the report once, with the precedence `spec-ambiguity`, `design-flaw`, `infra`, `bug` (decision 8). `flaky` counts as `infra`, and a failed classifier as `bug`.
+  It has no verdict: the worker derives it. Screenshots are PNGs in the attempt's output folder.
+- **CheckQA judges a report check by check** (a check is one scenario on one viewport) and merges it into the QA run:
+  - A `pass` with no note, or with a screenshot that is not an uploaded PNG of at most 5 MB, leaves its check open. So do `unchecked`, a check left out, and a first skip; a second session's skip settles it. Only a report that cannot be read, or that names a scenario the session was not given, is refused as a whole.
+  - The next session gets the next batch, then what is still open. A settled check is not given again, and a failure does not stop the run.
+  - A session that failed, left no outcome or settled nothing is a failed attempt, and its batch is given again with the evidence, in two halves after a stop on the turn cap or the budget.
+  - The run ends when every check is settled, when a session's checks are all `blocked`, at the third failed attempt in a row, or at its session limit (the batches at the start plus 4). At a limit with no known defect it escalates and lists the open checks.
+- **The verdict** is the worker's: `issues` when a check is `fail` or `blocked` or a finding is a `blocker` or `major`, `clean` when every check is settled and none of that holds.
+- **Issues:** the classifier labels the run's report once, with the precedence `spec-ambiguity`, `design-flaw`, `infra`, `bug` (decision 8). `flaky` counts as `infra`, and a failed classifier as `bug`.
   - `bug`: a fix round. The tasks whose `tasks.json` entries name a failed or blocked scenario are reopened (one naming none reopens the last task), with the trailer `Factory-QA`; the implementer rebuilds them with their QA findings, then Review, then the test deploy and QA again (decision 9).
   - `infra` (the environment did not answer): deployed again after a wait, once per QA round; the second escalates.
   - `design-flaw` and `spec-ambiguity` escalate. Going back to Design while holding `test` would hold it for hours, and QA sees no design.
   - At most 2 QA rounds (`work_items.qa_rounds`); the third report labelled `bug` escalates.
 - **`test` is held through a QA fix round** (decision 5): the work item keeps it through Build and Review, AcquireTest lets it through at once, and the others keep waiting. Every escalation, in any state, frees `test` (decision 6).
-- **The report on the pull request:** one comment per accepted report, with a table of scenarios × viewports, the notes and findings fenced as untrusted data, and the screenshots the report names as images. They are copied to `qa-evidence/<128 random bits>/<viewport>-<k>.png`, named by the worker, and served by CloudFront from that prefix only, kept 180 days (D5). A repeated CheckQA posts the report once.
+- **The report on the pull request:** one comment per QA run that ended with a verdict, with a table of the browser scenarios × viewports, the scenarios covered by tests, each session's turns and cost, the notes and findings fenced as untrusted data, and the screenshots of the settled checks as images. They are copied to `qa-evidence/<128 random bits>/<viewport>-<k>.png`, named by the worker, and served by CloudFront from that prefix only, kept 180 days (D5). A repeated CheckQA posts the report once.
 - **Clean:** the work item awaits acceptance, holding `test` (section 6). The acceptance comment replaces the clean run's own comment on the issue (add-acceptance-release).
 - **The QA login:** the owner creates a user on the target's test environment (D6), kept in ceh's SSM as `/ceh/targets/<name>/qa-login`, a SecureString JSON `{ "username", "password" }`, the QA task's only secret besides the model credential.
 
@@ -154,7 +159,7 @@ Settled in detail by `add-qa-explorer` (its `design.md`, decisions 1 to 13) and 
 Settled by `add-acceptance-release` (ADR 0020).
 
 - **AwaitAcceptance is an approval of kind `acceptance`.** It is a `waitForTaskToken` worker task with no timeout, like the other approvals, and reuses their token handling, busy replies and per-stage counts (5 revisions, 10 questions). The execution history holds only the decision, `approve` or `revise`. A clean CheckQA leads to it, and the work item is `awaiting-acceptance` and keeps `test`.
-- **The acceptance comment** goes once per acceptance round, on the issue and on the pull request, found again by a marker with the approval's id. It has the test web URL and the deployed commit, the review rounds and the last verdict, the QA rounds, the last verdict and a link to the QA report's comment, and the cost so far. It ends: "Try it on `<web URL>`. Reply `/approve` to release it, `/revise` with what to change, `/question` to ask about it, or close the pull request to reject it."
+- **The acceptance comment** goes once per acceptance round, on the issue and on the pull request, found again by a marker with the approval's id. It has the test web URL and the deployed commit, the review rounds and the last verdict, the QA rounds, the last verdict and a link to the QA report's comment, how many browser scenarios QA checked, which it could not and how many are covered by tests, and the cost so far. It ends: "Try it on `<web URL>`. Reply `/approve` to release it, `/revise` with what to change, `/question` to ask about it, or close the pull request to reject it."
 - **`/approve`** (owner only, as always) closes the approval, makes the work item `releasing`, and the execution goes on to Release.
 - **`/revise <text>`** is mapped by the reviewer in **Triage**, in Review's place: the reviewer, with the overlay `overlays/revise.md`, reads the change as built and the comment, fenced as the owner's feedback, and must answer `changes-requested` with findings naming the plan's tasks. The reopened tasks are built again with the findings and the owner's text, then Review, a test deploy and QA run again, and acceptance is asked again. An acceptance revision starts the review and QA round counts again. Triage retries an invalid answer up to 3 attempts, then escalates. At most 5 revisions.
 - **`/question`** is answered by a read-only session of the reviewer, with the question overlay, Review's input folder at the branch head and the last QA report: the same mechanism and limits as M3.5's.
@@ -163,7 +168,7 @@ Settled by `add-acceptance-release` (ADR 0020).
   - **merged by hand: released, whatever the state.** At acceptance it is `/approve`, with the approval closed `merged-by-hand`. In a running state the execution and its task are stopped first; after an abort or an escalation nothing runs. Then a new execution, `issue-<n>-release-<pr>`, enters Release, waiting for `test` first. Release archives the change in a follow-up pull request (section 7).
   - the follow-up's own pull request, a work item `released` or `rejected`, or no work item at all: nothing, and no reply.
 - **A closed issue whose pull request is merged belongs to the release:** `command --closed` does nothing for it. In `releasing`, the factory's own merge closed it.
-- **Auto-merge** for small changes (brief section 8) moves to M4.5: in M4 every change waits for the owner.
+- **Auto-merge** for small changes (brief section 8) moved to M4.5, and was postponed on 14 December 2026 (section 12): every change waits for the owner.
 
 ## 7. Release
 
@@ -212,6 +217,7 @@ merge:
   checks: [check]
 qa:
   viewports: [desktop, mobile]
+  # timezone, browserTests and files came later (ADR 0014)
   login: true        # the credential is in ceh's SSM, /ceh/targets/vocab/qa-login
 ```
 
@@ -235,14 +241,14 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 - **The state machine** gains Review, OpenPullRequest (moved after Review), AcquireTest, PrepareTest, SynthTest, DeployTest, CheckTest and WaitDeploy (exit 22: deploy again after an infrastructure failure), QA, AwaitAcceptance, Release and Rejected. There is no ReleaseTest (section 4). The fix-round Choices go back into BuildTasks with the reopened task ids.
 - **The webhook** subscribes to `pull_request` events (`closed`), and the GitHub App gains that subscription. The App's existing permissions cover pushing `test`, merging and reviews. Reading CI status needs `checks: read` and `statuses: read`, which the first change verifies.
 - **Repository settings in the target, by the owner:** the `test` branch, under a ruleset that forbids updates, force pushes and deletion, with the `ceh-app` App as its one bypass actor (set and checked on 6 December 2026, ADR 0009).
-- **Cost:** three more task kinds per work item, each a Fargate start of about a minute. A test deploy with CloudFront updates takes a few minutes. Model spend grows by a review (about $0.50) and a QA run (about $1.50) per round. That is an estimate, and not charged per token while cloud runs use the subscription (ADR 0006, amendment of 4 December 2026): it counts towards the plan's usage limits and the $20 per work item. In `api-key` mode it is real money, inside the $5 per work item, though tighter.
+- **Cost:** three more task kinds per work item, each a Fargate start of about a minute. A test deploy with CloudFront updates takes a few minutes. Model spend grows by a review (about $0.50) and a QA run (about $1.50; more since `add-qa-skip-check`, which runs one Opus session per batch) per round. That is an estimate, and not charged per token while cloud runs use the subscription (ADR 0006, amendment of 4 December 2026): it counts towards the plan's usage limits and the $50 per work item ($20 until 21 December 2026). In `api-key` mode it is real money, inside the $5 per work item, though tighter.
 
 ## 10. Ledger
 
 - Work item states gain `reviewing`, `awaiting-test`, `deploying-test`, `qa`, `awaiting-acceptance`, `releasing`, `released` and `rejected`. `stopped_in` (M3.5) covers each of them for `/resume`.
 - New: `environments` and its queue (section 4).
 - Attempts for `reviewer` and `qa-explorer`, and one `deploy` attempt per test deploy, in state `deploying-test`, whose failure reason names the step (`synth-failed`, `assembly-refused`, `deploy-failed`, `smoke-failed`, `no-outcome`) and whose result is the deployed commit. Their files (`review.json`, `qa-report.json`, a deploy's input, assembly and outcomes) are in the artifact bucket.
-- A `qa-explorer` attempt per QA attempt, in state `qa`, opened by the worker when it writes the attempt's input, with the report as its result, its messages and cost replayed from `messages.jsonl`, and the classifier's label on it. A failed sign-in closes it `login-failed`, with no messages and no cost. Its files are under `qa/<change-id>/<n>/` in the artifact bucket, and the published screenshots under `qa-evidence/`. A task reopened by QA names the QA attempt in `reopened_by`.
+- A `qa-explorer` attempt per QA attempt, in state `qa`, opened by the worker when it writes the attempt's input, with the QA run's report so far as its result (since `add-qa-skip-check`), its messages and cost replayed from `messages.jsonl`, and the classifier's label on it. A failed sign-in closes it `login-failed`, with no messages and no cost. Its files are under `qa/<change-id>/<n>/` in the artifact bucket, and the published screenshots under `qa-evidence/`. A task reopened by QA names the QA attempt in `reopened_by`.
 - `review_rounds` and `qa_rounds` per work item, for the limits. `qa_rounds` counts the reports labelled `bug` since the start or since a `/resume` of an escalation.
 - An approval kind `acceptance`, with outcomes `approved`, `revise`, `aborted`, `rejected` (the pull request was closed unmerged) and `merged-by-hand` (migration 0011). The work item states need no constraint; `stopped_in` also records where a `rejected` work item was.
 - Triage's mapping is a `reviewer` attempt in state `reviewing`, naming the `/revise` comment; a review counts toward the rounds only in state `review`. A question at acceptance is an attempt in state `acceptance-question`. An acceptance revision starts `review_rounds` and `qa_rounds` again, as an escalated `/resume` does.
@@ -258,7 +264,7 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 | `awaiting-acceptance` | releases | Triage, then a fix round | answered by the reviewer | stops, frees test | "running" |
 | `released`, `rejected` | "done" | "done; open a new issue" | "done" | "nothing runs" | "done; open a new issue" |
 
-`/status` names the state, the review and QA rounds and the last QA verdict, the acceptance revisions (of 5), the release step (archive, waiting for checks, merged, deploying production) and, once released, the production commit, whether the work item holds `test` (with the web URL) or waits behind its holder, and the cost so far. A work item stopped at acceptance resumes at Review, and so deploys and runs QA again before acceptance is asked again. One stopped in `releasing` resumes in Release, skipping what is done (the archive commit, the merge, a production deploy whose smoke check passed). The exception is an unmerged pull request whose head is neither the accepted head nor its archive commit: that one resumes at Review. A merged pull request enters Release from any state. A work item stopped at or after its test deploy, in QA included, resumes at Review (ADR 0016). A work item escalated on a QA report (a third `bug`, `design-flaw` or `spec-ambiguity`) resumes as a fix round on that report, and its `/resume` must say what the builders should change; `/resume` after a failed sign-in or a QA limit deploys and runs QA again.
+`/status` names the state, the review and QA rounds, the last QA verdict and, in `qa`, how many checks are settled and the session's number, the acceptance revisions (of 5), the release step (archive, waiting for checks, merged, deploying production) and, once released, the production commit, whether the work item holds `test` (with the web URL) or waits behind its holder, and the cost so far. A work item stopped at acceptance resumes at Review, and so deploys and runs QA again before acceptance is asked again. One stopped in `releasing` resumes in Release, skipping what is done (the archive commit, the merge, a production deploy whose smoke check passed). The exception is an unmerged pull request whose head is neither the accepted head nor its archive commit: that one resumes at Review. A merged pull request enters Release from any state. A work item stopped at or after its test deploy, in QA included, resumes at Review (ADR 0016). A work item escalated on a QA report (a third `bug`, `design-flaw` or `spec-ambiguity`) resumes as a fix round on that report, and its `/resume` must say what the builders should change; `/resume` after a failed sign-in or a QA limit deploys again and starts a new QA run with every check open.
 
 ## 12. Delivery: four OpenSpec changes in ceh, then M4.5
 
@@ -271,11 +277,19 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 
 Each change is archived when M4 exits, as in M3.5. Changes 2 and 3 can be built in either order after 1. Change 4 needs both.
 
-**M4.5** (proposed, settled when M4 exits):
-- the e2e gate: Playwright tests in the build container against the local Vite build, and `app/e2e/` in the coverage gate
-- a deterministic template check before every deploy: no IAM trust outside the account, no access to the other environment's secrets, only allowed resource types. This narrows the risk `vocab` accepted in its ADR 0006
-- auto-merge for `small` changes on an approving review and a clean QA report (brief section 8)
-- the target's QA login provisioned by the target itself instead of by hand
+**M4.5** (proposed on 27 November 2026, settled on 14 December 2026 as one change, `add-release-checks`; since 21 December 2026 it has three and closes when all have shipped):
+- the e2e gate (Playwright tests in the build container against the local Vite build, and `app/e2e/` in the coverage gate): **after M5**, since its tests would cover a UI that is about to change
+- a deterministic template check before every deploy: **done in `add-release-checks`** (ADR 0018, amendment of 14 December 2026). It narrows the risk `vocab` accepted in its ADR 0006
+- auto-merge for `small` changes on an approving review and a clean QA report (brief section 8): **postponed** until QA's verdict has proved itself over several real features
+- the target's QA login provisioned by the target itself instead of by hand: **dropped**, as the owner's works. A QA user of its own, so that screenshots stop showing the owner's email address, stays open
+
+Added from the exit run's findings, in the same change: a QA report names why it skipped a scenario, has the status `unchecked`, and is refused when it leaves out what QA could have checked; QA works on data of its own; and its turn cap is 100 (ADR 0019, amendment of 14 December 2026). The refusal is replaced by the second change below.
+
+Added on 21 December 2026, after `vocab` #53 stopped in Build and in QA:
+- `add-qa-skip-check`: the worker plans the QA run, gives it out in batches, keeps what is settled and derives the verdict, and QA runs Opus 5.5 with $5.00 a session (section 5; ADR 0019, amendment of 21 December 2026)
+- `add-test-defect-route`, after it: a failed green gate caused by the task's own test goes back to its test author
+
+M6 comes after M4.5, before M5.
 
 Not M4.5: a stage environment (owner, 27 November 2026: not now).
 
@@ -290,7 +304,7 @@ Settled with the owner on 27 November 2026:
 - [x] Synth runs without credentials; the deploy runs only an assembly, with ceh's pinned CDK CLI.
 - [x] Preview database (brief section 8): one cluster with one database per environment. The `test` database is rebuilt on every deploy.
 - [x] Auth is built by the factory, as M4's first `vocab` work item.
-- [x] The e2e gate waits for M4.5.
+- [x] The e2e gate waits for M4.5 (on 14 December 2026: until after M5, section 12).
 
 Then, from the open list:
 
@@ -299,7 +313,7 @@ Then, from the open list:
 - [x] **D3. Acceptance is `/approve`, and the factory merges.** The archive goes on the branch, and auto-merge later only skips the wait. A hand merge counts as `/approve`, with the archive in a follow-up pull request.
 - [x] **D4. QA in its own task**, with only the model key and the QA login.
 - [x] **D5. Screenshots** at a public, unguessable path in the artifact bucket behind CloudFront, kept 180 days.
-- [x] **D6. The QA login** is created by the owner on the target's test environment and kept in ceh's SSM. M4.5 lets the target provision it.
+- [x] **D6. The QA login** is created by the owner on the target's test environment and kept in ceh's SSM. ~~M4.5 lets the target provision it~~ (dropped on 14 December 2026, section 12).
 - [x] **D7. Local runs stop at Review** (`--until pr`, which now includes Review and opens the pull request only once Review approves; the name `pr` stays, owner, 27 November 2026, in add-reviewer's planning). Test deploy, QA and release run in the cloud only. The reason is the lock: who holds `test` is in the ledger, and a local run's ledger can't see the cloud's, so a local and a cloud run could both reset and deploy `test`. QA's browser would also run agent-written code beside the laptop's credentials. Local test deploys would need a lock both can see (a GitHub check on `test`, or a DynamoDB item); not planned.
 - [x] **D8. Four changes** in the order of section 12, with `vocab`'s auth work item after change 1.
 Settled with the owner on 3 December 2026, in `add-test-deploy`'s planning (ADR 0018):
@@ -309,7 +323,7 @@ Settled with the owner on 3 December 2026, in `add-test-deploy`'s planning (ADR 
 - [x] **A failed deploy escalates; there are no deploy fix rounds.** Only `infra` is deployed again, once. A CloudFormation error names no plan task; fix rounds can come later if deploys fail often.
 - [x] **The deployer checks the assembly, including a list of allowed stacks.** Without it, an agent-written stack named `VocabApp-prod` would be deployed over production.
 
-- [x] **D9. Per-session budgets:** reviewer $0.75 ($1.50 since 4 December 2026) and 25 turns, QA explorer $1.50 and 60 turns, measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
+- [x] **D9. Per-session budgets:** reviewer $0.75 ($1.50 since 4 December 2026) and 25 turns, QA explorer $1.50 and 60 turns ($5.00 and 100 turns since 21 December 2026), measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
 
 ## 14. Exit
 

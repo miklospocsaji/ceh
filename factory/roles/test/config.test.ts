@@ -263,6 +263,10 @@ describe("roles that run in the QA container (add-qa-explorer)", () => {
     expect(role.allow).toContain("mcp__mobile__browser_snapshot");
   });
 
+  it("runs the repository's qa-explorer on Opus, with room for a batch (add-qa-skip-check, decision 16)", async () => {
+    expect(await loadRole("qa-explorer", TARGET)).toMatchObject({ model: "claude-opus-5-5", maxTurns: 100, maxBudgetUsd: 5 });
+  });
+
   it.each(["Write", "Edit", "NotebookEdit", "Bash", "WebFetch", "WebSearch"])("Scenario: QA explorer cannot write files (refuses %s among its tools)", async (tool) => {
     writeRole({ ...qaConfig, tools: ["Read", tool] });
     await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ role: ROLE, field: "tools" });

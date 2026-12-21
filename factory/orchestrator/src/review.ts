@@ -476,13 +476,13 @@ export interface ReviewInput {
 
 /**
  * What an input folder holds beside Review's own files (add-acceptance-release): the owner's
- * comment as `revision.md` for Triage, and the last QA report as `qa-report.json` for a question
+ * comment as `revision.md` for Triage, and the QA run's report as `qa-report.json` for a question
  * at acceptance.
  */
 export interface ReviewInputExtras {
   /** An owner's `/revise` text at acceptance, fenced as the owner's feedback. */
   revision?: string;
-  /** The last accepted QA report, as JSON. */
+  /** The verdict and report of the QA run on the deployed commit, as JSON. */
   qaReport?: unknown;
   /** Where the folder goes instead of the reviewer attempt's, and nothing is uploaded: a question session's folder. */
   dir?: string;
@@ -589,7 +589,7 @@ function readme(item: WorkItemRow, contracts: string, files: readonly string[]):
     `- \`gates/\`: each task's last passed green gate result${gates.length === 0 ? " (none yet)" : `: ${gates.map((file) => `\`${file}\``).join(", ")}`}`,
     "- `issue.md`: the issue the change answers",
     ...(files.includes("revision.md") ? ["- `revision.md`: the owner's `/revise` comment at acceptance, fenced as the owner's feedback"] : []),
-    ...(files.includes("qa-report.json") ? ["- `qa-report.json`: the last QA report of the change as deployed to `test`"] : []),
+    ...(files.includes("qa-report.json") ? ["- `qa-report.json`: the QA run of the change as deployed to `test`: its verdict, its checks (one scenario on one viewport each), the scenarios covered by tests instead (`covered`), those no test names (`untested`) and the findings"] : []),
     "",
     `The change's documents are in the checkout under \`${changeFolder(item.changeId)}/\`: \`proposal.md\`, the delta specs under \`specs/\`, \`design.md\` and \`tasks.md\`. The contracts are under \`${contracts.replace(/\/$/, "")}/\`.`,
     "",

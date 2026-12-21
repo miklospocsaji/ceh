@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import { QaOutcome, type QaInput, type QaReport } from "@ceh/factory-artifacts";
-import { qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaReportKey, qaScreenshotKey } from "@ceh/factory-orchestrator";
+import { planQa, qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaReportKey, qaScreenshotKey } from "@ceh/factory-orchestrator";
 import { AttemptFailed, createRunner, loadRole, type McpServerConfig, type Recorder, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
 import { qaFilePath, type LoginElement, type Target } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
@@ -36,6 +36,20 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
+/** The browser test that names the scenarios, which nothing the session gets may name. */
+const BROWSER_TEST = "app/web/test/table.test.tsx";
+const SPECS = [
+  {
+    capability: "trajectories",
+    content: `## ADDED Requirements\n\n### Requirement: Trajectories are kept\nThe app SHALL keep trajectories.\n\n${SCENARIOS.map((title) => `#### Scenario: ${title}\n- **WHEN** the user does it\n- **THEN** the list shows it\n`).join("\n")}`,
+  },
+];
+
+/** The run and its first batch as the worker plans them. */
+function plan(): Pick<QaInput, "batch" | "progress"> {
+  return planQa({ specs: SPECS, tests: new Map(SCENARIOS.map((title) => [title, [BROWSER_TEST]])), isBrowserTest: (path) => path.startsWith("app/web/test/"), viewports: ["desktop", "mobile"], batchSize: 10 });
+}
+
 function qaInput(overrides: Partial<QaInput> = {}): QaInput {
   return {
     target: "vocab",
@@ -45,8 +59,8 @@ function qaInput(overrides: Partial<QaInput> = {}): QaInput {
     web: "https://test.vocab.logtion.app",
     issue: { number: 44, title: "Trajectories", body: "Create, list, rename and delete trajectories." },
     proposal: "# Proposal\n\nTrajectories.\n",
-    specs: [{ capability: "trajectories", content: `## ADDED Requirements\n\n#### Scenario: ${SCENARIOS[0] ?? ""}\n\n#### Scenario: ${SCENARIOS[1] ?? ""}\n` }],
-    scenarios: SCENARIOS,
+    specs: SPECS,
+    ...plan(),
     ...overrides,
   };
 }
@@ -58,8 +72,7 @@ async function writeInput(input: QaInput = qaInput()): Promise<void> {
 
 function report(): QaReport {
   return {
-    verdict: "clean",
-    scenarios: SCENARIOS.flatMap((scenario) => (["desktop", "mobile"] as const).map((viewport) => ({ scenario, viewport, status: "pass" as const, steps: ["Opened the app"], screenshots: [`${viewport}.png`], note: "" }))),
+    scenarios: SCENARIOS.flatMap((scenario) => (["desktop", "mobile"] as const).map((viewport) => ({ scenario, viewport, status: "pass" as const, skipReason: null, steps: ["Opened the app"], screenshots: [`${viewport}.png`], note: "The list shows it." }))),
     findings: [],
   };
 }
@@ -289,7 +302,7 @@ describe("factory-qa: the scripted sign-in", () => {
 
   it("runs signed out, with no sign-in browser and no state, when the target's QA has no login", async () => {
     await writeInput();
-    const target = testTarget({ qa: { viewports: ["desktop", "mobile"] } });
+    const target = testTarget({ qa: { ...testTarget().qa, login: undefined, files: undefined } });
     const run = await qa({ target });
     expect(run.launches).toEqual([]);
     const config = run.sessions[0]?.configs["desktop"] as { browser: { contextOptions: Record<string, unknown> } };
@@ -303,13 +316,55 @@ describe("factory-qa: the session", () => {
     await writeInput();
     const run = await qa();
     const session = run.sessions[0];
-    expect(session?.inputFiles).toEqual(["README.md", "issue.md", "proposal.md", "scenarios.json", "specs/trajectories/spec.md"]);
+    expect(session?.inputFiles).toEqual(["README.md", "issue.md", "proposal.md", "specs/trajectories/spec.md"]);
     // The working folder is empty: no clone, no source file, no tasks.md.
     expect(session?.workFiles).toEqual([]);
     const all = (session?.inputFiles ?? []).join("\n");
     for (const banned of ["diff", "tasks.md", "upload.tsx", ".ts"]) expect(all).not.toContain(banned);
     // Read-only, as the reviewer's input.
     expect(run.sessions[0]?.item.inputDir).toBe(join(home, "input"));
+  });
+
+  it("gives the session its batch, the loaded role's turn cap and the target's time zone", async () => {
+    await writeInput();
+    const run = await qa();
+    const session = run.sessions[0];
+    for (const text of [...SCENARIOS, "The app SHALL keep trajectories.", "the user does it", "the list shows it", "`Europe/Budapest`", `This session has ${String(session?.role.maxTurns)} turns`, "`app/fixtures/vocab.db`"]) {
+      expect(session?.item.prompt, text).toContain(text);
+    }
+  });
+
+  it("Scenario: QA session is not told the tests", async () => {
+    const input = qaInput();
+    // The worker's record of the run is not the session's to see either.
+    const progress = { ...input.progress, plan: { ...input.progress.plan, covered: ["COVERED-MARKER"] }, findings: [{ severity: "minor" as const, location: "/", summary: "FINDING-MARKER", scenario: null }], sessions: [{ attempt: 1, failure: "FAILURE-MARKER" }] };
+    await writeInput({ ...input, progress });
+    let folder = "";
+    const run = await qa({
+      act: (session) => {
+        const dir = session.item.inputDir ?? "";
+        folder = files(dir).map((file) => `${file}\n${readFileSync(join(dir, file), "utf8")}`).join("\n");
+        return report();
+      },
+    });
+    // Control: the scenario is in both.
+    for (const text of [run.sessions[0]?.item.prompt ?? "", folder]) {
+      expect(text).toContain(SCENARIOS[0]);
+      for (const hidden of [BROWSER_TEST, "table.test.tsx", "app/web/test", "COVERED-MARKER", "FINDING-MARKER", "FAILURE-MARKER"]) expect(text, hidden).not.toContain(hidden);
+    }
+  });
+
+  it("passes an empty batch with an empty report, before the sign-in and with no session (add-qa-skip-check, decision 10)", async () => {
+    await writeInput({ ...qaInput(), ...planQa({ specs: SPECS, tests: new Map(SCENARIOS.map((title) => [title, ["app/api/test/list.test.ts"]])), isBrowserTest: () => false, viewports: ["desktop", "mobile"], batchSize: 10 }) });
+    // Not even the QA login is needed.
+    const run = await qa({ env: { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "t" } });
+    expect(run.err).toBe("");
+    expect(run.code).toBe(QA_EXIT.ok);
+    expect(run.launches).toEqual([]);
+    expect(run.sessions).toEqual([]);
+    expect(await outcome()).toEqual({ passed: true });
+    expect(JSON.parse(await store.get(qaReportKey(CHANGE_ID, 1)))).toEqual({ scenarios: [], findings: [] });
+    expect(files(home)).toEqual([]);
   });
 
   it("Scenario: QA explorer cannot read outside its folders", async () => {
@@ -348,11 +403,13 @@ describe("factory-qa: the session", () => {
     const origins = testTarget().environments.test.origins;
     const desktop = run.sessions[0]?.configs["desktop"] ?? {};
     const mobile = run.sessions[0]?.configs["mobile"] ?? {};
-    expect(desktop).toEqual(serverConfig({ viewport: "desktop", origins, outputDir: join(home, "output", "desktop"), statePath: join(home, "qa-state.json"), login: LOGIN }));
+    expect(desktop).toEqual(serverConfig({ viewport: "desktop", origins, timezone: "Europe/Budapest", outputDir: join(home, "output", "desktop"), statePath: join(home, "qa-state.json"), login: LOGIN }));
     expect(desktop).toMatchObject({ webmcp: false, network: { allowedOrigins: origins }, redactUrlParams: ["code", "state"], browser: { isolated: true, launchOptions: { chromiumSandbox: false, headless: true } } });
     expect((mobile as { browser: { contextOptions: unknown } }).browser.contextOptions).toMatchObject({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     expect((desktop as { browser: { contextOptions: unknown } }).browser.contextOptions).toMatchObject({ viewport: { width: 1280, height: 800 } });
     expect((desktop as { browser: { contextOptions: Record<string, unknown> } }).browser.contextOptions).not.toHaveProperty("hasTouch");
+    // Both in the target's time zone.
+    for (const config of [desktop, mobile]) expect((config as { browser: { contextOptions: unknown } }).browser.contextOptions).toMatchObject({ timezoneId: "Europe/Budapest" });
     expect(chromiumArgs(origins)[0]).toBe(
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE test.vocab.logtion.app, EXCLUDE api.test.vocab.logtion.app, EXCLUDE vocab-test.auth.eu-central-1.amazoncognito.com, EXCLUDE cognito-idp.eu-central-1.amazonaws.com, EXCLUDE d2tpstq7myhvzo.cloudfront.net",
     );
@@ -407,7 +464,7 @@ describe("factory-qa: the session", () => {
 
   it("writes invalid-result for a result that fails the report's schema, and leaves no outcome on a crash", async () => {
     await writeInput();
-    await qa({ act: () => ({ verdict: "clean" }) });
+    await qa({ act: () => ({ ...report(), verdict: "clean" }) });
     expect(await outcome()).toMatchObject({ passed: false, reason: "invalid-result" });
 
     rmSync(join(tmp, "store"), { recursive: true, force: true });
@@ -484,8 +541,7 @@ describe("factory-qa: the target's files to upload (add-qa-files)", () => {
 
   it("gives a viewport the target does not test no files, and a target without files no files section", async () => {
     await writeInput();
-    const { viewports, login } = testTarget().qa;
-    const without = await qa({ target: testTarget({ qa: { viewports, login } }) });
+    const without = await qa({ target: testTarget({ qa: { ...testTarget().qa, files: undefined } }) });
     expect(without.code).toBe(QA_EXIT.ok);
     expect(without.sessions[0]?.item.prompt).not.toContain("Files to upload");
     let copies: string[] = [];

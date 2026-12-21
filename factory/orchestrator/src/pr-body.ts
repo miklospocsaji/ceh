@@ -7,7 +7,7 @@ import { CodeReviewResult, type CodeReviewFinding } from "@ceh/factory-artifacts
 import { listAttemptUsage, listAttempts, listComments, listTasks, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import { classificationOf } from "./design-flaw.ts";
 import type { HandlerContext } from "./handler.ts";
-import { QA, QA_ROLE } from "./qa-run.ts";
+import { lastQaRun } from "./qa-run.ts";
 import { countedReviews } from "./review.ts";
 
 /** Rewrites the body of the work item's open pull request, or, once released, of its merged one; nothing if it has neither. */
@@ -16,10 +16,10 @@ export async function writePullRequestBody(ctx: Pick<HandlerContext, "db" | "for
   if (pr !== undefined) await ctx.forge.updatePullRequest(pr.number, { body: await renderPullRequestBody(ctx, item, extras) });
 }
 
-/** The last accepted QA report's verdict, as a sentence. */
+/** The verdict of the last QA run that ended, as a sentence. */
 function qaVerdict(attempts: readonly AttemptRow[]): string {
-  const report = attempts.filter((attempt) => attempt.state === QA && attempt.role === QA_ROLE && attempt.outcome === "succeeded").at(-1)?.result as { verdict?: unknown } | null | undefined;
-  return typeof report?.verdict === "string" ? `The last QA verdict: \`${report.verdict}\`.` : "No QA report yet.";
+  const run = lastQaRun(attempts);
+  return run === undefined ? "No QA report yet." : `The last QA verdict: \`${run.verdict}\`.`;
 }
 
 interface RoleCost {

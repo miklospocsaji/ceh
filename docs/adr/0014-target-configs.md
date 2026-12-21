@@ -1,6 +1,6 @@
 # 0014 Target configs
 
-Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments) and 2026-12-07 (QA origins and sign-in)
+Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files), 2026-12-14 (template lists) and 2026-12-21 (browser tests, time zone and fixtures)
 
 ## Context
 
@@ -59,7 +59,7 @@ Writable paths are a security boundary: they decide what a session may change. A
 
 M4 (add-reviewer; `docs/m4-review-preview-qa-release.md`, section 8):
 - **`unitTestPath` and `coverageTestsDir` are non-empty lists.** The gates pass every unit test path to the unit command after their reporters, in order, and the coverage text scan looks in every listed directory, `*.test.tsx` included. A single string is refused, naming the target and the field.
-- **vocab follows `add-app-foundations`' layout.** Its implementer writes `app/*/src/**` except `app/contracts/**`, plus `infra/src/app-stack.ts` and `infra/src/app/**`; its test author writes `app/*/test/**` and `infra/test/**`. The base stacks, `infra/bin/**`, `infra/config.ts` and `infra/scripts/**` match no glob, so no role writes them. `app/e2e/**` returns to the test author's paths with M4.5's e2e gate. Its unit test paths are `app/` and `infra/`.
+- **vocab follows `add-app-foundations`' layout.** Its implementer writes `app/*/src/**` except `app/contracts/**`, plus `infra/src/app-stack.ts` and `infra/src/app/**`; its test author writes `app/*/test/**` and `infra/test/**`. The base stacks, `infra/bin/**`, `infra/config.ts` and `infra/scripts/**` match no glob, so no role writes them. `app/e2e/**` returns to the test author's paths with the e2e gate (planned for M4.5; on 14 December 2026 moved after M5). Its unit test paths are `app/` and `infra/`.
 - vocab's infra tests ran green in its build image before its paths changed (add-reviewer task 1.5), so its `build.Dockerfile` needs no new tool.
 
 ## Amendment 2026-12-06: environments
@@ -156,3 +156,55 @@ qa:
 - **The loader refuses** a name that is not a plain file name, a name listed twice, and a file that is missing or not a regular file, a symbolic link included.
 - **`about` goes into the QA explorer's prompt** outside the untrusted fences: it is the owner's text, as the rest of the config is.
 - A target's work items cannot change the files: they change only through `ceh`. A copy from the change branch would let agent-written work choose what it is tested with.
+
+## Amendment, 2026-12-14: what a template may hold
+
+The deployer checks every template before it deploys it (add-release-checks; ADR 0018, amendment of 2026-12-14). Most of its rules hold for any CDK target and are code. Two depend on the target, so it lists them:
+
+```yaml
+environments:
+  # … account and region as above, plus:
+  resourceTypes:
+    - AWS::IAM::Policy
+    - AWS::Lambda::Function
+    - Custom::Migrations
+    # …
+  test:
+    # … as above, plus:
+    parameters:
+      - /vocab/base/cluster-arn
+      - /vocab/base/test/database-secret-arn
+  prod:
+    # … as above, plus:
+    parameters:
+      - /vocab/base/cluster-arn
+      - /vocab/base/prod/database-secret-arn
+```
+
+- **`resourceTypes` is one list for both environments,** since one app stack is deployed twice. A type only one environment uses, such as `vocab`'s `Custom::S3AutoDeleteObjects` in `test`, is allowed in both.
+- **`parameters` is a list per environment:** the SSM parameters its template may read. `vocab`'s two differ only in the database secret's ARN, which is what keeps `test` out of production's database.
+- **All three are required and not empty.** The loader refuses a type that is not `AWS::<service>::<type>` or `Custom::<name>`, a parameter that is not a literal absolute name, a wildcard or placeholder in either, and a value listed twice.
+- **`vocab`'s lists are exactly what its two templates use** at `5f0dfab`. A change that needs a new type or parameter is refused at its test deploy until the owner adds it here and deploys `ceh`; for an issue known to need new infrastructure, the lists are extended first.
+- As with the stacks, a target's work items cannot change them: they change only through `ceh`.
+
+## Amendment, 2026-12-21: browser tests, the time zone and fixtures
+
+The worker now chooses which scenarios QA checks in the browser, and QA's skips showed what its browsers and files lacked (add-qa-skip-check; ADR 0019). A target names three more things:
+
+```yaml
+qa:
+  # … as above, plus:
+  timezone: Europe/Budapest
+  browserTests: [app/web/test/**]
+  files:
+    - name: kindle.db
+      about: "what the file holds, in one line"
+      fixture: app/fixtures/vocab.db
+```
+
+- **`browserTests` are the globs of the tests that render the app.** A scenario that one of them names is checked in the browser. They match as the writable globs do. Each lies under one of `coverageTestsDir`, where scenario titles are looked for. The loader refuses an empty list, a glob listed twice, one outside those directories and a `!` glob.
+- **`timezone` is the time zone of both viewports' browsers,** an IANA name that `Intl` knows. An offset such as `+01:00` is refused. The specs name local times, and a container runs in UTC.
+- **Both are required,** so a new target has to decide them.
+- **`fixture` is optional:** the path of the fixture in the target's repository that a QA file is a copy of. The specs use the fixtures' names, so the prompt gives it beside the file. It is the plain path of one file, with no wildcard.
+- **`vocab` gets two files for rare lookups:** `kindle-rare-lookups.db`, made up, and `kindle-one-more-lookup.db`, which is `kindle-older.db` with one more lookup. `targets/vocab/qa-files/make.ts` writes both, and a test compares the committed files with what it writes.
+- **That script is the one piece of code in a target's folder.** Nothing in the factory runs it but the test, and the images leave it out, so they still hold no code of a target.

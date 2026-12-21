@@ -1,33 +1,39 @@
 /**
- * add-qa-explorer task 5.5: the QA fix round. A small change planned with PLAN3 is built and
+ * add-qa-explorer task 5.5 and add-qa-skip-check task 5.1: the QA fix round, and resuming a work
+ * item stopped in QA, also one whose QA attempts have the older format. A small change planned with PLAN3 is built and
  * approved by Review, its pull request is open and it holds `test`, while #13 waits for it. Then
  * QA's report fails a scenario of task 1.2, which CheckQA reopens, and Step and Review run the
  * fix round, with fake build and role runners, the real local ledger and a temp remote.
  */
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { createWorkItem, environmentStatus, LedgerRecorder, listAttempts, listComments, listTasks, setWorkItemState, type WorkItemRow } from "@ceh/factory-ledger";
+import { closeAttempt, createWorkItem, environmentStatus, LedgerRecorder, listAttempts, listComments, listTasks, openAttempt, setAttemptClassification, setWorkItemState, type WorkItemRow } from "@ceh/factory-ledger";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { testTarget } from "@ceh/factory-target/testing";
 import { beforeAll, describe, expect, it } from "vitest";
-import { QaInput, type QaReport } from "@ceh/factory-artifacts";
+import { DeployInput, QaInput, type QaOutcome, type QaReport } from "@ceh/factory-artifacts";
 import { FsStore } from "../../worker/src/store.ts";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { cloudApprover, cloudReviser } from "../src/approval.ts";
 import { checkQa, QA_TRAILER, qaReopener } from "../src/check-qa.ts";
+import { checkTest } from "../src/check-test.ts";
 import { handleCommand, type CommandContext, type CommandOutcome } from "../src/commands/handle.ts";
+import { deployInputKey, deployNumberOf, deployOutcomeKey, synthOutcomeKey } from "../src/deploy-io.ts";
 import { adopt, type Adoption } from "../src/intake.ts";
 import { openPr } from "../src/open-pr.ts";
-import { qaMessagesKey, qaOutcomeKey, qaReportKey } from "../src/qa-io.ts";
-import { openQaAttempt, qaAttempts } from "../src/qa-run.ts";
+import { openDeployAttempt, prepareTest } from "../src/prepare-test.ts";
+import { renderPullRequestBody } from "../src/pr-body.ts";
+import { qaAttemptPrefix, qaInputKey, qaMessagesKey, qaOutcomeKey, qaReportKey } from "../src/qa-io.ts";
+import { planQa } from "../src/qa-plan.ts";
+import { openQaAttempt, QA_ROLE, qaAttempts } from "../src/qa-run.ts";
 import { review, reviewReopener } from "../src/review.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { buildTask, classified, codeFor, currentWorkItem, useBuildHarness } from "./build-harness.ts";
 import { FakeTaskTokens } from "./deploy-fixture.ts";
 import { EXECUTION, FakeEcsTasks, FakeExecutions, NEW_EXECUTION } from "./fake-executions.ts";
 import { createFakeRoleRunner, type FakeStep } from "./fake-role-runner.ts";
-import { APPROVE, builtWorkItem, PLAN3 } from "./review-fixture.ts";
-import { BOT, CHANGE, CHANGE_ID, git, ISSUE, PLAN, remoteHead, useWorkItemFixture } from "./work-item-fixture.ts";
+import { APPROVE, builtWorkItem, ownerPush, PLAN3 } from "./review-fixture.ts";
+import { BOT, CHANGE, CHANGE_ID, git, ISSUE, PLAN, remoteHead, SPEC, useWorkItemFixture } from "./work-item-fixture.ts";
 
 const TARGET = testTarget();
 const f = useWorkItemFixture("qa_fix");
@@ -53,11 +59,10 @@ const queued = async () => (await status()).queue.map((entry) => entry.issueNumb
 
 /** The QA report: the books scenario fails on mobile, with one major finding on it. */
 const REPORT: QaReport = {
-  verdict: "issues",
   scenarios: SCENARIOS.flatMap((scenario) =>
     (["desktop", "mobile"] as const).map((viewport) => {
       const failed = scenario === BOOKS_SCENARIO && viewport === "mobile";
-      return { scenario, viewport, status: failed ? ("fail" as const) : ("pass" as const), steps: ["open the import page"], screenshots: [], note: failed ? "The book list is empty on mobile." : "" };
+      return { scenario, viewport, status: failed ? ("fail" as const) : ("pass" as const), skipReason: null, steps: ["open the import page"], screenshots: [], note: failed ? "The book list is empty on mobile." : "Seen" };
     }),
   ),
   findings: [{ severity: "major", location: "/import on mobile", summary: "Books are not listed after the import.", scenario: BOOKS_SCENARIO }],
@@ -85,22 +90,34 @@ async function inQa(): Promise<WorkItemRow> {
   expect((await acquireTestState(lock, other, "token-13")).kind).toBe("waiting");
 
   // Deployed and smoke-checked: CheckTest opens QA attempt 1.
-  const deployed = await setWorkItemState(f.db.pool, item.id, "qa", { from: "awaiting-test" });
-  const base = {
+  await startRun(await setWorkItemState(f.db.pool, item.id, "qa", { from: "awaiting-test" }));
+  await leave(1, REPORT);
+  return currentWorkItem(f);
+}
+
+/** A deploy to `test` that passed, and the first attempt of its QA run, with both scenarios to check. */
+async function startRun(item: WorkItemRow): Promise<void> {
+  const deploy = await openDeployAttempt({ db: f.db.pool }, item);
+  await closeAttempt(f.db.pool, deploy.id, { outcome: "succeeded", result: { commit: remoteHead(f) } });
+  const specs = [{ capability: "vocab-import", content: SPEC }];
+  await openQaAttempt({ db: f.db.pool, store: store() }, item, {
     target: TARGET.name,
     changeId: CHANGE_ID,
     commit: remoteHead(f),
     web: TARGET.environments.test.web,
     issue: { number: ISSUE.number, title: ISSUE.title, body: ISSUE.body },
     proposal: "# Proposal\n",
-    specs: [{ capability: "import", content: SCENARIOS.map((title) => `#### Scenario: ${title}\n`).join("\n") }],
-    scenarios: SCENARIOS,
-  };
-  await openQaAttempt({ db: f.db.pool, store: store() }, deployed, base);
-  await store().put(qaMessagesKey(CHANGE_ID, 1), "");
-  await store().put(qaReportKey(CHANGE_ID, 1), JSON.stringify(REPORT));
-  await store().put(qaOutcomeKey(CHANGE_ID, 1), JSON.stringify({ passed: true }));
-  return currentWorkItem(f);
+    specs,
+    ...planQa({ specs, tests: new Map(), isBrowserTest: () => true, viewports: TARGET.qa.viewports, batchSize: 10 }),
+  });
+}
+
+/** What the QA task leaves for attempt `n`: a report, or a failed session's reason. */
+async function leave(n: number, left: QaReport | NonNullable<QaOutcome["reason"]>): Promise<void> {
+  const failed = typeof left === "string";
+  await store().put(qaMessagesKey(CHANGE_ID, n), "");
+  if (!failed) await store().put(qaReportKey(CHANGE_ID, n), JSON.stringify(left));
+  await store().put(qaOutcomeKey(CHANGE_ID, n), JSON.stringify(failed ? { passed: false, reason: left, detail: `The session ended with ${left}.` } : { passed: true }));
 }
 
 async function runCheckQa(steps: FakeStep[]) {
@@ -258,31 +275,22 @@ describe("resuming in and after QA (task 6.2)", { timeout: 120_000 }, () => {
     return adoption;
   }
 
-  /** Two QA reports labelled bug before the current one, as two QA fix rounds leave them. */
+  /** Two QA runs labelled bug before the current one, as two QA fix rounds leave them; the current one is attempt 3. */
   async function twoEarlierRounds(item: WorkItemRow): Promise<void> {
-    const [first] = await qaAttempts(f.db.pool, item.id);
-    await f.db.pool.query("UPDATE attempts SET ended_at = now(), outcome = 'succeeded', result = $2, classification = $3 WHERE id = $1", [
-      first?.id,
-      JSON.stringify(REPORT),
-      JSON.stringify({ kind: "bug", evidence: "round 1" }),
-    ]);
-    const input = QaInput.parse(JSON.parse(await store().get(`qa/${CHANGE_ID}/1/input.json`)));
-    const base = { target: input.target, changeId: input.changeId, commit: input.commit, web: input.web, issue: input.issue, proposal: input.proposal, specs: input.specs, scenarios: input.scenarios };
-    for (const n of [2, 3]) {
-      const opened = await openQaAttempt({ db: f.db.pool, store: store() }, item, base);
-      if (n === 2) {
-        await f.db.pool.query("UPDATE attempts SET ended_at = now(), outcome = 'succeeded', result = $2, classification = $3 WHERE id = $1", [
-          opened.id,
-          JSON.stringify(REPORT),
-          JSON.stringify({ kind: "bug", evidence: "round 2" }),
-        ]);
-      }
+    for (const n of [1, 2]) {
+      if (n === 2) await leave(n, REPORT);
+      expect((await runCheckQa([classified("bug", `round ${String(n)}`)])).kind).toBe("fix-round");
+      await rebuilt(item);
     }
-    await f.db.pool.query("UPDATE work_items SET qa_rounds = 2 WHERE id = $1", [item.id]);
-    await store().put(qaMessagesKey(CHANGE_ID, 3), "");
-    await store().put(qaReportKey(CHANGE_ID, 3), JSON.stringify(REPORT));
-    await store().put(qaOutcomeKey(CHANGE_ID, 3), JSON.stringify({ passed: true }));
+    await leave(3, REPORT);
   }
+
+  /** The fix round's build and review, told short, and the next deploy with its QA run. */
+  const rebuilt = async (item: WorkItemRow): Promise<void> => {
+    const h = builds.create([codeFor(BOOKS.files[0] ?? "")], [], { taskTokens: tokens });
+    expect((await buildTask(f, h, "1.2")).at(-1)?.kind).toBe("done");
+    await startRun(await setWorkItemState(f.db.pool, item.id, "qa", { from: "build" }));
+  };
 
   it("Scenario: Resume after an abort in QA deploys again", async () => {
     executions = new FakeExecutions();
@@ -352,5 +360,128 @@ describe("resuming in and after QA (task 6.2)", { timeout: 120_000 }, () => {
     await f.db.pool.query("UPDATE work_items SET state = 'escalated', stopped_in = 'qa' WHERE issue_number = $1", [ISSUE.number]);
     await f.db.pool.query("UPDATE attempts SET ended_at = now(), outcome = 'failed', failure_reason = 'login-failed' WHERE role = 'qa-explorer'");
     expect(await resume()).toMatchObject({ entry: "review", workItem: { state: "reviewing" } });
+  });
+
+  it("resumes as a fix round on a run whose last session failed: an earlier attempt carries its report", async () => {
+    executions = new FakeExecutions();
+    const item = await inQa();
+    // The first session leaves a check open, so the run goes on, and three sessions fail in a row.
+    await leave(1, { ...REPORT, scenarios: REPORT.scenarios.slice(1) });
+    for (const n of [2, 3, 4]) {
+      expect((await runCheckQa([])).kind).toBe("retry");
+      await leave(n, "error");
+    }
+    expect((await runCheckQa([classified("spec-ambiguity", "Which list holds the books?")])).kind).toBe("escalate");
+    const rows = await qaAttempts(f.db.pool, item.id);
+    expect(rows.map((row) => row.outcome)).toEqual(["succeeded", "failed", "failed", "failed"]);
+    executions.statuses.set(EXECUTION, "FAILED");
+    expect((await owner("/resume")).outcome).toBe("refused");
+
+    expect(await resume(GUIDANCE)).toMatchObject({ entry: "build", tasks: ["1.2"] });
+
+    expect((await listTasks(f.db.pool, item.id)).find((task) => task.taskId === "1.2")?.reopenedBy).toBe(rows[0]?.id);
+    const h = builds.create([codeFor(BOOKS.files[0] ?? "")], [], { taskTokens: tokens });
+    expect((await buildTask(f, h, "1.2")).at(-1)?.kind).toBe("done");
+    expect(h.build.calls[0]?.input.qaFindings?.scenarios).toMatchObject([{ scenario: BOOKS_SCENARIO, viewport: "mobile" }]);
+  });
+
+  it("resumes at Review, with no text, when the run ended with no verdict, whatever an earlier run was labelled", async () => {
+    executions = new FakeExecutions();
+    const item = await inQa();
+    await twoEarlierRounds(item);
+    // The third run is over the round limit, and its fix round is deployed again.
+    expect((await runCheckQa([classified("bug", "Still cut off.")])).kind).toBe("escalate");
+    await f.db.pool.query("UPDATE work_items SET state = 'qa', stopped_in = NULL WHERE id = $1", [item.id]);
+    await f.db.pool.query("UPDATE environments SET holder = $1, held_since = now() WHERE name = $2", [item.id, TEST_ENVIRONMENT]);
+    await startRun(await currentWorkItem(f));
+    for (const n of [4, 5, 6]) {
+      await leave(n, "error");
+      expect((await runCheckQa([])).kind).toBe(n === 6 ? "escalate" : "retry");
+    }
+    expect(await currentWorkItem(f)).toMatchObject({ state: "escalated", stoppedIn: "qa", qaRounds: 3 });
+
+    expect(await resume()).toMatchObject({ entry: "review", tasks: [], workItem: { state: "reviewing" } });
+    expect((await listTasks(f.db.pool, item.id)).every((task) => task.status === "done")).toBe(true);
+  });
+
+  /** #53 of vocab as it stopped: QA attempts 1 to 5 of the older format, in their files and results, the last one failed. */
+  async function olderFormat(): Promise<WorkItemRow> {
+    const item = await inQa();
+    const old = { verdict: "issues", ...REPORT };
+    const oldInput = { target: TARGET.name, changeId: CHANGE_ID, commit: remoteHead(f), web: TARGET.environments.test.web, proposal: "# Proposal\n", scenarios: SCENARIOS };
+    for (const n of [1, 2, 3, 4, 5]) {
+      const row = n === 1 ? (await qaAttempts(f.db.pool, item.id))[0] : await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(CHANGE_ID, n) });
+      if (row === undefined) throw new Error("no QA attempt");
+      await store().put(qaInputKey(CHANGE_ID, n), JSON.stringify({ ...oldInput, attempt: n }));
+      await store().put(qaReportKey(CHANGE_ID, n), JSON.stringify(old));
+      if (n % 2 === 0) {
+        await closeAttempt(f.db.pool, row.id, { outcome: "succeeded", result: old });
+        await setAttemptClassification(f.db.pool, row.id, { kind: "bug", evidence: `round ${String(n / 2)}` });
+      } else {
+        await closeAttempt(f.db.pool, row.id, { outcome: "failed", failureReason: "invalid-result" });
+      }
+    }
+    await f.db.pool.query("UPDATE work_items SET state = 'escalated', stopped_in = 'qa', qa_rounds = 3 WHERE id = $1", [item.id]);
+    await f.db.pool.query("UPDATE environments SET holder = NULL, held_since = NULL WHERE holder = $1", [item.id]);
+    return currentWorkItem(f);
+  }
+
+  /** PrepareTest to CheckTest on the current head, as the cloud runs them. */
+  async function deployToTest(): Promise<void> {
+    const repo = mkdtempSync(join(f.root, "deploy-"));
+    git(f.root, "clone", "--quiet", f.remote, repo);
+    const ctx = { db: f.db.pool, forge: f.forge, target: TARGET, store: store(), taskTokens: tokens, home: f.home, repo };
+    expect((await prepareTest({ ...ctx, committer: BOT, cloneUrl: f.remote }, await currentWorkItem(f))).kind).toBe("advance");
+    const open = (await listAttempts(f.db.pool, (await currentWorkItem(f)).id)).find((attempt) => attempt.role === "deploy" && attempt.endedAt === null);
+    if (open === undefined) throw new Error("no open deploy");
+    const n = deployNumberOf(open);
+    const { commit } = DeployInput.parse(JSON.parse(await store().get(deployInputKey(CHANGE_ID, n))));
+    for (const key of [synthOutcomeKey, deployOutcomeKey]) await store().put(key(CHANGE_ID, n), JSON.stringify({ passed: true, log: "ok\n" }));
+    const { runRole } = createFakeRoleRunner(new LedgerRecorder(f.db.pool), []);
+    const fetch = () => Promise.resolve(Response.json({ commit }));
+    expect((await checkTest({ ...ctx, runRole, classifier, fetch, now: () => 0, sleep: () => Promise.resolve() }, await currentWorkItem(f))).kind).toBe("deployed");
+  }
+
+  it("Scenario: Work item with old QA reports is resumed", async () => {
+    executions = new FakeExecutions();
+    const item = await olderFormat();
+    // Its status and its pull request's body ignore the old reports.
+    expect((await owner("/status")).outcome).toBe("applied");
+    expect(f.forge.comments.at(-1)?.body).toContain("3 of 2 QA rounds, no QA report yet");
+    expect(await renderPullRequestBody({ db: f.db.pool }, item)).toContain("QA rounds: 3. No QA report yet.");
+    await f.db.pool.query("UPDATE environments SET holder = NULL, held_since = NULL");
+    await f.db.pool.query("DELETE FROM environment_queue");
+    // Web tests name both scenarios, so both are checked in the browser.
+    ownerPush(f, "app/web/test/import.test.tsx", SCENARIOS.map((title) => `it("Scenario: ${title}", () => {});\n`).join(""));
+
+    // No text is asked for, and it goes through Review and the test deploy.
+    expect(await resume()).toMatchObject({ entry: "review", tasks: [], workItem: { state: "reviewing", qaRounds: 0 } });
+    expect((await review(builds.review([APPROVE], { taskTokens: tokens }).ctx, await currentWorkItem(f))).kind).toBe("approve");
+    await openPr({ db: f.db.pool, forge: f.forge, target: TARGET, store: store() }, await currentWorkItem(f));
+    expect((await acquireTestState({ db: f.db.pool, forge: f.forge, target: TARGET, taskTokens: tokens }, await currentWorkItem(f), "token-53")).kind).toBe("held");
+    await deployToTest();
+
+    expect(await currentWorkItem(f)).toMatchObject({ state: "qa" });
+    expect((await qaAttempts(f.db.pool, item.id)).map((row) => [row.storePrefix, row.outcome])).toEqual([
+      ...[1, 2, 3, 4, 5].map((n) => [qaAttemptPrefix(CHANGE_ID, n), n % 2 === 0 ? "succeeded" : "failed"]),
+      [qaAttemptPrefix(CHANGE_ID, 6), null],
+    ]);
+    const input = QaInput.parse(JSON.parse(await store().get(qaInputKey(CHANGE_ID, 6))));
+    expect(input.progress.checks.map((check) => [check.scenario, check.settled, check.status])).toEqual(SCENARIOS.flatMap((title) => [[title, false, null], [title, false, null]]));
+    expect(input.progress.sessions).toEqual([]);
+
+    // The new run's end is routed like any other: the old labels count for nothing.
+    await leave(6, REPORT);
+    expect(await runCheckQa([classified("bug", "Fixable in 1.2.")])).toMatchObject({ kind: "fix-round", tasks: ["1.2"], workItem: { qaRounds: 1 } });
+  });
+
+  it("builds a task an older format's report reopened, with nothing of that report", async () => {
+    executions = new FakeExecutions();
+    await inQa();
+    expect((await runCheckQa([classified("bug", "Fixable in 1.2.")])).kind).toBe("fix-round");
+    await f.db.pool.query("UPDATE attempts SET result = $1 WHERE role = 'qa-explorer'", [JSON.stringify({ verdict: "issues", ...REPORT })]);
+    const h = builds.create([codeFor(BOOKS.files[0] ?? "")], [], { taskTokens: tokens });
+    expect((await buildTask(f, h, "1.2")).at(-1)?.kind).toBe("done");
+    expect(h.build.calls[0]?.input.qaFindings).toEqual({ scenarios: [], findings: [] });
   });
 });

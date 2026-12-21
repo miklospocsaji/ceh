@@ -3,7 +3,7 @@
  * run"): under `qa/<change-id>/`, apart from `work-items/*` and `deploys/*`, so no build, synth
  * or deployer task can forge them. The worker writes `next.json` and `<n>/input.json`; the QA
  * task writes everything under `<n>/output/`, `outcome.json` last. The worker copies the
- * screenshots an accepted report names to `qa-evidence/<random>/`, which a CloudFront
+ * screenshots a QA run's settled checks name to `qa-evidence/<random>/`, which a CloudFront
  * distribution serves. The schemas are `QaNext`, `QaInput`, `QaReport` and `QaOutcome` in
  * `@ceh/factory-artifacts`.
  */
@@ -44,12 +44,12 @@ export function qaMessagesKey(changeId: string, attempt: number): string {
   return `${qaOutputPrefix(changeId, attempt)}/messages.jsonl`;
 }
 
-/** CheckQA's record of why an attempt failed, `{ reason, evidence }`: the next attempt's evidence, and an escalation's. */
+/** CheckQA's record of why an attempt failed, `{ reason, evidence }`. */
 export function qaCheckKey(changeId: string, attempt: number): string {
   return `${qaAttemptPrefix(changeId, attempt)}/check.json`;
 }
 
-/** The screenshots CheckQA published for an accepted report, `{ folder, files }`: a repeated CheckQA reuses them. */
+/** The screenshots CheckQA published for a QA run, `{ folder, files }`, under the attempt that carries its report: a repeated CheckQA reuses them. */
 export function qaPublishedKey(changeId: string, attempt: number): string {
   return `${qaAttemptPrefix(changeId, attempt)}/published.json`;
 }

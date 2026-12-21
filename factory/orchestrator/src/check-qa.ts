@@ -1,23 +1,28 @@
 /**
- * CheckQA (add-qa-explorer design, "CheckQA"): after the QA task, it records the QA attempt, checks
- * its report, publishes what the report names, and routes. `check-qa --issue <n>` is a worker task
- * with a task token, like Review, since a fix round returns task ids.
+ * CheckQA (add-qa-explorer design, "CheckQA"; add-qa-skip-check, decisions 2 to 8): after the QA
+ * task, it records the QA attempt, merges its report into the QA run, and routes. `check-qa
+ * --issue <n>` is a worker task with a task token, like Review, since a fix round returns task ids.
  *
- * 1. Accepts only `qa`, and only the holder of `test`. The open QA attempt's `messages.jsonl` is
- *    replayed into the ledger, then its outcome read.
- * 2. A failed sign-in (`login-failed`) ran no model. The first of a QA run writes the next input and
- *    answers 23; the second escalates, naming the step.
- * 3. A failed attempt (no outcome, a failed session, a report that fails the checks) is closed with
- *    its reason, and its evidence kept in `check.json`. A session stopped on its turn cap or budget,
- *    or with the wrong auth mode, escalates at once. Below MAX_QA_ATTEMPTS failed attempts in the QA
- *    run, the next input is written with the evidence, and it answers 23; otherwise it escalates.
- * 4. An accepted report closes the attempt with the report as its result. Its screenshots are copied
- *    to `qa-evidence/<128 random bits>/<viewport>-<k>.png` and the report is posted on the pull
- *    request, once, found again by a marker with the attempt id.
- * 5. `clean`: the work item is `awaiting-acceptance` and keeps `test`, answer 0; AwaitAcceptance,
+ * 1. Accepts only `qa`, and only the holder of `test`. The attempt's outcome, report and
+ *    screenshots are read, and `advance` (`qa-progress.ts`) says from them and the attempt's input
+ *    what the run is now, whether the attempt failed, and what comes next. It is a pure function,
+ *    so a CheckQA that repeats on an attempt it has recorded gets the same answer.
+ * 2. The open attempt's `messages.jsonl` is replayed into the ledger, and the attempt closed: with
+ *    the run's report so far as its result, or with its failure reason. A failed one has no result;
+ *    what it left open, its notes and the split of its batch live on in the next attempt's input.
+ * 3. Another session: the next input is written with its batch, the run and a failure's evidence,
+ *    its attempt opened, and it answers 23.
+ * 4. The run ends with no verdict (the wrong auth mode, the second failed sign-in, the third failed
+ *    session in a row, the session limit): it escalates, and names the checks still open.
+ * 5. The run ends with a verdict. The run's last attempt that succeeded carries it, which is an
+ *    earlier one when a failed session ended the run: its id is in the comment's marker and the
+ *    reopening commit's trailer, and it gets the label. The screenshots the settled checks name are
+ *    copied to `qa-evidence/<128 random bits>/<viewport>-<k>.png`, and the run is posted on the
+ *    pull request once.
+ * 6. `clean`: the work item is `awaiting-acceptance` and keeps `test`, answer 0; AwaitAcceptance,
  *    next, asks the owner (add-acceptance-release).
- * 6. `issues`: the failure classifier labels the report once, and the label is stored on the QA
- *    attempt (`flaky` counts as `infra`; a failed classifier as `bug`). Then:
+ * 7. `issues`: the failure classifier labels the run once (`flaky` counts as `infra`; a failed
+ *    classifier as `bug`). Then:
  *    - `bug`: a QA round. Above MAX_QA_ROUNDS it escalates; otherwise the tasks are reopened in one
  *      commit (trailer `Factory-QA`), the issue gets one comment, the work item is `build` and
  *      keeps `test`, and it answers 14 with the tasks.
@@ -26,18 +31,19 @@
  *    - `design-flaw` and `spec-ambiguity` escalate.
  *    Every escalation frees `test` (`escalateWith`).
  *
- * A QA run is the attempts since the deploy that last passed; a QA round, since the last report
- * labelled `bug`. After a `/resume` of an escalated work item, only what came after it counts.
+ * A QA round is what came after the last run labelled `bug`. After a `/resume` of an escalated work
+ * item, only what came after it counts.
  */
 import { randomBytes } from "node:crypto";
 import { mkdir, open, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ClassificationResult, QaCheck, QaOutcome, QaPublished, QaReport, type QaFinding, type QaInput } from "@ceh/factory-artifacts";
+import { ClassificationResult, isQaScreenshotName, QaOutcome, QaPublished, QaReport, QaRunReport, type QaInput, type QaProgress, type QaVerdict } from "@ceh/factory-artifacts";
 import {
   closeAttempt,
   heldEnvironment,
   LedgerRecorder,
   listAttempts,
+  listAttemptTurns,
   listMessages,
   listTasks,
   openAttempt,
@@ -49,31 +55,17 @@ import {
   type FailureReason,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { AttemptFailed, limitMessage, renderClassifierPrompt, replayMessages, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, renderClassifierPrompt, replayMessages, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable, type TaskTokens } from "./approval.ts";
 import { classificationOf } from "./design-flaw.ts";
 import { escalateWith } from "./escalation.ts";
-import { fence } from "./evidence.ts";
 import { ensureWorktree, resetToRemoteHead, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
-import { DEPLOY_ROLE, DEPLOYING_TEST } from "./prepare-test.ts";
+import { DEPLOYING_TEST } from "./prepare-test.ts";
 import { qaCheckKey, qaEvidenceKey, qaMessagesKey, qaOutcomeKey, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";
-import {
-  expectedPairs,
-  failedScenarios,
-  MAX_QA_ATTEMPTS,
-  MAX_QA_LOGINS,
-  MAX_QA_ROUNDS,
-  openQaAttempt,
-  pairKey,
-  QA,
-  QA_ROLE,
-  qaAttemptNumber,
-  qaAttempts,
-  qaTasksToReopen,
-  readQaInput,
-  type QaStore,
-} from "./qa-run.ts";
+import { failuresBlock, findingsBlock, imageKey, openChecksBlock, qaMarker, reportBody, untrustedBlock, type QaSessionFigures } from "./qa-comment.ts";
+import { advance, qaRunReport, type QaAdvance, type QaEscalationReason, type QaScreenshotProblem, type QaSession } from "./qa-progress.ts";
+import { failedScenarios, lastQaRun, MAX_QA_ATTEMPTS, MAX_QA_ROUNDS, openQaAttempt, QA, QA_ROLE, qaAttemptNumber, qaAttempts, qaTasksToReopen, readQaInput, wasHandedOver, type QaStore } from "./qa-run.ts";
 import { AWAITING_ACCEPTANCE } from "./acceptance.ts";
 import { counts, retriesSince, roundsSince } from "./resume.ts";
 import { commitReopened, type ReopenerOptions, type ReopenReview } from "./review.ts";
@@ -84,11 +76,7 @@ export const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 /** The trailer that ties the reopening commit to the QA attempt, so a repeated CheckQA finds it. */
 export const QA_TRAILER = "Factory-QA";
-/** Failures that are never retried: a limit, which only a changed YAML line moves, and a wrong auth mode. */
-const NO_RETRY: readonly string[] = ["max-turns", "budget", "auth-mode-mismatch"];
 const BUILD = "build";
-
-const STATUS_CELL: Readonly<Record<string, string>> = { pass: "✅ pass", fail: "❌ **fail**", blocked: "⛔ **blocked**", skipped: "⏭️ skipped" };
 
 export interface CheckQaContext extends HandlerContext {
   store: QaStore;
@@ -113,7 +101,7 @@ export interface CheckQaContext extends HandlerContext {
 
 /**
  * - `clean`: the work item is `awaiting-acceptance` and keeps `test` (exit 0).
- * - `retry`: the next QA attempt's input is written (exit 23).
+ * - `retry`: the run goes on, and the next QA attempt is open (exit 23).
  * - `fix-round`: the tasks are reopened, and the work item is `build` (exit 14).
  * - `deploy-again`: the work item is `deploying-test` (exit 22).
  * - `escalate`: the work item is escalated, and `test` is free (exit 3).
@@ -130,31 +118,39 @@ export async function checkQa(ctx: CheckQaContext, item: WorkItemRow): Promise<C
   const held = await heldEnvironment(ctx.db, item.id);
   if (held?.name !== TEST_ENVIRONMENT || held.heldSince === null) throw new NotApplicable(`work item ${item.changeId} does not hold the test environment`);
   const attempts = await qaAttempts(ctx.db, item.id);
-  let attempt = attempts.find((row) => row.endedAt === null) ?? attempts.at(-1);
+  const attempt = attempts.find((row) => row.endedAt === null) ?? attempts.at(-1);
   if (attempt === undefined) throw new NotApplicable(`work item ${item.changeId} has no QA attempt; CheckTest opens one`);
-  if (attempt.endedAt === null) attempt = await record(ctx, item, attempt);
-  if (attempt.outcome === "succeeded") return route(ctx, item, attempt);
   if (attempt.outcome === "aborted") throw new NotApplicable(`QA attempt ${attempt.id} of ${item.changeId} was aborted`);
-  return retryOrEscalate(ctx, item, attempt);
+  const input = await readQaInput(ctx.store, attempt, item.changeId);
+  if (input === undefined) throw new NotApplicable(`the input of QA attempt ${String(qaAttemptNumber(attempt))} of ${item.changeId} has an older format; a new deploy starts a new QA run`);
+  // A CheckQA that died after it opened this attempt runs again before the session has: the answer is still that it runs.
+  if (attempt.endedAt === null && input.progress.sessions.length > 0 && !(await ctx.store.exists(qaOutcomeKey(item.changeId, input.attempt))) && !(await wasHandedOver(ctx.db, item, attempt))) {
+    return { kind: "retry", workItem: item };
+  }
+
+  const session = await readSession(ctx, item, input.attempt);
+  const step = advance(input.progress, input.batch, session);
+  if (attempt.endedAt === null) await record(ctx, item, attempt, input, step);
+  const { next, progress } = step;
+  if (next.kind === "session") {
+    // A failed sign-in brings no evidence of its own: the session before it still has its.
+    const evidence = next.evidence ?? (step.failure?.reason === "login-failed" ? input.evidence : undefined);
+    const following: QaInput = { ...input, batch: next.batch, progress };
+    delete following.evidence;
+    await openQaAttempt(ctx, item, evidence === undefined ? following : { ...following, evidence });
+    return { kind: "retry", workItem: item };
+  }
+  if (next.kind === "escalate") return escalateRun(ctx, item, progress, next.reason, step.failure);
+  return route(ctx, item, { input, progress, verdict: next.verdict, rows: await runRows(ctx, item, progress) });
 }
 
 // ---------------------------------------------------------------------------------------------
-// Recording
+// Reading and recording a session
 
-/** Records the open attempt from what the QA task left, and closes it. */
-async function record(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow): Promise<AttemptRow> {
-  const { db, store } = ctx;
-  const n = qaAttemptNumber(attempt);
-  // The messages first, so the cost is recorded whatever comes next; a repeat finds them there.
-  const messages = qaMessagesKey(item.changeId, n);
-  if ((await listMessages(db, attempt.id)).length === 0 && (await store.exists(messages))) {
-    await replayMessages(await store.get(messages), item.id, QA_ROLE, new LedgerRecorder(db));
-  }
-
-  const failed = async (reason: FailureReason, evidence: string): Promise<AttemptRow> => {
-    await store.put(qaCheckKey(item.changeId, n), `${JSON.stringify({ reason, evidence }, null, 2)}\n`);
-    return closeAttempt(db, attempt.id, { outcome: "failed", failureReason: reason });
-  };
+/** What the QA task left for attempt `n`: its report, with the screenshots that cannot be published, or why there is none. */
+async function readSession(ctx: CheckQaContext, item: WorkItemRow, n: number): Promise<QaSession> {
+  const { store } = ctx;
+  const failed = (reason: FailureReason, evidence: string): QaSession => ({ attempt: n, failure: { reason, evidence } });
   const outcomeKey = qaOutcomeKey(item.changeId, n);
   const outcome = (await store.exists(outcomeKey)) ? QaOutcome.safeParse(parseJson(await store.get(outcomeKey))) : undefined;
   if (outcome === undefined) return failed("no-outcome", "The QA task ended without writing outcome.json, after the state machine's retries.");
@@ -163,11 +159,9 @@ async function record(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRo
 
   const reportKey = qaReportKey(item.changeId, n);
   if (!(await store.exists(reportKey))) return failed("invalid-result", "The QA task wrote a passed outcome but no report.json.");
-  const parsed = QaReport.safeParse(parseJson(await store.get(reportKey)));
-  if (!parsed.success) return failed("invalid-result", parsed.error.issues.map((issue) => `report.json: ${issue.path.join(".") || "(root)"}: ${issue.message}`).join("\n"));
-  const problem = await reportProblem(ctx, item, n, await readQaInput(store, attempt, item.changeId), parsed.data);
-  if (problem !== undefined) return failed("invalid-result", problem);
-  return closeAttempt(db, attempt.id, { outcome: "succeeded", result: parsed.data });
+  const report = QaReport.safeParse(parseJson(await store.get(reportKey)));
+  if (!report.success) return failed("invalid-result", report.error.issues.map((issue) => `report.json: ${issue.path.join(".") || "(root)"}: ${issue.message}`).join("\n"));
+  return { attempt: n, report: report.data, screenshotProblems: await screenshotProblems(ctx, item, n, report.data) };
 }
 
 function parseJson(text: string): unknown {
@@ -178,51 +172,35 @@ function parseJson(text: string): unknown {
   }
 }
 
-/**
- * Why a report that parsed is not acceptable (decision 10), or undefined: every scenario of the
- * input on every viewport of the target exactly once and nothing else, findings only on those
- * scenarios, and every screenshot it names uploaded under its viewport, a PNG, at most 5 MB.
- */
-export async function reportProblem(ctx: Pick<CheckQaContext, "store" | "target" | "home">, item: WorkItemRow, n: number, input: QaInput, report: QaReport): Promise<string | undefined> {
-  const viewports = ctx.target.qa.viewports;
-  const problems: string[] = [];
-  const seen = new Map<string, number>();
-  for (const entry of report.scenarios) seen.set(pairKey(entry.scenario, entry.viewport), (seen.get(pairKey(entry.scenario, entry.viewport)) ?? 0) + 1);
-  for (const viewport of viewports) {
-    const missing = input.scenarios.filter((scenario) => !seen.has(pairKey(scenario, viewport)));
-    if (missing.length > 0) problems.push(`Missing on \`${viewport}\`: ${missing.map((title) => JSON.stringify(title)).join(", ")}.`);
-  }
-  const expected = new Set(expectedPairs(input.scenarios, viewports));
-  const repeated = report.scenarios.filter((entry, index) => (seen.get(pairKey(entry.scenario, entry.viewport)) ?? 0) > 1 && report.scenarios.findIndex((other) => other.scenario === entry.scenario && other.viewport === entry.viewport) === index);
-  for (const entry of repeated) problems.push(`${JSON.stringify(entry.scenario)} on \`${entry.viewport}\` is reported more than once.`);
-  const unknown = report.scenarios.filter((entry) => !expected.has(pairKey(entry.scenario, entry.viewport)));
-  for (const entry of unknown) problems.push(`${JSON.stringify(entry.scenario)} on \`${entry.viewport}\` is not a scenario of the change on a viewport of the target. Use the titles in scenarios.json exactly, on ${viewports.join(" and ")}.`);
-  for (const finding of report.findings) {
-    if (finding.scenario !== null && !input.scenarios.includes(finding.scenario)) problems.push(`A finding names the scenario ${JSON.stringify(finding.scenario)}, which is not in scenarios.json; use a title from it, or null.`);
-  }
-  if (problems.length > 0) return problems.join("\n");
-
+/** The screenshots a report names that were not uploaded under their viewport, or are no PNG of at most 5 MB. */
+async function screenshotProblems(ctx: Pick<CheckQaContext, "store" | "home">, item: WorkItemRow, n: number, report: QaReport): Promise<QaScreenshotProblem[]> {
+  const problems: QaScreenshotProblem[] = [];
+  const seen = new Set<string>();
   const dir = join(ctx.home, "qa-check", String(n));
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
   try {
-    for (const entry of report.scenarios) {
-      for (const name of new Set(entry.screenshots)) {
-        const key = qaScreenshotKey(item.changeId, n, entry.viewport, name);
+    for (const { viewport, screenshots } of report.scenarios) {
+      for (const name of screenshots) {
+        // No key is built from a name with a folder in it; `advance` refuses such a name itself.
+        if (!isQaScreenshotName(name) || seen.has(`${viewport}/${name}`)) continue;
+        seen.add(`${viewport}/${name}`);
+        const key = qaScreenshotKey(item.changeId, n, viewport, name);
         if (!(await ctx.store.exists(key))) {
-          problems.push(`The screenshot ${name} named for ${JSON.stringify(entry.scenario)} on \`${entry.viewport}\` was not uploaded: take it with browser_take_screenshot on the ${entry.viewport} browser, with no file name, and name the file its answer gives.`);
+          problems.push({ viewport, name, problem: "was not uploaded: take it with browser_take_screenshot, with no file name, and name the file its answer gives" });
           continue;
         }
-        const path = join(dir, `${entry.viewport}-${name}`);
+        const path = join(dir, `${viewport}-${name}`);
         await ctx.store.getFile(key, path);
         const problem = await imageProblem(path);
-        if (problem !== undefined) problems.push(`The screenshot ${name} on \`${entry.viewport}\` ${problem}.`);
+        if (problem !== undefined) problems.push({ viewport, name, problem });
+        await rm(path, { force: true });
       }
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-  return problems.length === 0 ? undefined : problems.join("\n");
+  return problems;
 }
 
 /** Why a file is not a publishable screenshot: not a PNG by its first bytes, or over the size limit. */
@@ -239,81 +217,85 @@ async function imageProblem(path: string): Promise<string | undefined> {
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Failed attempts
-
-/** The attempts of the current QA run that count: after the deploy that last passed, and after an escalated `/resume`. */
-async function runAttempts(ctx: CheckQaContext, item: WorkItemRow): Promise<AttemptRow[]> {
-  const all = await listAttempts(ctx.db, item.id);
-  const deployed = all.filter((attempt) => attempt.state === DEPLOYING_TEST && attempt.role === DEPLOY_ROLE && attempt.outcome === "succeeded").at(-1);
-  const since = deployed === undefined ? 0n : BigInt(deployed.id);
-  const resetAt = await retriesSince(ctx.db, item.id);
-  return all.filter((attempt) => attempt.state === QA && attempt.role === QA_ROLE && BigInt(attempt.id) > since && counts(attempt, resetAt));
-}
-
-async function readCheck(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow): Promise<RetryEvidence> {
-  const key = qaCheckKey(item.changeId, qaAttemptNumber(attempt));
-  const parsed = (await ctx.store.exists(key)) ? QaCheck.safeParse(parseJson(await ctx.store.get(key))) : undefined;
-  const reason = attempt.failureReason ?? "error";
-  return parsed?.success === true ? parsed.data : { reason, evidence: `The QA attempt failed with \`${reason}\`.` };
-}
-
-async function retryOrEscalate(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow): Promise<CheckQaOutcome> {
-  const run = await runAttempts(ctx, item);
-  const last = await readCheck(ctx, item, attempt);
-  const failed = run.filter((row) => row.outcome === "failed");
-
-  if (attempt.failureReason === "login-failed") {
-    const logins = failed.filter((row) => row.failureReason === "login-failed").length;
-    if (logins >= MAX_QA_LOGINS) {
-      const login = `\`/ceh/targets/${ctx.target.name}/qa-login\``;
-      return escalate(ctx, item, [
-        `The factory escalated \`${item.changeId}\` to the owner: QA's scripted sign-in failed ${String(logins)} times, so no QA session ran.`,
-        fence(last.evidence),
-        `Check the QA login in ${login} and the sign-in steps (\`qa.login\` in \`targets/${ctx.target.name}/target.yaml\`) against the sign-in page. The page's screenshot is kept in the artifact store under \`qa/${item.changeId}/\`. Then reply \`/resume\`: the change is deployed again, and QA runs.`,
-      ], `QA sign-in failed ${String(logins)} times`);
+/** Records the open attempt: its messages, then its end. */
+async function record(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow, input: QaInput, step: QaAdvance): Promise<void> {
+  const { db, store } = ctx;
+  // The messages first, so the cost is recorded whatever comes next; a repeat finds them there.
+  const messages = qaMessagesKey(item.changeId, input.attempt);
+  if ((await listMessages(db, attempt.id)).length === 0 && (await store.exists(messages))) {
+    await replayMessages(await store.get(messages), item.id, QA_ROLE, new LedgerRecorder(db));
+  }
+  if (step.failure !== undefined) {
+    await store.put(qaCheckKey(item.changeId, input.attempt), `${JSON.stringify(step.failure, null, 2)}\n`);
+    // A verdict needs an attempt that carries it. A session that finds a defect succeeds, so there
+    // always is one; were there none, this attempt would carry it, so that no defect is ever lost.
+    const carries = step.next.kind === "verdict" && !(await runRows(ctx, item, step.progress)).some((row) => row.outcome === "succeeded");
+    if (!carries) {
+      await closeAttempt(db, attempt.id, { outcome: "failed", failureReason: step.failure.reason });
+      return;
     }
-    return retry(ctx, item, attempt, undefined);
   }
-
-  const limit = limitMessage(ctx.qaExplorer, last.reason);
-  if (NO_RETRY.includes(last.reason)) {
-    const summary = limit !== undefined ? `The QA explorer stopped on a limit. ${limit}` : `The QA attempt failed with \`${last.reason}\`, which is never retried.`;
-    return escalate(ctx, item, [`The factory escalated \`${item.changeId}\` to the owner. ${summary}`, "Reply `/resume` to deploy the change again and run QA."], `QA escalated: ${last.reason}`);
-  }
-  const used = failed.filter((row) => row.failureReason !== "login-failed").length;
-  if (used >= MAX_QA_ATTEMPTS) {
-    return escalate(ctx, item, [
-      `The factory escalated \`${item.changeId}\` to the owner. QA failed ${String(used)} attempts in a row; the last one failed with \`${last.reason}\`. Its evidence:`,
-      fence(last.evidence),
-      "Reply `/resume` to deploy the change again and run QA.",
-    ], `QA escalated after ${String(used)} attempt(s): ${last.reason}`);
-  }
-  return retry(ctx, item, attempt, last);
+  await closeAttempt(db, attempt.id, { outcome: "succeeded", result: qaRunReport(step.progress, input.commit) });
 }
 
-/** Writes the next attempt's input, from this run's first, with the evidence, and opens it. */
-async function retry(ctx: CheckQaContext, item: WorkItemRow, previous: AttemptRow, evidence: RetryEvidence | undefined): Promise<CheckQaOutcome> {
-  const input = await readQaInput(ctx.store, previous, item.changeId);
-  await openQaAttempt(ctx, item, { target: input.target, changeId: input.changeId, commit: input.commit, web: input.web, issue: input.issue, proposal: input.proposal, specs: input.specs, scenarios: input.scenarios }, evidence);
-  return { kind: "retry", workItem: item };
+/** The attempts of the run, one per session, oldest first. */
+async function runRows(ctx: CheckQaContext, item: WorkItemRow, progress: QaProgress): Promise<AttemptRow[]> {
+  const numbers = new Set(progress.sessions.map((session) => session.attempt));
+  return (await qaAttempts(ctx.db, item.id)).filter((row) => numbers.has(qaAttemptNumber(row)));
 }
 
 // ---------------------------------------------------------------------------------------------
-// Accepted reports
+// A run that ends with no verdict
 
-async function route(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow): Promise<CheckQaOutcome> {
-  const report = QaReport.parse(attempt.result);
+function escalateRun(ctx: CheckQaContext, item: WorkItemRow, progress: QaProgress, reason: QaEscalationReason, failure: QaAdvance["failure"]): Promise<CheckQaOutcome> {
+  const lead = `The factory escalated \`${item.changeId}\` to the owner`;
+  const last = failure === undefined ? [] : [`The last session failed with \`${failure.reason}\`. Its evidence:`, untrustedBlock(failure.evidence)];
+  const limit = limitMessage(ctx.qaExplorer, failure?.reason);
+  const rest = [...(limit === undefined ? [] : [limit]), ...openChecksBlock(progress), "Reply `/resume` to deploy the change again and run QA from the start."];
+  const signIns = progress.sessions.filter((session) => session.failure === "login-failed").length;
+  switch (reason) {
+    case "auth-mode-mismatch":
+      return escalate(ctx, item, [`${lead}. A QA session ran in the wrong auth mode (\`auth-mode-mismatch\`), which is never tried again.`, ...rest], "QA escalated: auth-mode-mismatch");
+    case "login-failed":
+      return escalate(ctx, item, [
+        `${lead}: QA's scripted sign-in failed ${String(signIns)} times${signIns === progress.sessions.length ? ", so no QA session ran" : ""}.`,
+        untrustedBlock(failure?.evidence ?? ""),
+        `Check the QA login in \`/ceh/targets/${ctx.target.name}/qa-login\` and the sign-in steps (\`qa.login\` in \`targets/${ctx.target.name}/target.yaml\`) against the sign-in page. The page's screenshot is kept in the artifact store under \`qa/${item.changeId}/\`. Then reply \`/resume\`: the change is deployed again, and QA runs.`,
+      ], `QA sign-in failed ${String(signIns)} times`);
+    case "failed-sessions":
+      return escalate(ctx, item, [`${lead}. QA failed ${String(MAX_QA_ATTEMPTS)} sessions in a row, and found no defect before.`, ...last, ...rest], `QA escalated after ${String(MAX_QA_ATTEMPTS)} failed sessions: ${failure?.reason ?? "error"}`);
+    case "session-limit": {
+      const sessions = String(progress.sessions.length - signIns);
+      return escalate(ctx, item, [`${lead}. QA has had the ${sessions} sessions a change of this size gets, and found no defect, but could not settle every check.`, ...last, ...rest], `QA escalated after ${sessions} sessions with checks still open`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A run that ends with a verdict
+
+/** A QA run that ended with a verdict. */
+interface EndedRun {
+  /** The last attempt's input. */
+  input: QaInput;
+  progress: QaProgress;
+  verdict: QaVerdict;
+  /** The run's attempts, oldest first. */
+  rows: readonly AttemptRow[];
+}
+
+async function route(ctx: CheckQaContext, item: WorkItemRow, run: EndedRun): Promise<CheckQaOutcome> {
+  const attempt = run.rows.filter((row) => row.outcome === "succeeded").at(-1);
+  if (attempt === undefined) throw new Error(`the QA run of ${item.changeId} ended with ${run.verdict} and no attempt that succeeded`);
   const n = qaAttemptNumber(attempt);
-  const input = await readQaInput(ctx.store, attempt, item.changeId);
-  const images = await publish(ctx, item, n, report);
-  await postReport(ctx, item, attempt, n, input, report, images);
+  // The run after its last session: what the attempt's result holds, and any later note.
+  const report = run.progress;
+  await postReport(ctx, item, attempt, run);
 
   // A clean run awaits the owner's acceptance, keeping `test`; AwaitAcceptance announces it (add-acceptance-release).
-  if (report.verdict === "clean") return { kind: "clean", workItem: await setWorkItemState(ctx.db, item.id, AWAITING_ACCEPTANCE, { from: QA }) };
+  if (run.verdict === "clean") return { kind: "clean", workItem: await setWorkItemState(ctx.db, item.id, AWAITING_ACCEPTANCE, { from: QA }) };
 
   const label = classificationOf(attempt) ?? (await classify(ctx, item, attempt, n, report));
-  const failures = failedScenarios(report);
   if (label.kind === "spec-ambiguity" || label.kind === "design-flaw") {
     const why = label.kind === "spec-ambiguity" ? "the failure classifier found the spec ambiguous. The owner's answer to this question is needed:" : "the failure classifier found a flaw in the design, which QA does not send back to Design:";
     return escalateReport(ctx, item, n, report, why, label.evidence, label.kind);
@@ -323,7 +305,7 @@ async function route(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow
     if (earlier.length === 0) {
       await ctx.forge.comment(
         item.issueNumber,
-        [`QA attempt ${String(n)} of \`${item.changeId}\` found issues, which the failure classifier labelled \`infra\`:`, fence(label.evidence), "The change is deployed to `test` again after a wait, and QA runs again. No task is reopened."].join("\n\n"),
+        [`QA attempt ${String(n)} of \`${item.changeId}\` found issues, which the failure classifier labelled \`infra\`:`, untrustedBlock(label.evidence), "The change is deployed to `test` again after a wait, and QA runs again. No task is reopened."].join("\n\n"),
       );
       return { kind: "deploy-again", workItem: await setWorkItemState(ctx.db, item.id, DEPLOYING_TEST, { from: QA }) };
     }
@@ -337,7 +319,8 @@ async function route(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow
   if (rounds > MAX_QA_ROUNDS) {
     return escalateReport(ctx, workItem, n, report, `the QA round limit (${String(MAX_QA_ROUNDS)}) is reached: this is QA round ${String(rounds)}. The classifier's evidence:`, label.evidence, `QA round limit (${String(MAX_QA_ROUNDS)})`);
   }
-  const tasks = await reopenForQa(ctx, workItem, attempt, report, rounds);
+  const tasks = await reopenForQa(ctx, workItem, attempt, rounds);
+  const failures = failedScenarios(report);
   await ctx.forge.comment(
     item.issueNumber,
     [
@@ -345,7 +328,7 @@ async function route(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow
       failures.length === 0 ? "None; the findings below are blockers or major." : failures.map((entry) => `- ${entry.scenario} on \`${entry.viewport}\`: ${entry.status}`).join("\n"),
       ...findingsBlock(report.findings),
       `The failure classifier labelled the report \`${label.kind}\`:`,
-      fence(label.evidence),
+      untrustedBlock(label.evidence),
       `Reopened tasks: ${tasks.join(", ")}. The implementer fixes them, the change is reviewed and deployed to \`test\` again, and QA runs again. This work item keeps \`test\` meanwhile.`,
     ].join("\n\n"),
   );
@@ -360,8 +343,8 @@ async function roundAttempts(ctx: CheckQaContext, item: WorkItemRow): Promise<At
   return lastBug === undefined ? attempts : attempts.filter((row) => BigInt(row.id) > BigInt(lastBug.id));
 }
 
-/** Runs the failure classifier once on the report and stores its label on the QA attempt; `flaky` is `infra`, a failed classifier `bug`. */
-async function classify(ctx: CheckQaContext, item: WorkItemRow, qaAttempt: AttemptRow, n: number, report: QaReport): Promise<{ kind: string; evidence: string }> {
+/** Runs the failure classifier once on the run and stores its label on the QA attempt that carries it; `flaky` is `infra`, a failed classifier `bug`. */
+async function classify(ctx: CheckQaContext, item: WorkItemRow, qaAttempt: AttemptRow, n: number, report: QaProgress): Promise<{ kind: string; evidence: string }> {
   const worktree = join(ctx.home, "classify-qa");
   await mkdir(worktree, { recursive: true });
   const attempt = await openAttempt(ctx.db, { workItemId: item.id, state: QA, role: ctx.classifier.name });
@@ -384,7 +367,7 @@ async function classify(ctx: CheckQaContext, item: WorkItemRow, qaAttempt: Attem
 }
 
 /** Reopens the report's tasks for a QA fix round, in the work item's worktree at the branch head. */
-async function reopenForQa(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow, report: QaReport, round: number): Promise<string[]> {
+async function reopenForQa(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow, round: number): Promise<string[]> {
   return reopenQaTasks(ctx, item, attempt, { repo: ctx.repo, home: ctx.home, ...(ctx.committer === undefined ? {} : { committer: ctx.committer }) }, (ids) =>
     `chore(${item.changeId}): reopen tasks ${ids.join(", ")} for QA round ${String(round)}\n\nQA round ${String(round)} of issue #${String(item.issueNumber)} found issues.`,
   );
@@ -398,7 +381,7 @@ async function reopenQaTasks(
   options: ReopenerOptions,
   message: (ids: readonly string[]) => string,
 ): Promise<string[]> {
-  const ids = qaTasksToReopen(QaReport.parse(attempt.result), await listTasks(ctx.db, item.id));
+  const ids = qaTasksToReopen(QaRunReport.parse(attempt.result), await listTasks(ctx.db, item.id));
   const worktree = await ensureWorktree({ repo: options.repo, changeId: item.changeId, branch: item.branch, ...(options.home === undefined ? {} : { home: options.home }) });
   await resetToRemoteHead(worktree, item.branch, item.changeId);
   await commitReopened({ ...ctx, ...(options.committer === undefined ? {} : { committer: options.committer }) }, item, worktree, ids, { trailer: QA_TRAILER, attemptId: attempt.id, message: message(ids) });
@@ -406,18 +389,19 @@ async function reopenQaTasks(
 }
 
 /**
- * The QA attempt a work item escalated on, when it escalated on an accepted report: in `qa`, with
- * its last QA report labelled `design-flaw` or `spec-ambiguity`, or labelled `bug` over the round
- * limit. A `/resume` of it starts a fix round on that report and needs the owner's text, as after a
- * review (add-qa-explorer, "Commands and resuming"). Undefined otherwise: an escalation on a failed
- * sign-in, a limit, failed attempts or `infra` resumes at Review, and the change is deployed again.
+ * The QA attempt that carries the run a work item escalated on, when that run ended with a verdict:
+ * in `qa`, with the run of the current deploy labelled `design-flaw` or `spec-ambiguity`, or
+ * labelled `bug` over the round limit. A `/resume` of it starts a fix round on that report and needs
+ * the owner's text, as after a review (add-qa-explorer, "Commands and resuming"). Undefined
+ * otherwise: a run that ended with no verdict, whatever an earlier one was labelled, a report of an
+ * older format and `infra` resume at Review, and the change is deployed again.
  */
 export async function qaEscalation(db: Db, item: WorkItemRow): Promise<AttemptRow | undefined> {
   if (item.state !== "escalated" || item.stoppedIn !== QA) return undefined;
-  const last = (await qaAttempts(db, item.id)).at(-1);
-  if (last?.outcome !== "succeeded" || !QaReport.safeParse(last.result).success) return undefined;
-  const label = classificationOf(last)?.kind;
-  return label === "design-flaw" || label === "spec-ambiguity" || (label === "bug" && item.qaRounds > MAX_QA_ROUNDS) ? last : undefined;
+  const run = lastQaRun(await listAttempts(db, item.id));
+  if (run?.current !== true) return undefined;
+  const label = classificationOf(run.attempt)?.kind;
+  return label === "design-flaw" || label === "spec-ambiguity" || (label === "bug" && item.qaRounds > MAX_QA_ROUNDS) ? run.attempt : undefined;
 }
 
 /** Reopens an escalated QA report's tasks, for Adopt: in the work item's worktree at the branch head. */
@@ -434,17 +418,16 @@ async function escalate(ctx: CheckQaContext, item: WorkItemRow, parts: readonly 
   return { kind: "escalate", workItem: transition.workItem, reason: transition.reason };
 }
 
-/** An escalation on an accepted report: the failed scenarios, the findings and the evidence. `/resume` with text starts a fix round on it. */
-function escalateReport(ctx: CheckQaContext, item: WorkItemRow, n: number, report: QaReport, why: string, evidence: string, reason: string): Promise<CheckQaOutcome> {
-  const failures = failedScenarios(report);
+/** An escalation on a run's report: the failed scenarios, the findings and the evidence. `/resume` with text starts a fix round on it. */
+function escalateReport(ctx: CheckQaContext, item: WorkItemRow, n: number, report: QaProgress, why: string, evidence: string, reason: string): Promise<CheckQaOutcome> {
   return escalate(
     ctx,
     item,
     [
       `The factory escalated \`${item.changeId}\` to the owner. QA attempt ${String(n)} found issues, and ${why}`,
-      fence(evidence),
+      untrustedBlock(evidence),
       "The failed and blocked scenarios:",
-      failures.length === 0 ? "None." : fence(failures.map((entry) => `- ${entry.scenario} on ${entry.viewport}: ${entry.status}${entry.note === "" ? "" : `: ${entry.note}`}`).join("\n")),
+      failuresBlock(report),
       ...findingsBlock(report.findings),
       "No task was reopened. Reply `/resume` followed by what the build roles should change, to start a fix round on this report.",
     ],
@@ -452,21 +435,16 @@ function escalateReport(ctx: CheckQaContext, item: WorkItemRow, n: number, repor
   );
 }
 
-function findingsBlock(findings: readonly QaFinding[]): string[] {
-  if (findings.length === 0) return [];
-  return ["The findings (severity, location: summary):", fence(findings.map((finding) => `- ${finding.severity} ${finding.location}: ${finding.summary}${finding.scenario === null ? "" : ` (${finding.scenario})`}`).join("\n"))];
-}
-
 // ---------------------------------------------------------------------------------------------
 // Publishing
 
 /**
- * Copies the screenshots the report names, and no other, to `qa-evidence/<folder>/<viewport>-<k>.png`
- * under a random folder; a repeated CheckQA reuses the folder `published.json` records and copies
- * the files again, since the worker can only write there. Returns
- * each one's URL, by viewport and browser name.
+ * Copies the screenshots the run's settled checks name, and no other, each from the attempt that
+ * took it, to `qa-evidence/<folder>/<viewport>-<k>.png` under a random folder; a repeated CheckQA
+ * reuses the folder `published.json` records and copies the files again, since the worker can only
+ * write there. Returns each one's URL, by `imageKey`.
  */
-async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, report: QaReport): Promise<Map<string, string>> {
+async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, progress: QaProgress): Promise<Map<string, string>> {
   const key = qaPublishedKey(item.changeId, n);
   const recorded = (await ctx.store.exists(key)) ? QaPublished.safeParse(parseJson(await ctx.store.get(key))) : undefined;
   let published: QaPublished;
@@ -474,17 +452,18 @@ async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, report
     published = recorded.data;
   } else {
     const folder = (ctx.randomFolder ?? (() => randomBytes(16).toString("hex")))();
-    const files: QaPublished["files"] = [];
+    const files = new Map<string, QaPublished["files"][number]>();
     const counters = new Map<string, number>();
-    for (const entry of report.scenarios) {
-      for (const name of entry.screenshots) {
-        if (files.some((file) => file.viewport === entry.viewport && file.name === name)) continue;
-        const k = (counters.get(entry.viewport) ?? 0) + 1;
-        counters.set(entry.viewport, k);
-        files.push({ viewport: entry.viewport, name, file: `${entry.viewport}-${String(k)}.png` });
+    for (const { attempt, viewport, settled, screenshots } of progress.checks) {
+      for (const name of screenshots) {
+        const image = imageKey(attempt, viewport, name);
+        if (!settled || attempt === null || files.has(image)) continue;
+        const k = (counters.get(viewport) ?? 0) + 1;
+        counters.set(viewport, k);
+        files.set(image, { attempt, viewport, name, file: `${viewport}-${String(k)}.png` });
       }
     }
-    published = { folder, files };
+    published = { folder, files: [...files.values()] };
     // Recorded first, so a repeat copies into the same folder.
     await ctx.store.put(key, `${JSON.stringify(published, null, 2)}\n`);
   }
@@ -492,13 +471,15 @@ async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, report
   await mkdir(dir, { recursive: true });
   const urls = new Map<string, string>();
   try {
-    for (const file of published.files) {
+    for (const { attempt, viewport, name, file } of published.files) {
       // Copied every time: the worker may only write under qa-evidence/, so it cannot ask whether a
       // file is there (S3 refuses the HEAD), and a repeat writes the same bytes to the same key.
-      const path = join(dir, file.file);
-      await ctx.store.getFile(qaScreenshotKey(item.changeId, n, file.viewport, file.name), path);
-      await ctx.store.putFile(qaEvidenceKey(published.folder, file.file), path);
-      urls.set(`${file.viewport}/${file.name}`, `${ctx.evidenceUrl.replace(/\/+$/, "")}/${published.folder}/${file.file}`);
+      const path = join(dir, file);
+      await ctx.store.getFile(qaScreenshotKey(item.changeId, attempt, viewport, name), path);
+      // Checked when its session ended; the later sessions' tasks could write there since.
+      if ((await imageProblem(path)) !== undefined) continue;
+      await ctx.store.putFile(qaEvidenceKey(published.folder, file), path);
+      urls.set(imageKey(attempt, viewport, name), `${ctx.evidenceUrl.replace(/\/+$/, "")}/${published.folder}/${file}`);
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -506,44 +487,18 @@ async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, report
   return urls;
 }
 
-/** The marker that ties a posted report to its QA attempt, so a repeated CheckQA posts it once. */
-export function qaMarker(attemptId: string): string {
-  return `<!-- factory-qa: ${attemptId} -->`;
-}
-
-/** Posts the report on the pull request, unless a comment with its marker is there already. */
-async function postReport(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow, n: number, input: QaInput, report: QaReport, images: Map<string, string>): Promise<void> {
+/** Publishes the run's screenshots and posts it on the pull request, unless a comment with its marker is there already. */
+async function postReport(ctx: CheckQaContext, item: WorkItemRow, attempt: AttemptRow, { input, progress, verdict, rows }: EndedRun): Promise<void> {
+  const images = await publish(ctx, item, qaAttemptNumber(attempt), progress);
   const pr = await ctx.forge.findPullRequest(item.branch);
   if (pr === undefined) return;
   const marker = qaMarker(attempt.id);
   if ((await ctx.forge.listComments(pr.number)).some((comment) => comment.body.includes(marker))) return;
-  await ctx.forge.comment(pr.number, reportBody(ctx, item, n, input, report, images, marker));
-}
-
-/** A cell's text: the title as a table cell, with no pipe or line break. */
-function cell(text: string): string {
-  return text.replace(/[\r\n]+/g, " ").replaceAll("|", "\\|");
-}
-
-/** The report as a pull request comment: a table of scenarios by viewport, the notes and findings fenced, then the screenshots. */
-export function reportBody(ctx: Pick<CheckQaContext, "target">, item: WorkItemRow, n: number, input: QaInput, report: QaReport, images: Map<string, string>, marker: string): string {
-  const viewports = ctx.target.qa.viewports;
-  const status = (scenario: string, viewport: string) => STATUS_CELL[report.scenarios.find((entry) => entry.scenario === scenario && entry.viewport === viewport)?.status ?? ""] ?? "";
-  const table = [`| Scenario | ${viewports.join(" | ")} |`, `| --- | ${viewports.map(() => "---").join(" | ")} |`, ...input.scenarios.map((scenario) => `| ${cell(scenario)} | ${viewports.map((viewport) => status(scenario, viewport)).join(" | ")} |`)];
-  const notes = report.scenarios.filter((entry) => entry.note.trim() !== "").map((entry) => `- ${entry.scenario} on ${entry.viewport} (${entry.status}): ${entry.note}`);
-  const shots = report.scenarios.flatMap((entry) =>
-    entry.screenshots.flatMap((name) => {
-      const url = images.get(`${entry.viewport}/${name}`);
-      return url === undefined ? [] : [`**${entry.viewport}**, ${cell(entry.scenario)} (${entry.status}):\n\n![${entry.viewport} screenshot](${url})`];
-    }),
-  );
-  return [
-    `## QA of \`${item.changeId}\`: ${report.verdict}`,
-    `QA attempt ${String(n)}, on \`test\` at ${ctx.target.environments.test.web}, commit ${input.commit}.`,
-    table.join("\n"),
-    ...(notes.length === 0 ? [] : ["The QA explorer's notes, as it wrote them:", fence(notes.join("\n"))]),
-    ...(report.findings.length === 0 ? ["No findings."] : findingsBlock(report.findings)),
-    ...(shots.length === 0 ? [] : ["### Screenshots", ...[...new Set(shots)]]),
-    marker,
-  ].join("\n\n");
+  const turns = await listAttemptTurns(ctx.db, item.id);
+  const sessions = progress.sessions.map((session): QaSessionFigures => {
+    const row = rows.find((candidate) => qaAttemptNumber(candidate) === session.attempt);
+    return { ...session, turns: row === undefined ? undefined : turns.get(row.id), costUsd: row?.costUsdEstimate ?? null };
+  });
+  const { web } = ctx.target.environments.test;
+  await ctx.forge.comment(pr.number, reportBody({ changeId: item.changeId, verdict, web, commit: input.commit, viewports: ctx.target.qa.viewports, progress, sessions, images, marker }));
 }

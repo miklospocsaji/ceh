@@ -5,11 +5,11 @@
  * the QA image. Nothing here leaves the network but the fixture's log, read with `docker exec`.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { QaInput } from "@ceh/factory-artifacts";
-import { qaInputKey, qaNextKey } from "@ceh/factory-orchestrator";
-import { FIXTURE_SCENARIO } from "./probe.ts";
+import { QaInput, QaReport } from "@ceh/factory-artifacts";
+import { advance, planQa, qaInputKey, qaNextKey, qaReportKey, qaScreenshotKey, type QaAdvance } from "@ceh/factory-orchestrator";
+import { FIXTURE_SCENARIO, REFUSAL_SCENARIO, REFUSAL_TEXT, REFUSED_PATH } from "./probe.ts";
 
 const PROBE = "/app/factory/worker/test/qa-fixture/probe.ts";
 const SITE = "/app/factory/worker/test/qa-fixture/site.ts";
@@ -120,10 +120,16 @@ export class FixtureNetwork {
   }
 }
 
-/** A store holding attempt 1's input for the fixture's one scenario, and an `out` folder, both writable by the container's user. */
+/** A store holding attempt 1's input, one batch of the fixture's two scenarios, and an `out` folder, both writable by the container's user. */
 export function writeFixtureInput(root: string, changeId: string): { store: string; out: string } {
   const store = join(root, "store");
   const out = join(root, "out");
+  const specs: QaInput["specs"] = [
+    {
+      capability: "fixture",
+      content: `## ADDED Requirements\n\n### Requirement: The home page names the user\nThe home page SHALL show "Signed in as" and the user's email address, and a "Sign out" button.\n\n#### Scenario: ${FIXTURE_SCENARIO}\n- **WHEN** a signed-in user opens the home page\n- **THEN** it shows "Signed in as" with their email address, and a "Sign out" button\n\n### Requirement: The word list says why it refuses\nThe word list SHALL show the reason when it cannot show what its address asks for.\n\n#### Scenario: ${REFUSAL_SCENARIO}\n- **WHEN** a signed-in user opens the address \`${REFUSED_PATH}\`\n- **THEN** the page shows "${REFUSAL_TEXT}"\n`,
+    },
+  ];
   const input: QaInput = {
     target: "vocab",
     changeId,
@@ -131,15 +137,11 @@ export function writeFixtureInput(root: string, changeId: string): { store: stri
     commit: "0".repeat(40),
     // factory-qa takes the web URL from the target, as the origins: this one is only on record.
     web: "https://test.vocab.logtion.app/",
-    issue: { number: 1, title: "Show who is signed in", body: "The app's home page should say who is signed in." },
-    proposal: "# Proposal\n\nThe home page names the signed-in user, and offers to sign out.\n",
-    specs: [
-      {
-        capability: "fixture",
-        content: `## ADDED Requirements\n\n### Requirement: The home page names the user\nThe home page SHALL show "Signed in as" and the user's email address, and a "Sign out" button.\n\n#### Scenario: ${FIXTURE_SCENARIO}\n- **WHEN** a signed-in user opens the home page\n- **THEN** it shows "Signed in as" with their email address, and a "Sign out" button\n`,
-      },
-    ],
-    scenarios: [FIXTURE_SCENARIO],
+    issue: { number: 1, title: "Show who is signed in, and why a list is refused", body: "The app's home page should say who is signed in, and the word list why it shows no words." },
+    proposal: "# Proposal\n\nThe home page names the signed-in user, and offers to sign out. The word list says why it refuses.\n",
+    specs,
+    // No test names the scenarios, so the browser checks both.
+    ...planQa({ specs, tests: new Map(), isBrowserTest: () => false, viewports: ["desktop", "mobile"], batchSize: 10 }),
   };
   const inputKey = qaInputKey(changeId, 1);
   mkdirSync(join(store, inputKey, ".."), { recursive: true });
@@ -148,4 +150,20 @@ export function writeFixtureInput(root: string, changeId: string): { store: stri
   mkdirSync(out);
   for (const dir of [store, join(store, "qa"), join(store, "qa", changeId), join(store, inputKey, ".."), out]) chmodSync(dir, 0o777);
   return { store, out };
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** The QA run after attempt 1, as CheckQA works it out from the attempt's input, report and uploaded screenshots. */
+export function advanceFixture(store: string, changeId: string): QaAdvance {
+  const input = QaInput.parse(JSON.parse(readFileSync(join(store, qaInputKey(changeId, 1)), "utf8")));
+  const report = QaReport.parse(JSON.parse(readFileSync(join(store, qaReportKey(changeId, 1)), "utf8")));
+  const screenshotProblems = report.scenarios.flatMap(({ viewport, screenshots }) =>
+    screenshots.flatMap((name) => {
+      const path = join(store, qaScreenshotKey(changeId, 1, viewport, name));
+      if (!existsSync(path)) return [{ viewport, name, problem: "was not uploaded" }];
+      return readFileSync(path).subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE) ? [] : [{ viewport, name, problem: "is not a PNG image" }];
+    }),
+  );
+  return advance(input.progress, input.batch, { attempt: 1, report, screenshotProblems });
 }

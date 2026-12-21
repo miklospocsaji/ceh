@@ -1,4 +1,4 @@
-export { checkCoverage, missingScenarios, scenarioTitles, testNames } from "./coverage.ts";
+export { checkCoverage, missingScenarios, scenarioTests, scenarioTitles, testNames } from "./coverage.ts";
 export type { CoverageOptions, TestNamesOptions } from "./coverage.ts";
 export { boundOutput, OUTPUT_LIMIT, redact } from "./redact.ts";
 export type { GateCommands } from "./checks.ts";

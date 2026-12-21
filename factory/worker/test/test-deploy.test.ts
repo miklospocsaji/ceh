@@ -170,6 +170,27 @@ describe("factory-worker check-test", { timeout: 60_000 }, () => {
   });
 });
 
+describe("factory-worker check-test on a refused template (add-release-checks task 1.5)", { timeout: 60_000 }, () => {
+  it("Scenario: Refused template deploys nothing", async () => {
+    await reviewedWorkItem(f, 40);
+    await run(["acquire-test", "--issue", "40"], { taskToken: "token-40" });
+    await run(["prepare-test", "--issue", "40"]);
+    const detail = "resource-type: VocabApp-test: resource `Intruder` has the type `AWS::IAM::User`, which the target does not list";
+    await f.store.put(synthOutcomeKey(changeIdOf(40), 1), JSON.stringify({ passed: true, log: "" }));
+    // What factory-deploy writes for it (deploy.test.ts, the same scenario).
+    await f.store.put(deployOutcomeKey(changeIdOf(40), 1), JSON.stringify({ passed: false, reason: "assembly-refused", detail, log: "" }));
+
+    // No classifier step is scripted, so a session would fail the test.
+    const { code } = await run(["check-test", "--issue", "40"], { fetch: () => Promise.reject(new Error("no smoke check")) }, []);
+
+    expect(code).toBe(WORKER_EXIT.escalated);
+    expect(await stateOf(40)).toBe("escalated");
+    const comment = f.forge.comments.filter((entry) => entry.issueNumber === 40).at(-1)?.body;
+    expect(comment).toContain("resource-type");
+    expect(comment).toContain("Intruder");
+  });
+});
+
 describe("factory-worker escalate frees test", { timeout: 60_000 }, () => {
   it("Scenario: Escalation frees test", async () => {
     await reviewedWorkItem(f, 40);
@@ -192,9 +213,8 @@ describe("factory-worker check-qa", { timeout: 60_000 }, () => {
   const PASSED = JSON.stringify({ passed: true, log: "" });
   const EVIDENCE = { qaEvidenceUrl: "https://d1234abcd.cloudfront.net" };
   const CLEAN = {
-    verdict: "clean",
     scenarios: ["Thing is shown", "Thing is listed", "Thing is renamed on mobile"].flatMap((scenario) =>
-      ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", steps: ["open"], screenshots: [], note: "" })),
+      ["desktop", "mobile"].map((viewport) => ({ scenario, viewport, status: "pass", skipReason: null, steps: ["open"], screenshots: [], note: "Seen" })),
     ),
     findings: [],
   };
@@ -260,6 +280,22 @@ describe("factory-worker check-qa", { timeout: 60_000 }, () => {
 
     expect(code).toBe(WORKER_EXIT.qaRetry);
     expect(f.tokens.successes.at(-1)).toEqual({ taskToken: "token-qa", output: JSON.stringify({ exitCode: 23, tasks: [] }) });
+  });
+
+  it("answers 23 again for a session whose token was never answered, and takes no outcome as a failure after that (add-qa-skip-check task 4.2)", async () => {
+    await inQa();
+    await f.store.put(qaOutcomeKey(changeIdOf(40), 1), JSON.stringify({ passed: false, reason: "error", detail: "the session failed" }));
+    const attempts = async () => (await f.db.pool.query<{ outcome: string | null }>("SELECT outcome FROM attempts WHERE role = 'qa-explorer' ORDER BY id")).rows.map((row) => row.outcome);
+    const succeed = f.tokens.succeed.bind(f.tokens);
+    f.tokens.succeed = () => Promise.reject(new Error("Step Functions is down"));
+    expect((await run(["check-qa", "--issue", "40"], { taskToken: "token-1", ...EVIDENCE })).code).toBe(WORKER_EXIT.error);
+    f.tokens.succeed = succeed;
+
+    expect((await run(["check-qa", "--issue", "40"], { taskToken: "token-2", ...EVIDENCE })).code).toBe(WORKER_EXIT.qaRetry);
+    expect(await attempts()).toEqual(["failed", null]);
+
+    expect((await run(["check-qa", "--issue", "40"], { taskToken: "token-3", ...EVIDENCE })).code).toBe(WORKER_EXIT.qaRetry);
+    expect(await attempts()).toEqual(["failed", "failed", null]);
   });
 
   it("refuses to run without its task token, and fails the task with a fixed cause without the evidence URL", async () => {

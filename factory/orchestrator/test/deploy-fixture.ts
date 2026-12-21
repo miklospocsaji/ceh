@@ -103,25 +103,36 @@ export async function approveHead(f: DeployFixture, item: WorkItemRow, head: str
 /** The scenarios of the delta spec `reviewedWorkItem` pushes, in order. */
 export const CHANGE_SCENARIOS = ["Thing is shown", "Thing is listed", "Thing is renamed on mobile"];
 
-/** Pushes the change's `proposal.md` and one delta spec with CHANGE_SCENARIOS, as the planner's branch holds them. Returns the head. */
-export function pushChangeFolder(f: Fixture, issueNumber: number): string {
+/** What a reviewed change holds beside its proposal and code. */
+export interface ChangeOptions {
+  /** The scenario titles of the delta spec's requirements, one list per requirement; CHANGE_SCENARIOS unless given. */
+  requirements?: readonly (readonly string[])[];
+  /** Further files of the change, such as the tests that name its scenarios. */
+  files?: Readonly<Record<string, string>>;
+}
+
+/** Pushes the change's `proposal.md` and one delta spec, as the planner's branch holds them. Returns the head. */
+export function pushChangeFolder(f: Fixture, issueNumber: number, options: ChangeOptions = {}): string {
   const folder = `openspec/changes/${changeIdOf(issueNumber)}`;
   pushChange(f, issueNumber, `${folder}/proposal.md`, `# Proposal\n\nShow the thing of #${String(issueNumber)}.\n`);
+  for (const [file, content] of Object.entries(options.files ?? {})) pushChange(f, issueNumber, file, content);
   const spec = [
     "## ADDED Requirements",
     "",
-    "### Requirement: Things are shown",
-    "The app SHALL show the thing.",
-    "",
-    ...CHANGE_SCENARIOS.flatMap((title) => [`#### Scenario: ${title}`, "- **WHEN** the user opens the app", "- **THEN** the thing is there", ""]),
+    ...(options.requirements ?? [CHANGE_SCENARIOS]).flatMap((titles, index) => [
+      `### Requirement: Things are shown${index === 0 ? "" : ` ${String(index + 1)}`}`,
+      "The app SHALL show the thing.",
+      "",
+      ...titles.flatMap((title) => [`#### Scenario: ${title}`, "- **WHEN** the user opens the app", "- **THEN** the thing is there", ""]),
+    ]),
   ].join("\n");
   return pushChange(f, issueNumber, `${folder}/specs/things/spec.md`, spec);
 }
 
 /** A work item of the issue in `state`, its change pushed and its head approved by Review. */
-export async function reviewedWorkItem(f: DeployFixture, issueNumber: number, state = "pr-open"): Promise<WorkItemRow> {
+export async function reviewedWorkItem(f: DeployFixture, issueNumber: number, state = "pr-open", change: ChangeOptions = {}): Promise<WorkItemRow> {
   pushChange(f, issueNumber);
-  const head = pushChangeFolder(f, issueNumber);
+  const head = pushChangeFolder(f, issueNumber, change);
   const changeId = changeIdOf(issueNumber);
   const item = await createWorkItem(f.db.pool, { repository: TARGET.repository, issueNumber, changeId, branch: changeId, state });
   await approveHead(f, item, head);

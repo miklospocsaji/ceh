@@ -32,7 +32,7 @@
  *
  * A `/resume` with no text of a work item escalated after a `changes-requested` review is refused:
  * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer). So is one
- * of a work item escalated on an accepted QA report (add-qa-explorer, `qaEscalation`).
+ * of a work item escalated on a QA run's report (add-qa-explorer, `qaEscalation`).
  * An unknown verb is `unknown` in every state. `/resume` is "running" while DescribeExecution says
  * so, whatever the state; a work item in a running state whose execution ended (stopped or failed
  * outside the factory) can be resumed. A local run's work item, with no execution, answers `/abort`

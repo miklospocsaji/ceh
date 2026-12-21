@@ -92,6 +92,23 @@ const stacks = z
   .min(1)
   .refine((names) => new Set(names).size === names.length, "must not list a stack twice");
 
+/** A list of plain strings that each match `pattern`, not empty and with none twice; an error names the value. */
+const literalList = (pattern: RegExp, what: string) =>
+  z
+    .array(
+      z.string().superRefine((value, ctx) => {
+        if (!pattern.test(value)) ctx.addIssue({ code: "custom", message: `${value} must be ${what}` });
+      }),
+    )
+    .min(1)
+    .refine((values) => new Set(values).size === values.length, "must not list a value twice");
+
+/** The CloudFormation resource types a template may hold (add-release-checks): AWS or custom, with no wildcard. */
+const resourceTypes = literalList(/^(AWS::[A-Za-z0-9]+::[A-Za-z0-9]+|Custom::[A-Za-z0-9_@-]+)$/, "an AWS::<service>::<type> or Custom::<name> resource type, with no wildcard");
+
+/** The SSM parameters an environment's template may read (add-release-checks): literal absolute names. */
+const parameters = literalList(/^(\/[A-Za-z0-9_.-]+)+$/, "a literal absolute SSM parameter name, such as /app/test/name");
+
 const testEnvironment = z.strictObject({
   /** The branch deployed to `test`: the default branch plus one change, force-pushed at every deploy. */
   branch: z.string().regex(BRANCH, "must be a branch name"),
@@ -99,6 +116,8 @@ const testEnvironment = z.strictObject({
   synth: synthCommand,
   /** The only stacks the deployer may deploy; an assembly with any other is refused. */
   stacks,
+  /** The only SSM parameters its template may read. */
+  parameters,
   /** Must answer 200 with the deployed commit. */
   smoke: httpsUrl,
   /** Where the owner tries the change. */
@@ -119,6 +138,8 @@ const prodEnvironment = z.strictObject({
   synth: synthCommand,
   /** The only stacks the deployer may deploy to production; none of them may be a test stack. */
   stacks,
+  /** The only SSM parameters its template may read. */
+  parameters,
   /** Must answer 200 with the deployed commit. */
   smoke: httpsUrl,
   /** Where the change is released to. */
@@ -130,6 +151,8 @@ const environments = z
   .strictObject({
     account: z.string().regex(/^\d{12}$/, "must be a 12-digit AWS account id, quoted"),
     region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d+$/, "must be an AWS region"),
+    /** The only resource types a template may hold, in both environments: one app stack is deployed twice. */
+    resourceTypes,
     test: testEnvironment,
     prod: prodEnvironment,
   })
@@ -198,21 +221,53 @@ export type LoginElement = { role: string; name: string } | { label: string };
 /** One sign-in step, of exactly one kind. */
 export type LoginStep = { click: LoginElement } | { fill: LoginElement & { value: string } } | { wait: { origin?: string; text?: string } };
 
-/** A file QA may upload (add-qa-files): its name under the target's `qa-files/`, and a line for the prompt on what it holds. */
-const qaFile = z.strictObject({
-  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "must be a plain file name, with no path"),
-  about: z.string().regex(/^\S(.*\S)?$/, "must be one line that says what the file holds"),
+const path = z.string().superRefine((value, ctx) => {
+  const problem = pathProblem(value);
+  if (problem !== undefined) ctx.addIssue({ code: "custom", message: `${value} ${problem}` });
+});
+
+/** One file of the repository. It goes into QA's prompt, so it is a plain path: no wildcard, space or line break. */
+const literalPath = path.refine((value) => /^[A-Za-z0-9@._/-]*$/.test(value), "must be the plain path of one file");
+
+/** A time zone's IANA name. `Intl` also takes an offset such as `+01:00`, which is no name. */
+const timezone = z.string().superRefine((value, ctx) => {
+  let known = /^[A-Za-z]/.test(value);
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+  } catch {
+    known = false;
+  }
+  if (!known) ctx.addIssue({ code: "custom", message: `${value} must be the IANA name of a time zone, such as Europe/Budapest` });
 });
 
 /**
- * QA's settings (add-qa-explorer): the viewports, the sign-in if QA signs in (without one QA runs
- * signed out), and the files it may upload, if any.
+ * A file QA may upload (add-qa-files): its name under the target's `qa-files/`, a line for the
+ * prompt on what it holds and, for a copy of one of the repository's fixtures, that fixture's
+ * path, since the specs use the fixtures' names (add-qa-skip-check).
+ */
+const qaFile = z.strictObject({
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "must be a plain file name, with no path"),
+  about: z.string().regex(/^\S(.*\S)?$/, "must be one line that says what the file holds"),
+  fixture: literalPath.optional(),
+});
+
+/**
+ * QA's settings (add-qa-explorer): the viewports, the browsers' time zone, the paths of the
+ * browser tests, the sign-in if QA signs in (without one QA runs signed out), and the files it
+ * may upload, if any.
  */
 const qa = z.strictObject({
   viewports: z
     .array(z.enum(["desktop", "mobile"]))
     .min(1)
     .refine((viewports) => new Set(viewports).size === viewports.length, "must not list a viewport twice"),
+  /** The time zone both viewports' browsers run in. */
+  timezone,
+  /** The globs of the tests that render the app: a scenario one of them names is checked in the browser (add-qa-skip-check). */
+  browserTests: z
+    .array(path)
+    .min(1)
+    .refine((globs) => new Set(globs).size === globs.length, "must not list a path twice"),
   login: z
     .strictObject({
       /** Where the sign-in starts: a literal https URL on one of the test environment's origins. */
@@ -225,11 +280,6 @@ const qa = z.strictObject({
     .min(1)
     .refine((files) => new Set(files.map((file) => file.name)).size === files.length, "must not list a file twice")
     .optional(),
-});
-
-const path = z.string().superRefine((value, ctx) => {
-  const problem = pathProblem(value);
-  if (problem !== undefined) ctx.addIssue({ code: "custom", message: `${value} ${problem}` });
 });
 
 export const TargetSchema = z
@@ -289,6 +339,13 @@ export const TargetSchema = z
         }
       });
     }
+    // Scenarios are looked for in the coverage test directories only, so a glob outside them, or a `!` glob, would match nothing.
+    const testDirs = target.coverageTestsDir.map((dir) => `${dir.replace(/\/$/, "")}/`);
+    target.qa.browserTests.forEach((glob, index) => {
+      if (!testDirs.some((dir) => glob.startsWith(dir))) {
+        ctx.addIssue({ code: "custom", path: ["qa", "browserTests", index], message: `${glob} is under none of the coverage test directories ${target.coverageTestsDir.join(", ")}` });
+      }
+    });
     // The worker force-pushes the test branch, so it can never be the branch pull requests merge into.
     if (target.environments.test.branch === target.defaultBranch) {
       ctx.addIssue({
@@ -300,7 +357,7 @@ export const TargetSchema = z
     // A probe file under the contracts path: no role's globs may match it.
     const probe = `${target.contracts.replace(/\/$/, "")}/contract.ts`;
     for (const [role, globs] of Object.entries(target.writable)) {
-      if (isWritable(probe, globs) || isWritable(target.contracts, globs)) {
+      if (matchesGlobs(probe, globs) || matchesGlobs(target.contracts, globs)) {
         ctx.addIssue({ code: "custom", path: ["writable", role], message: `the ${role} could write the contracts path ${target.contracts}; exclude it with a ! glob` });
       }
     }
@@ -317,10 +374,15 @@ function originOf(url: string): string | undefined {
   }
 }
 
-/** As the role guard matches: a path is writable if a glob matches it and no `!` glob does. */
-function isWritable(file: string, globs: readonly string[]): boolean {
+/** As the role guard matches writable paths: a glob matches the path and no `!` glob does. */
+function matchesGlobs(file: string, globs: readonly string[]): boolean {
   const matches = (glob: string): boolean => minimatch(file, glob, { dot: true });
   return !globs.some((glob) => glob.startsWith("!") && matches(glob.slice(1))) && globs.some((glob) => !glob.startsWith("!") && matches(glob));
+}
+
+/** Whether a repository-relative path is one of the target's browser tests (`qa.browserTests`). */
+export function isBrowserTest(target: Pick<Target, "qa">, file: string): boolean {
+  return matchesGlobs(file, target.qa.browserTests);
 }
 
 export class TargetConfigError extends Error {

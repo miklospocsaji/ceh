@@ -553,7 +553,8 @@ With no work item, it SHALL say so and that labelling the issue `factory` starts
 ### Requirement: `/status` names the rounds, `test` and the release
 `/status` SHALL also reply with:
 - the review rounds and the QA rounds so far, each out of its limit, and the acceptance revisions out of 5
-- the verdict of the last QA report, if there is one
+- the verdict of the last ended QA run, if there is one
+- while the work item is `qa`, how many of the QA run's checks are settled and the number of its session
 - whether the work item holds `test`, with the web URL, or waits for it, with the issue that holds it
 - once released, the production web URL and commit
 
@@ -572,6 +573,10 @@ With no work item, it SHALL say so and that labelling the issue `factory` starts
 #### Scenario: Status during QA
 - **WHEN** the owner comments `/status` while the second QA run of a work item runs, after one QA fix round
 - **THEN** the reply names the state `qa`, 1 of 2 QA rounds, the last QA verdict `issues`, that the work item holds `test` with the web URL, and that nothing waits for the owner
+
+#### Scenario: Status names the QA run's progress
+- **WHEN** the owner comments `/status` while the third session of a QA run with 66 checks runs, after the first two settled 41
+- **THEN** the reply says "41 of 66 checks settled, session 3"
 
 #### Scenario: Status at acceptance
 - **WHEN** the owner comments `/status` while the work item awaits acceptance after one acceptance revision
@@ -1314,11 +1319,11 @@ While a work item is `awaiting-test`, `/approve`, `/revise` and `/question` SHAL
 - **THEN** nothing changes, and the issue gets one reply saying nothing awaits approval and that the work item waits for `test`, held by #40
 
 ### Requirement: QA runs after a good deploy
-Once the smoke check of a test deploy passes, the work item SHALL become `qa` and keep `test`, and a QA run SHALL start on the deployed commit in a QA task. The QA run SHALL get the issue, `proposal.md` and the delta specs at the reviewed head, the target's web URL, its allowed origins and its viewports. It SHALL get no diff and no code.
+Once the smoke check of a test deploy passes, the work item SHALL become `qa` and keep `test`, and a QA run SHALL start on the deployed commit in a QA task. The QA run SHALL get the issue, `proposal.md`, the delta specs and the browser scenarios at the reviewed head, the target's web URL, its allowed origins and its viewports. It SHALL get no diff and no code.
 
 #### Scenario: Deployed change goes to QA
 - **WHEN** the smoke check of issue #40's deploy passes
-- **THEN** the work item is `qa` and holds `test`, a QA task starts for the deployed commit, and its input holds the change's scenarios and the web URL and no diff
+- **THEN** the work item is `qa` and holds `test`, a QA task starts for the deployed commit, and its input holds the change's browser scenarios and the web URL and no diff
 
 ### Requirement: QA runs in its own task with no factory credential
 The QA task SHALL hold only the model credential of the deployment's auth mode and the target's QA login. It SHALL have no GitHub token, no ledger access and no deploy credentials, and SHALL refuse to start with any of them in its environment. Its AWS access SHALL be limited to reading its QA input and writing its QA output, and the ledger SHALL NOT admit its security group.
@@ -1338,28 +1343,6 @@ A QA run's input and output SHALL live under a prefix of the artifact bucket tha
 - **WHEN** the factory stack is synthesised
 - **THEN** no policy of the build, synth or deployer task allows writing under the QA prefix, and the QA task's policies allow writing only under it
 
-### Requirement: QA reports are checked before they count
-The worker SHALL accept a QA report only if it names every scenario of the change's delta specs on every viewport of the target exactly once, every screenshot it names was uploaded and is a PNG image, and its verdict matches its statuses and findings. Any other report SHALL be a failed attempt with the reason `invalid-result`.
-
-#### Scenario: Report missing a viewport is refused
-- **WHEN** a QA report lists every scenario on `desktop` and none on `mobile`
-- **THEN** the QA attempt fails with `invalid-result`, and the evidence names the missing scenarios and viewport
-
-#### Scenario: Screenshot that is not an image is refused
-- **WHEN** a QA report names a screenshot whose uploaded file is not a PNG image
-- **THEN** the QA attempt fails with `invalid-result`, and nothing of that run is published
-
-### Requirement: QA attempts are retried with evidence
-A QA attempt that fails, including one whose task left no output after the state machine's crash retries, SHALL be retried with its evidence, up to 3 attempts per QA run. A third failure, or an attempt stopped on its turn cap or budget, SHALL escalate the work item and free `test`.
-
-#### Scenario: Third failed QA attempt escalates
-- **WHEN** three QA attempts of one QA run end with an invalid report
-- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the escalation comment names the last failure
-
-#### Scenario: QA stopped on its turn cap escalates at once
-- **WHEN** the QA explorer stops on its turn cap
-- **THEN** the work item escalates without another QA attempt, and the comment names the role `qa-explorer`, the limit `maxTurns`, its value and `factory/roles/qa-explorer.yaml`
-
 ### Requirement: A failed sign-in runs no session
 When the QA task's scripted sign-in fails, no QA explorer session SHALL start. The outcome SHALL be `login-failed`, naming the step that failed, with a screenshot of the page kept in the artifact store and not published. It SHALL count toward no QA attempt. It SHALL be retried once, and a second failed sign-in in the same QA run SHALL escalate the work item, naming the step, and free `test`.
 
@@ -1372,11 +1355,11 @@ When the QA task's scripted sign-in fails, no QA explorer session SHALL start. T
 - **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the escalation comment names the step and says to check the QA login and the target's sign-in steps
 
 ### Requirement: QA issues are classified once per report
-On a report with the verdict `issues`, the failure classifier SHALL run once, with the failed and blocked scenarios and the findings as untrusted data, and SHALL return one label for the report. `flaky` SHALL count as `infra`, and a classifier attempt that fails SHALL count as `bug`.
+On an ended QA run with the verdict `issues`, the failure classifier SHALL run once, with the failed and blocked scenarios and the findings of all its sessions as untrusted data, and SHALL return one label for the run's report. `flaky` SHALL count as `infra`, and a classifier attempt that fails SHALL count as `bug`.
 
 #### Scenario: QA report is classified with one label
-- **WHEN** the classifier runs on a QA report with two failed scenarios
-- **THEN** one classifier attempt is recorded in state `qa`, and the QA attempt carries its one label and evidence
+- **WHEN** the classifier runs on the report of a QA run in which two sessions failed one scenario each
+- **THEN** one classifier attempt is recorded in state `qa`, its input holds both scenarios, and one QA attempt of the run carries the one label and its evidence
 
 ### Requirement: A QA bug starts a fix round
 On a report labelled `bug`, the tasks whose scenarios failed SHALL be reopened, and a failed scenario or finding no task names SHALL reopen the plan's last task. Their lines SHALL be unticked in `tasks.md` in one bot commit, and the tasks SHALL become pending, naming the QA attempt. The work item SHALL keep `test`, then rebuild them, and go through Review, the test deploy and QA again.
@@ -1419,7 +1402,7 @@ A work item SHALL have at most 2 QA fix rounds, counted as QA reports labelled `
 - **THEN** the work item is `escalated` with `stopped_in` `qa`, its `qa_rounds` is 3, `test` is free, no task is reopened, and the comment says the QA round limit was reached
 
 ### Requirement: Each QA report is posted on the pull request
-Every accepted QA report SHALL be posted once on the pull request, as one comment with a table of scenarios by viewport and their statuses, the findings with their severity, and the report's screenshots as images. Findings and notes SHALL be fenced as untrusted data.
+The report of every QA run that ends with a verdict SHALL be posted once on the pull request, as one comment with a table of the browser scenarios by viewport and their statuses, the scenarios covered by tests, the skipped and the open checks, the findings with their severity, each session's turns and estimated cost, and the screenshots as images. Findings and notes SHALL be fenced as untrusted data, and notes cut to fit GitHub's size limit.
 
 #### Scenario: QA report is posted on the pull request
 - **WHEN** QA reports two scenarios that pass on both viewports and one that fails on `mobile`, with three screenshots
@@ -1429,8 +1412,16 @@ Every accepted QA report SHALL be posted once on the pull request, as one commen
 - **WHEN** the worker task that records a QA report runs twice for the same report
 - **THEN** the pull request has one comment for that report
 
+#### Scenario: Run of several sessions is posted once
+- **WHEN** a QA run with 33 browser scenarios and 26 covered by tests ends clean after 5 sessions
+- **THEN** the pull request has one QA comment for the run, with 33 rows in its table, the number 26 for the scenarios covered by tests, and the turns and estimated cost of each of the 5 sessions
+
+#### Scenario: Long QA report fits one comment
+- **WHEN** a QA run's notes alone are longer than GitHub allows for a comment
+- **THEN** the comment is posted, with its table and findings whole and its notes cut, and says that they were cut
+
 ### Requirement: Screenshots are published only from the QA evidence prefix
-The worker SHALL publish only the screenshots an accepted report names, as PNG files under the artifact bucket's QA evidence prefix, at a path holding at least 128 random bits. A CloudFront distribution SHALL serve that prefix and nothing else of the bucket, and the bucket SHALL keep blocking public access.
+The worker SHALL publish only the screenshots that the settled checks of an ended QA run name, as PNG files under the artifact bucket's QA evidence prefix, at a path holding at least 128 random bits. A CloudFront distribution SHALL serve that prefix and nothing else of the bucket, and the bucket SHALL keep blocking public access.
 
 #### Scenario: Distribution serves only QA evidence
 - **WHEN** the factory stack is synthesised
@@ -1440,12 +1431,20 @@ The worker SHALL publish only the screenshots an accepted report names, as PNG f
 - **WHEN** the QA task uploaded four PNG files and the accepted report names three of them
 - **THEN** exactly those three are copied under the QA evidence prefix, at a path not derived from the change id, the issue or the commit
 
+#### Scenario: Screenshots of every session are published
+- **WHEN** a QA run ends after two sessions whose settled checks name two screenshots each, one of them with the same file name in both sessions
+- **THEN** four images are published, and each is shown with the check it belongs to
+
 ### Requirement: QA runs are recorded
-Each QA attempt SHALL be recorded in state `qa`, role `qa-explorer`, with its report as its result, its messages with tokens and estimated cost, and its files in the artifact store. The execution's history SHALL hold no report, finding or screenshot.
+Each QA session SHALL be recorded as an attempt in state `qa`, role `qa-explorer`, with its messages, tokens and estimated cost, and its files in the artifact store. The result of an attempt that succeeded SHALL be its QA run's report so far. The execution's history SHALL hold no report, finding or screenshot.
 
 #### Scenario: QA attempt is recorded with its cost
 - **WHEN** a QA attempt ends with a clean report
 - **THEN** the ledger has one `qa-explorer` attempt in state `qa` with the report as its result and the session's tokens and estimated cost, and the execution's history holds only the issue number, the change id, exit codes and task tokens
+
+#### Scenario: Result holds the earlier sessions' checks
+- **WHEN** the second session of a QA run succeeds after the first passed 18 checks
+- **THEN** the second attempt's result holds those 18 passes beside its own
 
 ### Requirement: The deployment selects the cloud's auth mode
 The stack SHALL take its auth mode, `subscription` or `api-key`, from one deployment setting, and SHALL refuse to synthesise when it is missing or has any other value. The worker and build tasks SHALL run every role in that mode, and SHALL receive that mode's model credential and not the other's: the Claude subscription token in `subscription` mode, the Anthropic API key in `api-key` mode.
@@ -1485,12 +1484,22 @@ The acceptance comment SHALL hold:
 - the web URL and the deployed commit
 - the review rounds and the last review's verdict
 - the QA rounds, the last QA verdict and a link to the QA report
+- how many browser scenarios QA checked on at least one viewport, and how many are covered by tests
+- each browser scenario QA could not check, with the reason, and whether a test names it
 - the cost so far, with the auth mode
-- "Try it on `<web URL>`. Reply `/approve` to release it, `/revise` with what to change, `/question` to ask about it, or close the pull request to reject it."
+- how to answer: `/approve`, `/revise`, `/question`, or closing the pull request
 
 #### Scenario: Repeated acceptance comment is posted once
 - **WHEN** the worker task that opens the acceptance runs twice for the same approval
 - **THEN** the issue and the pull request each have one acceptance comment for it
+
+#### Scenario: Acceptance comment says how to answer
+- **WHEN** a work item of `vocab` comes to await acceptance
+- **THEN** its acceptance comment says "Try it on https://test.vocab.logtion.app. Reply `/approve` to release it, `/revise` with what to change, `/question` to ask about it, or close the pull request to reject it."
+
+#### Scenario: Acceptance comment says what QA covered
+- **WHEN** the clean QA run of a change with 59 scenarios has 33 browser scenarios, passed 32 of them on at least one viewport, and settled "Lookup without a sentence says so" by a second skip as `missing-file` on both
+- **THEN** the acceptance comment says that QA checked 32 of 33 browser scenarios and that 26 more are covered by tests, and names "Lookup without a sentence says so" as not checked because a file is missing
 
 ### Requirement: `/approve` at acceptance releases the change
 An owner's `/approve` while the work item is `awaiting-acceptance` SHALL close the acceptance approval with the outcome `approved` and resume the execution with the decision `approve`, which SHALL go on to Release. The work item SHALL be `releasing`, and the reply SHALL say the change is being released.
@@ -1680,3 +1689,241 @@ The pull request's body SHALL be written from the ledger each time OpenPullReque
 #### Scenario: Pull request body shows the latest cost
 - **WHEN** a QA fix round rebuilds a task, and OpenPullRequest runs again for the open pull request
 - **THEN** the pull request's body lists the new commit's task as done, 1 QA round, and the cost including the fix round
+
+### Requirement: The deployer checks what a template declares
+Before it runs the CDK CLI, for `test` and for `prod`, the deployer SHALL check the template of every stack it would deploy. A template that breaks a rule SHALL deploy nothing, and the deploy SHALL fail as a refused assembly, naming the rule and the resource or parameter. What the check cannot resolve SHALL be refused.
+
+#### Scenario: vocab's templates pass
+- **WHEN** the deployer checks `VocabApp-test` and `VocabApp-prod` as `vocab`'s `master` synthesises them, each against its own environment
+- **THEN** both pass
+
+#### Scenario: Refused template deploys nothing
+- **WHEN** a test deploy's template breaks a rule
+- **THEN** the CDK CLI is not started, the classifier does not run, the work item escalates, and the comment names the rule and the resource
+
+### Requirement: Templates hold only listed resource types
+Every resource of a template SHALL be of a type the target lists, custom resources included.
+
+#### Scenario: Unlisted resource type is refused
+- **WHEN** a template declares an `AWS::IAM::User`, which the target does not list
+- **THEN** nothing is deployed, and the deploy fails naming the resource and its type
+
+### Requirement: Templates read only their environment's parameters
+Every parameter of a template SHALL be an SSM parameter the target lists for the environment being deployed, or the CDK's bootstrap version. A template SHALL hold no dynamic reference, no import of another stack's export and no macro.
+
+#### Scenario: Other environment's secret is refused
+- **WHEN** a test deploy's template has an SSM parameter whose name is `/vocab/base/prod/database-secret-arn`
+- **THEN** nothing is deployed, and the deploy fails naming `/vocab/base/prod/database-secret-arn`
+
+#### Scenario: Dynamic reference is refused
+- **WHEN** a Lambda's environment variable in a template is `{{resolve:secretsmanager:prod}}`
+- **THEN** nothing is deployed, and the deploy fails naming the Lambda
+
+#### Scenario: Stack import is refused
+- **WHEN** a template's value is an import of an export of `VocabApp-prod`
+- **THEN** nothing is deployed, and the deploy fails naming the resource that holds it
+
+### Requirement: Templates trust only AWS services and their own roles
+A policy statement or Lambda permission of a template that allows something SHALL name as its principal only an AWS service or, outside a role's trust policy, a role of the same template.
+
+#### Scenario: Trust outside the account is refused
+- **WHEN** a role's trust policy allows `arn:aws:iam::999999999999:root`
+- **THEN** nothing is deployed, and the deploy fails naming the role
+
+#### Scenario: Public bucket is refused
+- **WHEN** a bucket policy allows `s3:GetObject` to the principal `*`
+- **THEN** nothing is deployed, and the deploy fails naming the bucket policy
+
+#### Scenario: Denial for everyone passes
+- **WHEN** a bucket policy denies every principal a request without TLS
+- **THEN** the check does not refuse it
+
+### Requirement: Templates grant access only to their own resources
+A policy statement that allows something SHALL name only resources of the same template, its listed parameters' values or the CDK's asset bucket in the target's account. `*` SHALL be allowed only for CloudFront invalidations. A template SHALL attach no AWS managed policy but the Lambda basic execution role's, and SHALL attach policies only to its own roles.
+
+#### Scenario: Access to every secret is refused
+- **WHEN** a policy allows `secretsmanager:GetSecretValue` on `*`
+- **THEN** nothing is deployed, and the deploy fails naming the policy
+
+#### Scenario: Access to a literal resource is refused
+- **WHEN** a policy allows `secretsmanager:GetSecretValue` on the literal ARN of a secret
+- **THEN** nothing is deployed, and the deploy fails naming the policy and the ARN
+
+#### Scenario: Administrator policy is refused
+- **WHEN** a role attaches the managed policy `AdministratorAccess`
+- **THEN** nothing is deployed, and the deploy fails naming the role and the policy
+
+#### Scenario: Policy on another stack's role is refused
+- **WHEN** a policy is attached to a role named by a literal name
+- **THEN** nothing is deployed, and the deploy fails naming the policy and the role
+
+### Requirement: A skip must agree with the other viewport
+A check SHALL NOT be settled as skipped, however often it is skipped, while the same scenario is `pass` or `fail` on another viewport in the QA run, unless the skip's reason is `other-viewport`. The session that is given it again SHALL be told that the scenario was checked on the other viewport.
+
+#### Scenario: Scenario checked on one viewport only is refused
+- **WHEN** a QA report passes "Nothing new is reported" on `desktop` and skips it on `mobile` with the reason `not-observable`
+- **THEN** the check on `mobile` stays open, and the session that is given it next is told that it was checked on `desktop`
+
+#### Scenario: Phone-only scenario is skipped on desktop
+- **WHEN** a QA report passes "Upload control fits a phone" on `mobile` and skips it on `desktop` with the reason `other-viewport`
+- **THEN** both checks are settled
+
+### Requirement: The QA report on the pull request names each skip's reason
+The table of a QA report on the pull request SHALL show, in the cell of each skipped scenario, the reason it was skipped.
+
+#### Scenario: Skipped cell names its reason
+- **WHEN** an accepted QA report skips "Empty file is not a vocab.db" on `mobile` with the reason `missing-file`
+- **THEN** that row's `mobile` cell says it was skipped because a file is missing
+
+### Requirement: The factory chooses what QA checks
+When a QA run starts, the worker SHALL choose its browser scenarios from the tests at the reviewed head: a scenario that a test under the target's browser test paths names, or that no test names. A test names a scenario by its exact title, also when the source escapes it. Every other scenario SHALL count as covered by tests and SHALL NOT be given to the QA explorer. A QA run's checks are its browser scenarios, each on every viewport of the target.
+
+#### Scenario: Scenario with a browser test is checked in the browser
+- **WHEN** a QA run starts for a change whose scenario "Opening propulsion shows six sentences" is named by a test under `app/web/test/` and by one under `app/api/test/`
+- **THEN** that scenario is one of the run's browser scenarios
+
+#### Scenario: Scenario with only API tests is covered by tests
+- **WHEN** a QA run starts for a change whose scenario "A to Z order" is named only by a test under `app/api/test/`
+- **THEN** no session of the run is given that scenario, and the run records it as covered by tests
+
+#### Scenario: Scenario no test names is checked in the browser
+- **WHEN** a QA run starts for a change with a scenario that no test names
+- **THEN** that scenario is one of the run's browser scenarios
+
+#### Scenario: Test names match exact titles
+- **WHEN** a web test names "Word's lookups are listed", written with an escaped apostrophe, and only an API test names "Word's lookups"
+- **THEN** "Word's lookups are listed" is a browser scenario, and "Word's lookups" is covered by tests
+
+### Requirement: A change without browser scenarios needs no QA session
+When a QA run has no browser scenario, no sign-in, browser or QA explorer session SHALL start. The run SHALL be clean, the work item SHALL await acceptance, and the QA report and the acceptance comment SHALL say that QA had nothing to check in a browser.
+
+#### Scenario: API-only change goes to acceptance without a session
+- **WHEN** a change whose 12 scenarios all have API tests only is deployed to `test`
+- **THEN** no sign-in and no model session runs, the work item is `awaiting-acceptance`, and the acceptance comment says that QA had nothing to check in a browser and that 12 scenarios are covered by tests
+
+### Requirement: QA runs in batches
+Each QA session SHALL be given one batch of the run's checks: at most 10 scenarios, with the scenarios of one requirement in one batch unless it has more than 10. Every batch SHALL have had a session that did not fail before a check left open by one is given again. The checks still open SHALL then be given in new batches, each scenario only on the viewports where it is open.
+
+#### Scenario: Large change is split into batches
+- **WHEN** a QA run starts with 33 browser scenarios from requirements of 6, 8, 7, 4 and 8 scenarios
+- **THEN** the run has 4 batches of at most 10 scenarios, and the scenarios of each requirement are in one batch
+
+#### Scenario: Small change takes one session
+- **WHEN** a QA run has 6 browser scenarios and its first session settles every check
+- **THEN** the run ends after that one session
+
+#### Scenario: Open check waits for the other batches
+- **WHEN** the first session of a run with 3 batches leaves one scenario unchecked on `mobile`
+- **THEN** the second and third sessions are given the other 2 batches, and the fourth is given that scenario on `mobile` only
+
+### Requirement: A QA run keeps what its sessions settled
+The worker SHALL merge each session's results into its QA run. A settled check SHALL NOT be given to a later session of the run, except that a `fail` reported on a check that had passed SHALL replace the pass. What a run settled SHALL count for its deployed commit only: a QA run after another deploy SHALL start with every check open.
+
+#### Scenario: Settled checks are not checked again
+- **WHEN** a session passes 18 of its 20 checks and leaves 2 open
+- **THEN** no later session of the run is given any of those 18, and the run's report shows them as passed
+
+#### Scenario: New deploy checks everything again
+- **WHEN** a QA fix round's new head is deployed to `test`
+- **THEN** the QA run that follows gives every browser scenario of the change on every viewport, also those that passed before
+
+#### Scenario: Later failure replaces a pass
+- **WHEN** one session passes a scenario on `desktop` and a later session of the run reports it `fail` on `desktop`
+- **THEN** the run counts that check as failed
+
+### Requirement: A skipped check is tried twice
+A check that a session skips SHALL stay open the first time, and the session that is given it again SHALL get the note. When a second session skips it too, it SHALL be settled as not checked in a browser, with its reason and note. A skip as `other-viewport` SHALL be settled at once when the scenario was checked on the other viewport in the same run.
+
+#### Scenario: First skip is tried again
+- **WHEN** a session skips "API refusal of the table shows its message" as `cannot-arrange`
+- **THEN** the check stays open, and the session that is given it next also gets the reason and the note
+
+#### Scenario: Second skip is accepted and named
+- **WHEN** a second session skips that check as `cannot-arrange` too, and every other check of the run passed
+- **THEN** the run is clean, and the QA report and the acceptance comment name the scenario, its viewport and the reason
+
+### Requirement: A QA run ends when its checks are settled
+A QA run SHALL go on while a check is open and a limit allows another session. A failed check SHALL NOT end it, so that one fix round gets everything QA found. A session that reports all its checks `blocked` SHALL end the run at once. Only an ended run SHALL be posted, classified or sent to acceptance.
+
+#### Scenario: Failure waits for the other batches
+- **WHEN** the first session of a run with 3 batches reports one check `fail`
+- **THEN** the other 2 batches run before the classifier does, and one fix round gets the failures of all three
+
+#### Scenario: Fully blocked session ends the run
+- **WHEN** the second session of a run with 4 batches reports every one of its checks `blocked`
+- **THEN** no further session starts, and the classifier runs on the report
+
+### Requirement: The worker derives the QA verdict
+The worker SHALL derive the verdict of an ended QA run from its checks and findings. It SHALL be `issues` when a check is `fail` or `blocked`, or a finding is a `blocker` or `major`, also when checks are still open. It SHALL be `clean` when every check is settled and none of that holds. A run with neither SHALL NOT go to acceptance.
+
+#### Scenario: Run with every check settled is clean
+- **WHEN** every check of a run is settled, none is `fail` or `blocked`, and its one finding is `minor`
+- **THEN** the verdict is `clean`
+
+#### Scenario: Major finding makes the run an issue
+- **WHEN** every check of a run passed and one session reported a `major` finding
+- **THEN** the verdict is `issues`, and the classifier runs on the report
+
+#### Scenario: Failure counts when a limit ends the run
+- **WHEN** a run with one failed check reaches its session limit with 3 checks open
+- **THEN** the verdict is `issues`, the classifier runs, and the QA report names the 3 open checks
+
+### Requirement: QA sessions are limited per run
+A QA run SHALL have at most as many sessions as it had batches at its start, plus 4. Failed sign-ins SHALL count toward no limit of sessions. When the limit, or a third failed session in a row, ends a run that has no failed check and no `blocker` or `major` finding, the work item SHALL escalate and free `test`. The comment SHALL name every check still open, with its last note.
+
+#### Scenario: Session limit escalates with the open checks
+- **WHEN** a run that started with 4 batches has had 8 sessions, 64 of its 66 checks are settled and none failed
+- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the comment names the 2 open checks by scenario and viewport, each with its last note
+
+#### Scenario: Progress resets the failures in a row
+- **WHEN** 2 sessions in a row fail, the next settles a check, and the one after that fails
+- **THEN** the work item does not escalate, and another session starts
+
+### Requirement: QA reports of an older format are ignored
+A stored QA report or QA input that does not have the current format SHALL be ignored by everything that reads QA runs, and SHALL NOT fail a `/resume`, a QA run, `/status` or an acceptance comment.
+
+#### Scenario: Work item with old QA reports is resumed
+- **WHEN** a work item that escalated in `qa`, whose QA attempts hold reports and inputs of the older format, is resumed and deployed to `test`
+- **THEN** it goes through Review and the `test` deploy, and a new QA run starts with every check open and the next free attempt number
+
+### Requirement: QA reports are judged check by check
+The worker SHALL judge a session's report check by check. A result SHALL settle its check unless it is `unchecked`, a skip that does not count yet, or a `pass` with no note or with a named screenshot that was not uploaded or is not a PNG image. A check the report leaves out, or names twice, SHALL stay open. Only a report that cannot be read, or that names a scenario the session was not given, SHALL be refused as a whole: a failed attempt with the reason `invalid-result`.
+
+#### Scenario: Check left out of a report stays open
+- **WHEN** a session given 10 scenarios reports all of them on `desktop` and none on `mobile`
+- **THEN** its results on `desktop` count, and the 10 checks on `mobile` stay open
+
+#### Scenario: Pass with a screenshot that is not an image stays open
+- **WHEN** a QA report passes two scenarios, and the screenshot it names for one of them is not a PNG image
+- **THEN** that one's check stays open with a note that names the screenshot, the other counts, and the file is never published
+
+#### Scenario: Pass without a note stays open
+- **WHEN** a QA report marks a scenario `pass` on `desktop` with an empty note
+- **THEN** that check stays open, and the rest of the report counts
+
+#### Scenario: Unchecked scenario stays open
+- **WHEN** a QA report marks "Same file again adds nothing" `unchecked` on `mobile` and passes its other checks
+- **THEN** that check stays open, the others are settled, and no acceptance is asked
+
+#### Scenario: Report on an unknown scenario is refused whole
+- **WHEN** a QA report holds a result for a scenario title the session was not given
+- **THEN** the QA attempt fails with `invalid-result`, none of its results count, and the next session's evidence names that title
+
+### Requirement: A failed QA session is tried again with evidence
+A QA session that fails, including one whose task left no output after the state machine's crash retries, and one that settles no open check and reports no `blocker` or `major` finding, SHALL be a failed attempt. Its batch SHALL be given again with its evidence. After a stop on the turn cap or the budget, the batch SHALL first be split in two. The third failed attempt in a row SHALL end the QA run, and a session in the wrong auth mode SHALL escalate at once.
+
+#### Scenario: Third failed QA session in a row escalates
+- **WHEN** three QA attempts in a row of one QA run end with an unreadable report, and the run has no failed check
+- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the escalation comment names the last failure and the open checks
+
+#### Scenario: Session that settles nothing is a failed attempt
+- **WHEN** a QA session's report marks every one of its checks `unchecked`
+- **THEN** the QA attempt is recorded as failed, and the next session is given the same batch with that evidence
+
+#### Scenario: QA stopped on its turn cap splits its batch
+- **WHEN** the QA explorer stops on its turn cap in a batch of 10 scenarios
+- **THEN** the QA attempt fails with `max-turns`, the work item does not escalate, and the next two sessions are given 5 of those scenarios each
+
+#### Scenario: Third turn cap in a row names the limit
+- **WHEN** the QA explorer stops on its turn cap in three sessions in a row, and the run has no failed check
+- **THEN** the work item escalates, and the comment names the role `qa-explorer`, the limit `maxTurns`, its value and `factory/roles/qa-explorer.yaml`
