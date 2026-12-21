@@ -119,8 +119,10 @@ How it is built:
 
 ## 7. Proof
 
-- [ ] 7.1 With the owner's consent to use the QA login, run #53's first batch in the local QA image against `test`. First check that the smoke URL still answers with commit `019d21dbd7e2a885546c76b665f52f8cbafe07f1`. Verify that the session, on Opus, settles most of its 20 checks within the turn cap and the $5.00 budget. Record the checks, turns and cost in `design.md` (decisions 5 and 16), and change the batch size if they say so.
-- [ ] 7.2 Run `pnpm infra:diff` with the owner, with nothing running or paused, then deploy once the owner confirms. Verify that the diff shows new images only.
+- [x] 7.1 With the owner's consent to use the QA login, run #53's first batch in the local QA image against `test`. First check that the smoke URL still answers with commit `019d21dbd7e2a885546c76b665f52f8cbafe07f1`. Verify that the session, on Opus, settles most of its 20 checks within the turn cap and the $5.00 budget. Record the checks, turns and cost in `design.md` (decisions 5 and 16), and change the batch size if they say so.
+  - 21 December 2026: all 20 checks settled, in 65 responses (95 turns as the SDK reports them) and an estimated $1.42. The screenshots were compared with each scenario's THEN and agree. The session deleted the three trajectories it created. The batch size stays 10.
+- [x] 7.2 Run `pnpm infra:diff` with the owner, with nothing running or paused, then deploy once the owner confirms. Verify that the diff shows new images only.
+  - 21 December 2026: the diff showed new images only, in the 8 task definitions. Deployed at 18:15 CET from `acb074c`, with nothing running or paused. All 8 live task definitions hold the images of the diff.
 - [ ] 7.3 After the owner's `/resume` on `vocab` #53, follow its QA run. Verify that it ends in acceptance or in a fix round on a real defect, and that the acceptance comment's counts match the report. Look at the nine scenarios the proposal says no session has passed. Record the sessions, turns and cost in `design.md`.
 
 ## Workflow follow-up
