@@ -81,6 +81,11 @@ No cell failed in any of them. `add-release-checks` added the `unchecked` status
 - The acceptance comment says how many browser scenarios QA checked, how many are covered by tests, and which browser scenarios it could not check.
 - `/status` names the QA run's progress, such as "41 of 66 checks settled, session 3".
 
+### A stronger model for QA
+
+- The QA explorer runs Opus 5.5 (`claude-opus-5-5`) instead of Sonnet 5.5. This is the owner's decision of 21 December 2026, to make QA more capable.
+- Its session budget goes from $1.50 to $5.00. Opus costs twice as much per token, and earlier runs ran short of budget. Cloud runs use the subscription, so the budget is an estimate, not money charged. The turn cap stays at 100.
+
 ## Out of scope
 
 - **A guarantee that QA never escalates.** Real defects start fix rounds, and an outage still stops a run.
@@ -108,14 +113,14 @@ None.
 - **Code:**
   - `factory/orchestrator`: `qa-run.ts` (`startQa` builds the plan, `openQaAttempt` the batch), `check-qa.ts` (`reportProblem`, `retryOrEscalate`, `route`, the posted report), `acceptance.ts`, `commands/handle.ts` (`/status`), and `resume.ts` and `intake.ts` where they read QA reports
   - `factory/artifacts`: `qa.ts` (`QaInput`, `QaReport`)
-  - `factory/roles`: `qa-explorer.md`, and `renderQaPrompt` in `src/prompt.ts`
+  - `factory/roles`: `qa-explorer.md`, `qa-explorer.yaml` (the model and the budget), and `renderQaPrompt` in `src/prompt.ts`
   - `factory/worker`: `qa.ts` (the input folder, the prompt's data, the time zone in `serverConfig`)
   - `factory/gates`: `coverage.ts`, whose scan for test names this reuses per path
   - `factory/target`: the schema
 - **Config:** `targets/vocab/target.yaml` and `targets/vocab/qa-files/`.
 - **Documents:** amendments to ADR 0019 and ADR 0014, the brief (sections 3, 7 and 8), the M4 document and `CLAUDE.md`. The brief says that M4.5 is `add-release-checks` alone; with this change and `add-test-defect-route` it has three.
 - **Expected not to change:** task definitions, IAM, secrets and `vocab`. CheckQA already answers 23, "run the QA task again on the next attempt's input", so batches fit the state machine as it is. The design confirms this, and whether the ledger needs a migration. The new images need a deploy.
-- **Cost:** about 3 to 5 sessions for a change like #53, at the $0.26 to $0.67 a session has cost so far. A small change still takes one.
+- **Cost:** about 3 to 5 sessions for a change like #53. A Sonnet session has cost $0.26 to $0.67 so far, so an Opus session should cost about $0.50 to $1.35. A small change still takes one.
 - **Complexity:** `large`, since it changes two capabilities and the report's schema.
 
 ## Questions for the design
