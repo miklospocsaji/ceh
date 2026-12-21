@@ -1,6 +1,6 @@
 # Proposal
 
-Written on 21 December 2026, at the end of the session that proved `add-qa-skip-check` on `vocab` issue #53. A fresh session writes the design, specs and tasks. The last three sections, "Evidence", "Where the code is" and "Handoff", hold what it needs from that session.
+Written on 21 December 2026, at the end of the session that proved `add-qa-skip-check` on `vocab` issue #53. The design, specs and tasks were written the same day, in a fresh session, and corrected this text where they decided otherwise. The last three sections, "Evidence", "Where the code is" and "Handoff", hold what it needs from that session.
 
 ## Why
 
@@ -16,15 +16,15 @@ The new QA works: #53's run ended `clean`, and the change was released to produc
 
 ### The sign-in checks what it typed
 
-- Before each `click` step, the sign-in reads back every field it has filled on that page. If one no longer holds its value, it is filled again, a few times at most, and then the click follows.
+- Before each `click` step, the sign-in reads back every field it has filled since the click before. If one no longer holds its value, it is filled again, at most 3 times, and then the click follows.
 - **Checking right after typing is not enough:** the page may clear the field later, while the next one is being filled. The check belongs just before the click.
-- If a field still does not hold its value, the sign-in fails as `login-failed`, naming the step and the field. The message never holds the value, or any part of it.
+- If a field still does not hold its value, the sign-in fails as `login-failed`, naming the step and the field. The message never holds the value, or any part of it. The task's log names each field that had to be filled again.
 - The target's sign-in steps do not change.
 
 ### Two failed sign-ins in a row escalate, not two in a run
 
-- A session that ran, whatever came of it, proves that the login works, so it starts the count again.
-- This cannot loop: after a failed sign-in comes either a session, which counts toward the session limit, or a second failure, which escalates.
+- A session that ran, whatever came of it, proves that the login works, so it starts the count again. A task that left no outcome proves nothing, so it does not.
+- This cannot loop: after a failed sign-in comes either a session or a task without an outcome, which count toward the session limit, or a second failure, which escalates.
 - A failed sign-in still counts toward no session limit, and neither counts toward nor resets the failed sessions in a row.
 - The escalation comment says how many sign-ins failed in a row.
 
@@ -43,7 +43,7 @@ The new QA works: #53's run ended `clean`, and the change was released to produc
 ### The turn cap
 
 - `maxTurns` of `qa-explorer` goes from 100 to 150. The $5.00 budget still bounds a session: attempt 10 cost an estimated $2.18.
-- **This is the owner's to confirm**, since it was not discussed (question 1).
+- The owner confirmed this on 21 December 2026.
 
 ## Out of scope
 
@@ -63,13 +63,13 @@ None.
 
 ### Modified Capabilities
 
-- `orchestration`: "A failed sign-in runs no session" (two in a row, and a session in between starts the count again)
-- `roles`: the scripted sign-in reads its fields back; the QA explorer's prompt on states too brief to see and on examples in a WHEN; what `vocab`'s QA files say of themselves
+- `orchestration`: "A failed sign-in runs no session" (two in a row), and a new requirement that a sign-in that worked starts the count again
+- `roles`: the scripted sign-in reads its fields back; the QA explorer's prompt on states too brief to see and on examples in a WHEN; what `vocab`'s QA file `kindle.db` says of itself; and "QA explorer is told its limits and its order", whose scenario no longer holds the number of turns
 
 ## Impact
 
 - **Code:** `factory/worker/src/qa-browser.ts` and `qa.ts` (the sign-in), `factory/orchestrator/src/qa-progress.ts` and `check-qa.ts` (the limit and its comment), `factory/roles/qa-explorer.md` and `qa-explorer.yaml`
-- **Config:** `targets/vocab/target.yaml`, one line, and the same line in `factory/target/src/testing.ts`
+- **Config:** `targets/vocab/target.yaml`, one line, and the same line in `factory/target/src/testing.ts`; no file under `qa-files/`
 - **Documents:** ADR 0019 (an amendment, and its line "is retried once, and escalates"), `CLAUDE.md` ("The second failed sign-in of a run escalates"), the M4 document's section 5, and the brief. The brief and `CLAUDE.md` say that M4.5 has three changes; this makes four.
 - **Not expected to change:** the state machine, task definitions, IAM, secrets, the ledger, the formats of a QA input and report, and `vocab`. A deploy brings new images only.
 - **Cost:** none for the fixes. A higher cap lets a session cost more, up to its $5.00.
@@ -77,11 +77,11 @@ None.
 
 ## Questions for the design
 
-Each has the recommendation this proposal assumes.
+Each has the recommendation this proposal assumes. `design.md` follows all four, and the owner confirmed the first on 21 December 2026.
 
-1. **Raise `maxTurns` to 150?** Yes. The alternative is smaller batches, but the other three full batches fitted easily, and it would add a session and a sign-in to every large run. Leaving it at 100 is also safe, since a stop on the cap splits the batch, but it throws away a whole session's work. Confirm with the owner.
+1. **Raise `maxTurns` to 150?** Yes. The alternative is smaller batches, but the other three full batches fitted easily, and it would add a session and a sign-in to every large run. Leaving it at 100 is also safe, since a stop on the cap splits the batch, but it throws away a whole session's work. The owner said yes.
 2. **How many times is a field filled again?** Three, with a short wait between them. The step's 30-second timeout still holds.
-3. **Can the lost email be reproduced?** Make the fixture's sign-in page clear its email field shortly after it loads, which gives a failing docker test first. Real proof on Cognito is only statistical.
+3. **Can the lost email be reproduced?** Make the fixture's sign-in page clear its email field when the password field gets its first input, which gives a failing docker test first. Clearing it shortly after the page loads would depend on timing. Real proof on Cognito is only statistical.
 4. **Should a second kind of `about` be structured data?** No. One line of text is enough, and it is already in the prompt.
 
 ## Evidence
@@ -126,22 +126,22 @@ Read from the artifact bucket on 21 December 2026.
 **State on 21 December 2026.**
 - `vocab` #53 is `released` (production runs `1447360`), `test` is free, and no execution runs. `test` still runs `9780811` until the next work item deploys.
 - `add-release-checks` and `add-qa-skip-check` are archived. `ceh`'s deployed code is commit `3aee431` on the branch `m45-or-m6`; the commits after it change documents only.
-- `add-test-defect-route` has a proposal only, so `openspec validate --all --strict`, and with it `pnpm check`, fails on it for want of deltas. This change fails the same way until its deltas are written. The proposal of `add-test-defect-route` says that M4.5 has two changes, which is out of date.
+- Both open changes, this one and `add-test-defect-route`, have their specs, design and tasks, and `openspec validate --all --strict` is green.
 
-**Order.** This change before `add-test-defect-route`: it is small, and the next `vocab` issue would meet all of this. The owner has asked for this proposal, but has not confirmed the order or the fourth change in M4.5.
+**Order.** This change before `add-test-defect-route`: it is small, and the next `vocab` issue would meet all of this. The owner confirmed the order on 21 December 2026, and with it that M4.5 has four changes: `add-release-checks` and `add-qa-skip-check`, both done, then this one, then `add-test-defect-route`.
 
 **Proving it.**
 1. Unit tests, then `pnpm test:docker` with the fixture page that clears its field.
 2. `qa.live.test.ts` on Opus, about $0.13. Run it with `--reporter=default --silent=false`, or Vitest hides its figures.
-3. Optional, and only with the owner's consent to use the QA login: a session in the local QA image against `test`.
+3. The proof run before the deploy (task 6.1): one session in the local QA image against `test`. The owner agreed on 21 December 2026 to the use of the QA login for it. The commands are in `design.md`, "Running the proof".
    - Build it: `docker build --platform linux/amd64 -f factory/worker/Dockerfile --target qa -t ceh-qa:local .` It goes stale with every change under `factory/` or `targets/`.
    - Give it a store folder, writable by the container's user, that holds `qa/<change-id>/next.json` and `1/input.json`. `writeFixtureInput` in `qa-fixture/harness.ts` shows how to make the input with `planQa`, and `advanceFixture` how to judge the report.
    - Run it with `--cap-drop ALL`, the store at `/store`, `FACTORY_STORE_DIR=/store`, `FACTORY_AUTH_MODE=subscription`, and `FACTORY_QA_LOGIN` and `CLAUDE_CODE_OAUTH_TOKEN` passed by name, never on the command line.
    - It creates and deletes entries as the QA user. The address it tests comes from `target.yaml` in the image, not from the input.
-4. The next `vocab` issue that goes through QA. There is no work item left to resume for it.
+4. The next `vocab` issue that goes through QA. There is no work item left to resume for it, so the archive does not wait for it.
 
 **Practical notes.**
-- The ledger's tests need `pnpm db:up` and `FACTORY_DATABASE_URL=postgres://factory:factory@localhost:54329/factory`. The value in `.env.local` did not work when read with `cut`.
+- The ledger's tests need `pnpm db:up` and `FACTORY_DATABASE_URL=postgres://factory:factory@localhost:54329/factory`. The value in `.env.local` works when the shell reads the file (`set -a; . ./.env.local; set +a`), not when read with `cut`.
 - The full unit suite takes about 100 seconds. Splitting it with `--shard` was slower.
 - The owner runs `pnpm infra:diff` and `pnpm infra:deploy`, since both need the budget email. The diff should show one new image tag in each of the 8 task definitions and nothing else. The deploy can be checked in AWS: every task definition of the stack on its newest revision, with the image tag of the diff.
 - `https://api.test.vocab.logtion.app/health` answers 500 on the first call after a pause, then recovers. This is probably Aurora waking up.
