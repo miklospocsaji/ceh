@@ -655,6 +655,10 @@ describe("the template lists (add-release-checks)", () => {
     expect(test.parameters).not.toContain("/vocab/base/prod/database-secret-arn");
     expect(prod.parameters).toContain("/vocab/base/prod/database-secret-arn");
     expect(prod.parameters).not.toContain("/vocab/base/test/database-secret-arn");
+    expect(test.parameters).toContain("/vocab/base/test/translation-model-arn");
+    expect(test.parameters).not.toContain("/vocab/base/prod/translation-model-arn");
+    expect(prod.parameters).toContain("/vocab/base/prod/translation-model-arn");
+    expect(prod.parameters).not.toContain("/vocab/base/test/translation-model-arn");
     expect(resourceTypes).toContain("AWS::Lambda::Function");
     expect(resourceTypes).not.toContain("AWS::IAM::User");
     expect(resourceTypes).not.toContain("AWS::CloudFormation::Stack");

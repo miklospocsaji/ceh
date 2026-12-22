@@ -48,8 +48,9 @@ environments:
   region: eu-central-1
   # What a template may hold, checked by the deployer before every deploy (add-release-checks,
   # ADR 0018): the resource types, for both environments, and below each environment's SSM
-  # parameters. Exactly what vocab's two templates use. A vocab change that needs another type or
-  # parameter needs it here first, and a deploy of ceh.
+  # parameters. Exactly what vocab's two templates use, plus what an issue about to run needs
+  # (named as `ahead` in factory/worker/test/template.test.ts). A vocab change that needs another
+  # type or parameter needs it here first, and a deploy of ceh.
   resourceTypes:
     - AWS::ApiGatewayV2::Api
     - AWS::ApiGatewayV2::ApiMapping
@@ -89,6 +90,8 @@ environments:
       - /vocab/base/cluster-arn
       - /vocab/base/test/database-secret-arn
       - /vocab/base/api-certificate-arn
+      # The Bedrock model's ARN (vocab ADR 0008): the only model the API may invoke here.
+      - /vocab/base/test/translation-model-arn
     # Must answer 200 with the deployed commit (`{ status, database, commit }`).
     smoke: https://api.test.vocab.logtion.app/health
     web: https://test.vocab.logtion.app
@@ -111,6 +114,8 @@ environments:
       - /vocab/base/cluster-arn
       - /vocab/base/prod/database-secret-arn
       - /vocab/base/api-certificate-arn
+      # The Bedrock model's ARN (vocab ADR 0008): the only model the API may invoke here.
+      - /vocab/base/prod/translation-model-arn
     # Answers `{ status, database, commit }`; about 10 seconds on a cold database.
     smoke: https://api.vocab.logtion.app/health
     web: https://vocab.logtion.app

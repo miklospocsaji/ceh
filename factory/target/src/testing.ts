@@ -56,7 +56,7 @@ export const TEST_TARGET_CONFIG = {
       branch: "test",
       synth: "pnpm infra:synth --env test --out {out}",
       stacks: ["VocabApp-test"],
-      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/test/database-secret-arn", "/vocab/base/api-certificate-arn"],
+      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/test/database-secret-arn", "/vocab/base/api-certificate-arn", "/vocab/base/test/translation-model-arn"],
       smoke: "https://api.test.vocab.logtion.app/health",
       web: "https://test.vocab.logtion.app",
       origins: [
@@ -70,7 +70,7 @@ export const TEST_TARGET_CONFIG = {
     prod: {
       synth: "pnpm infra:synth --env prod --out {out}",
       stacks: ["VocabApp-prod"],
-      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/prod/database-secret-arn", "/vocab/base/api-certificate-arn"],
+      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/prod/database-secret-arn", "/vocab/base/api-certificate-arn", "/vocab/base/prod/translation-model-arn"],
       smoke: "https://api.vocab.logtion.app/health",
       web: "https://vocab.logtion.app",
     },
