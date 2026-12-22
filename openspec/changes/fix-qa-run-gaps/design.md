@@ -171,3 +171,18 @@ jq -r 'select(.type == "assistant") | .message.id' messages.jsonl | sort -u | wc
 ```
 
 **4. Removing it,** once the results are noted. The container's user owns its files: `docker run --rm --network none --user 0 --volume "$STORE:/s" --entrypoint sh ceh-qa:local -c 'rm -rf /s/qa'`, then `rmdir "$STORE"`.
+
+## Proof run
+
+Task 6.1, on 22 December 2026: one session in the local QA image `784dcdee9cf5` (built from the code of commit `37753cb`), against `test` at `9780811`, by the commands above. It passed, in 1 minute 55 seconds.
+
+| Scenario | Desktop | Mobile |
+| --- | --- | --- |
+| Stem differing only in case is not shown | `pass`, on "Amid" (stem "amid") in place of "Rocky" | the same |
+| Upload on the page shows the same messages | `skipped`, `cannot-arrange` | the same |
+
+- **The sign-in** worked at the first try, with no "filled … again" line. So this run shows that the read-back does no harm on Cognito's page, not that it mends the lost email address: only the fixture shows that.
+- **The stem:** both notes name the word used, and both screenshots show its row with "Amid" and no stem. In #53 this check was skipped twice.
+- **The upload:** neither check is `unchecked`. The notes say that "Uploading…" was never seen, since each upload had finished before the tool returned, and that the rest was checked: the error on an invalid file and "Nothing new in this file." were the same on the page and in the list. In a real run a second session's skip would settle them.
+- **Cleaning up:** the session deleted both trajectories it had created. The last snapshot of the list shows only the one that was there before.
+- **Size:** 96 turns as reported, 36 model responses, an estimated $1.05. #53's attempt 11, on the same two scenarios, took 81 turns, 36 responses and $0.88.

@@ -88,7 +88,8 @@ If `add-test-defect-route` is built at the same time, in another worktree:
 
 ## 6. Proof and deploy
 
-- [ ] 6.1 The proof run: one session in the image of 5.3 against `test`, by the commands in `design.md`, "Running the proof". The owner has agreed to the use of the QA login for this one session. First check that `https://api.test.vocab.logtion.app/health` still answers with a commit that starts with `9780811`; it may answer 500 once after a pause.
+- [x] 6.1 The proof run: one session in the image of 5.3 against `test`, by the commands in `design.md`, "Running the proof". The owner has agreed to the use of the QA login for this one session. First check that `https://api.test.vocab.logtion.app/health` still answers with a commit that starts with `9780811`; it may answer 500 once after a pause.
+  - Done on 22 December 2026, as expected on every point: `design.md`, "Proof run".
   - The batch is the two scenarios of #53's attempt 11: "Upload on the page shows the same messages" and "Stem differing only in case is not shown". The store folder stays outside the repository, and nothing of it is committed.
   - Verify that the sign-in works. Verify that the stem scenario passes on both viewports, with a note that names the word used. Verify that no check on the upload is `unchecked`: each is `skipped` as `cannot-arrange` with a note of what was tried, or `pass` if the message was seen. Compare the screenshots with the results. Verify that the session deleted its own entries.
   - If a sentence of the prompt did not work, change it, run 3.1's tests, build the image, and ask the owner before running again: that session needs a new yes. So does one after a failed sign-in.
