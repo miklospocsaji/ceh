@@ -52,7 +52,9 @@ skills: []
 # D9: the only place these limits are set. Raise a line here when an escalation names it. If two
 # viewports need more than this, the fallback is one session per viewport (design.md, D9). Raised
 # from 60 by add-release-checks: M4's exit runs took about 50 and left one viewport partly unchecked.
-maxTurns: 100
+# Raised from 100 by fix-qa-run-gaps (the owner's decision of 21 December 2026): a session on 8 upload
+# scenarios took 99 model responses, and a batch may have 10. The budget bounds a session either way.
+maxTurns: 150
 # Opus costs twice what Sonnet does per token, and earlier runs already ran short of $1.50. A session
 # that stops on its budget costs the run its batch, which is then split.
 maxBudgetUsd: 5

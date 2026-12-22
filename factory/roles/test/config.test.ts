@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { loadRole, writableFor } from "../src/config.ts";
 import { createPathGuard, isWritable } from "../src/guard.ts";
+import { yamlLimits } from "../src/testing.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
 const TARGET = testTarget();
@@ -264,7 +265,7 @@ describe("roles that run in the QA container (add-qa-explorer)", () => {
   });
 
   it("runs the repository's qa-explorer on Opus, with room for a batch (add-qa-skip-check, decision 16)", async () => {
-    expect(await loadRole("qa-explorer", TARGET)).toMatchObject({ model: "claude-opus-5-5", maxTurns: 100, maxBudgetUsd: 5 });
+    expect(await loadRole("qa-explorer", TARGET)).toMatchObject({ model: "claude-opus-5-5", ...yamlLimits("qa-explorer.yaml") });
   });
 
   it.each(["Write", "Edit", "NotebookEdit", "Bash", "WebFetch", "WebSearch"])("Scenario: QA explorer cannot write files (refuses %s among its tools)", async (tool) => {

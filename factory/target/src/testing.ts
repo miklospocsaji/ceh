@@ -92,7 +92,7 @@ export const TEST_TARGET_CONFIG = {
     },
     files: [
       { name: "kindle-older.db", about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups", fixture: "app/fixtures/vocab-older.db" },
-      { name: "kindle.db", about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more", fixture: "app/fixtures/vocab.db" },
+      { name: "kindle.db", about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more. 28 of its words differ from their stem only in case, such as Amid (stem amid), Grace (grace) and Triage (triage)", fixture: "app/fixtures/vocab.db" },
       { name: "kindle-one-more-lookup.db", about: "kindle-older.db and exactly one lookup more: of its word stampede, in its book Your Money and Your Brain, on 1 June 2022" },
       {
         name: "kindle-rare-lookups.db",

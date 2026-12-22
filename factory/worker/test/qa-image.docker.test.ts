@@ -87,22 +87,33 @@ describe("QA image", () => {
 describe("QA browsers as factory-qa configures them", () => {
   let result: DriveResult;
   let store: string;
+  let output: string;
 
   beforeAll(() => {
     fixture.start(LOGIN);
     const paths = writeFixtureInput(join(context, "qa"), CHANGE_ID);
     store = paths.store;
     const run = fixture.probe("drive", { ...paths, changeId: CHANGE_ID, login: LOGIN });
-    expect(run.status, run.output).toBe(0);
+    output = run.output;
+    expect(run.status, output).toBe(0);
+    // Before `drive.json`, which a failed sign-in does not leave: the outcome names the step.
+    expect(readOutcome(), output).toEqual({ passed: true });
     result = JSON.parse(readFileSync(join(paths.out, "drive.json"), "utf8")) as DriveResult;
   });
 
+  const readOutcome = () => QaOutcome.parse(JSON.parse(readFileSync(join(store, qaOutcomeKey(CHANGE_ID, 1)), "utf8")));
   const caseOf = (name: string): CaseResult => {
     const found = result.cases[name];
     if (found === undefined) throw new Error(`no case ${name}`);
     return found;
   };
   const reached = (name: string, path: string) => caseOf(name).log.some((entry) => entry.path.startsWith(path));
+
+  it("fills the email address again, which the sign-in page loses while the password is typed (fix-qa-run-gaps)", () => {
+    expect(output).toContain('the sign-in filled the field labelled "Email address" again (1 of 3): it was empty');
+    expect(output).not.toContain(LOGIN.password);
+    expect(output).not.toContain(LOGIN.username);
+  });
 
   it("Scenario: Navigation outside the origins is blocked", () => {
     for (const name of ["navigation by the tool", "navigation by a link"]) {
@@ -196,9 +207,8 @@ describe("QA browsers as factory-qa configures them", () => {
     }
 
     // factory-qa wrote a passed outcome; nothing it uploaded holds the password, the code or the token.
-    expect(QaOutcome.parse(JSON.parse(readFileSync(join(store, qaOutcomeKey(CHANGE_ID, 1)), "utf8")))).toEqual({ passed: true });
-    const output = join(store, qaOutputPrefix(CHANGE_ID, 1));
-    const files = readdirSync(output, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    expect(readOutcome()).toEqual({ passed: true });
+    const files = readdirSync(join(store, qaOutputPrefix(CHANGE_ID, 1)), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
       const text = readFileSync(join(file.parentPath, file.name), "utf8");

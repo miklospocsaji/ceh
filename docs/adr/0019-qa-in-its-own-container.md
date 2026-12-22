@@ -1,6 +1,6 @@
 # 0019 QA in its own container
 
-Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer); amended 2026-12-13 (uploads), 2026-12-14 (what `clean` means) and 2026-12-21 (the worker plans the run and judges it)
+Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer); amended 2026-12-13 (uploads), 2026-12-14 (what `clean` means) and 2026-12-21 (twice: the worker plans the run and judges it; what stopped a run for no fault of the target)
 
 ## Context
 
@@ -63,7 +63,7 @@ A browser is a large attack surface, and it runs agent-written JavaScript: the a
 - The QA user's tokens live in the storage state for the task's lifetime, the same class of secret as the login beside them. The file is 0400, outside the read roots, and removed with the session; no allowed tool reads it.
 - Published screenshots show `test`'s data and the QA user's pages, including its username where the app shows it: `secrets` redacts text, not pixels. `test` holds no personal data, and the owner accepts the username for now (6 December 2026).
 - The server's tool names, its config keys and the host resolver rule's behaviour are tied to `@playwright/mcp` 0.0.86 and Chromium 159. An upgrade reruns task 1.1's probe and the docker and Fargate boundary checks.
-- The managed login's hosts are Cognito's, not the target's, and can change with a Cognito release. A sign-in that breaks fails at a named step, is retried once, and escalates with no model cost.
+- The managed login's hosts are Cognito's, not the target's, and can change with a Cognito release. A sign-in that breaks fails at a named step, is retried, and the second failure in a row escalates with no model cost (since `fix-qa-run-gaps`; the second of a run before it).
 - The QA image is about 2.6 GB, against the worker's 1.04 GB; Fargate pulls it once per task.
 
 ## Amendment, 2026-12-13: uploads
@@ -124,3 +124,31 @@ Accepted:
 - **"Covered by tests" trusts a test's name.** A web test that mocks the API names its scenario as a browser one, so the browser still checks that the two work together.
 - **Nothing judges a note's wording,** so a pass can still be wrong. The note and the screenshot are on the pull request, and the owner still approves.
 - **A run costs more and holds `test` longer.** A change like #53 needs 4 or 5 sessions, and may have 8. The model's cost is an estimate in `subscription` mode, but it counts toward the budget that `/revise` and `/question` are checked against.
+
+## Amendment, 2026-12-21: what stopped a run for no fault of the target (fix-qa-run-gaps)
+
+QA on `vocab` #53 ended `clean`, but came close to escalating for reasons of its own. A sign-in failed because the page had lost the email address, and that used up the run's only spare one. One check could never settle, one was skipped although the data for it was there, and one session came within a response of its turn cap.
+
+- **The sign-in reads back what it typed (decisions 1 to 3).** Before each `click` step it reads every field filled since the last click, and clicks only when each holds exactly what was typed. Otherwise it fills those that do not, waits 500 ms and reads all of them again, since filling one can make the page clear another. After the third time the sign-in fails as `login-failed`, naming the step and the field. A click empties the list: the page after it may be another one. A page that trims or rewrites what is typed always fails here, so the login must be stored in the form the page keeps. The target's steps do not change.
+- **What was read is never written down (decision 4).** The outcome and the log say only that a field "was empty" or "held something else". The password is redacted as a whole value, so a part of it would not be. Each field filled again writes one line to the task's log.
+- **Failed sign-ins are counted in a row (decision 5).** The second in a row escalates. A session that got past its sign-in starts the count again, whatever came of it, since it shows that the login works. A task that left no outcome shows nothing: it neither counts nor starts the count again. A new QA run starts at 0.
+- **The run still ends (decision 6).** Every attempt but a failed sign-in counts toward the session limit, and between two of those there is at most one failed sign-in. So a run has at most twice as many attempts as its session limit.
+- **A state too brief to see is skipped, not left open (decision 8).** A browser tool returns only once the page has settled, so a loading message may be gone by then. The prompt says so, and that such a check, tried, is `skipped` as `cannot-arrange` with a note, never `unchecked`. The rest of the THEN is still checked, and is a `fail` if it is wrong. A skip still needs two sessions.
+- **A word or number a WHEN names is an example (decision 9).** The explorer may use another of the same kind from its data, and names it in the note. A file, a limit or size, and a date or time are not examples: there the value makes the situation.
+- **`maxTurns` rises from 100 to 150 (decision 11),** by the owner's decision of 21 December 2026. A session on 8 scenarios took 99 model responses, and a batch may have 10. The $5.00 budget bounds a session either way.
+
+Rejected:
+- **Checking a field right after filling it.** The page cleared the email later, probably while the password was typed.
+- **Waiting for the page to be idle before typing.** Playwright advises against it, and it proves nothing about the field.
+- **A `verify` step in `target.yaml`.** Every target needs the check, so none should have to ask for it.
+- **Keeping the list over a click and skipping fields that are gone.** A field that is slow to appear would be skipped too.
+- **Accepting any value that is not empty.** Half an email address would be submitted, and the failure would name the wrong step.
+- **Letting a task without an outcome start the count again.** A login broken in a way that also kills the task would get more tries than one that fails cleanly.
+- **A higher limit of failed sign-ins per run.** It would try a broken login more often, which Cognito may answer by locking the user out for a while.
+- **A note from the worker that a scenario may be too brief to see.** It cannot tell from the text.
+- **Smaller batches, or a cap that stays at 100.** Smaller ones cost every large run another session and sign-in; a stop on the cap loses the session's work.
+
+Accepted:
+- **The page can still clear a field between the reading and the click.** The sign-in then fails as before, and is tried again.
+- **Why Cognito's page lost the email address is inferred from one screenshot.** The log line shows how often the fix was needed.
+- **The explorer may skip more, or swap a word that mattered.** A skip needs two sessions and a note, and the note names the word used.
