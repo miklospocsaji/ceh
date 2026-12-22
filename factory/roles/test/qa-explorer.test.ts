@@ -95,6 +95,32 @@ describe("the qa-explorer role", () => {
     expect(prompt).toMatch(/one by one[^\n]*on every viewport listed for it before you start the next/);
   });
 
+  it("Scenario: QA explorer knows a state too brief to see", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/A browser tool returns only once the page has settled[^\n]*such as a loading message, may be gone before the tool returns/);
+    // At the reason itself, with what the note must say.
+    expect(prompt).toMatch(/- `cannot-arrange`:[^\n]*too brief to see[^\n]*never `unchecked`[^\n]*note what you did and what you saw instead/i);
+  });
+
+  it("Scenario: Brief state does not hide a failure", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/- `cannot-arrange`:[^\n]*Still check the rest of its THEN: if that is wrong, the check is a `fail`/);
+  });
+
+  it("Scenario: Missing word is replaced by one of its kind", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/A word or number that a WHEN names is an example/);
+    expect(prompt).toMatch(/your data lacks it but has another of the same kind[^\n]*check the scenario on that one[^\n]*name the one you used in the note/);
+  });
+
+  it("Scenario: Named file or limit is not an example", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/Never replace a file, a limit or size, or a date or time that a WHEN names/);
+    expect(prompt).toMatch(/A file you were not given stays `missing-file`/);
+    // The role serves every target: no words or messages of one.
+    for (const text of ["Uploading", "Rocky", "Amid", "kindle"]) expect(prompt, text).not.toContain(text);
+  });
+
   it("is given its batch as the whole task, with a second try at a skip, no verdict and no call to save turns (add-qa-skip-check)", async () => {
     const { prompt } = await loadRole("qa-explorer", TARGET);
     expect(prompt).toMatch(/the scenarios in your prompt are your whole task/i);

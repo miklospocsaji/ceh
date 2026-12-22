@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { QaProgress, QaRunReport, type QaBatch, type QaFinding, type QaReport, type QaRunCheck, type QaSkipReason, type QaViewport } from "@ceh/factory-artifacts";
 import { planQa } from "../src/qa-plan.ts";
-import { advance, failedInARow, qaRunReport, type QaAdvance, type QaSession } from "../src/qa-progress.ts";
+import { advance, failedInARow, failedSignInsInARow, qaRunReport, sessionLimit, type QaAdvance, type QaSession } from "../src/qa-progress.ts";
 
 type Entry = QaReport["scenarios"][number];
 type State = { progress: QaProgress; batch: QaBatch };
@@ -337,13 +337,36 @@ describe("what comes next", () => {
     expect(step.progress.queue).toEqual([]);
   });
 
-  it("gives the same batch after a failed sign-in, and escalates on the run's second", () => {
+  it("Scenario: Session between two failed sign-ins starts the count again", () => {
     const state = start(10, 10);
     const first = go(state, failed("login-failed"));
     expect(first.next).toEqual({ kind: "session", batch: state.batch });
     const next = following(first);
     const second = following(go(next, reported(all(next.batch))));
-    expect(go(second, failed("login-failed")).next).toEqual({ kind: "escalate", reason: "login-failed" });
+    expect(titles(second.batch)[0]).toBe("R2 S1");
+    const third = go(second, failed("login-failed"));
+    expect(third.next).toEqual({ kind: "session", batch: second.batch });
+    expect(failedSignInsInARow(third.progress)).toBe(1);
+    // Control: the next one is the second in a row.
+    expect(go(following(third), failed("login-failed")).next).toEqual({ kind: "escalate", reason: "login-failed" });
+  });
+
+  it("Scenario: Failed session shows that the login works", () => {
+    for (const reason of ["max-turns", "budget", "error", "no-result", "invalid-result"] as const) {
+      let state = following(go(start(10, 10), failed("login-failed")));
+      state = following(go(state, failed(reason)));
+      const step = go(state, failed("login-failed"));
+      expect(step.next, reason).toEqual({ kind: "session", batch: state.batch });
+    }
+  });
+
+  it("neither counts a task without an outcome as a failed sign-in, nor lets it start the count again", () => {
+    let state = following(go(start(10, 10), failed("no-outcome")));
+    expect(failedSignInsInARow(state.progress)).toBe(0);
+    state = following(go(state, failed("login-failed")));
+    state = following(go(state, failed("no-outcome")));
+    expect(failedSignInsInARow(state.progress)).toBe(1);
+    expect(go(state, failed("login-failed")).next).toEqual({ kind: "escalate", reason: "login-failed" });
   });
 });
 
@@ -420,6 +443,22 @@ describe("how a run ends", () => {
     expect(last.next).toEqual({ kind: "escalate", reason: "session-limit" });
     expect(last.failure).toBeUndefined();
     expect(openChecks(last)).toHaveLength(15);
+  });
+
+  it("ends a run that alternates failed sign-ins and sessions at its session limit, after at most twice as many attempts", () => {
+    let state = start(10);
+    const limit = sessionLimit(state.progress);
+    let step: QaAdvance | undefined;
+    let attempts = 0;
+    while (step === undefined || step.next.kind === "session") {
+      attempts += 1;
+      // Every session settles one check, so only the limit can end the run.
+      step = go(state, attempts % 2 === 1 ? failed("login-failed") : reported([entry(`R1 S${String(attempts / 2)}`, "desktop")]));
+      if (step.next.kind === "session") state = following(step);
+      expect(attempts).toBeLessThanOrEqual(2 * limit);
+    }
+    expect(step.next).toEqual({ kind: "escalate", reason: "session-limit" });
+    expect(attempts).toBe(2 * limit);
   });
 
   it("does not count a failed sign-in among the failures in a row, nor let it reset them", () => {

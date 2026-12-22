@@ -56,7 +56,7 @@ export const TEST_TARGET_CONFIG = {
       branch: "test",
       synth: "pnpm infra:synth --env test --out {out}",
       stacks: ["VocabApp-test"],
-      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/test/database-secret-arn", "/vocab/base/api-certificate-arn"],
+      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/test/database-secret-arn", "/vocab/base/api-certificate-arn", "/vocab/base/test/translation-model-arn"],
       smoke: "https://api.test.vocab.logtion.app/health",
       web: "https://test.vocab.logtion.app",
       origins: [
@@ -70,7 +70,7 @@ export const TEST_TARGET_CONFIG = {
     prod: {
       synth: "pnpm infra:synth --env prod --out {out}",
       stacks: ["VocabApp-prod"],
-      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/prod/database-secret-arn", "/vocab/base/api-certificate-arn"],
+      parameters: ["/vocab/base/hosted-zone-id", "/vocab/base/cluster-arn", "/vocab/base/prod/database-secret-arn", "/vocab/base/api-certificate-arn", "/vocab/base/prod/translation-model-arn"],
       smoke: "https://api.vocab.logtion.app/health",
       web: "https://vocab.logtion.app",
     },
@@ -92,7 +92,7 @@ export const TEST_TARGET_CONFIG = {
     },
     files: [
       { name: "kindle-older.db", about: "an older Kindle vocab.db: 4 English books, 492 words and 550 lookups", fixture: "app/fixtures/vocab-older.db" },
-      { name: "kindle.db", about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more", fixture: "app/fixtures/vocab.db" },
+      { name: "kindle.db", about: "the same Kindle's newer vocab.db: 4 English books, 640 words and 733 lookups, which are the older file's and 183 more. 28 of its words differ from their stem only in case, such as Amid (stem amid), Grace (grace) and Triage (triage)", fixture: "app/fixtures/vocab.db" },
       { name: "kindle-one-more-lookup.db", about: "kindle-older.db and exactly one lookup more: of its word stampede, in its book Your Money and Your Brain, on 1 June 2022" },
       {
         name: "kindle-rare-lookups.db",

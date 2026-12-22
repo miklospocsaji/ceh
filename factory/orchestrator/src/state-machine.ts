@@ -74,7 +74,7 @@
  *     |                                                  |
  *     v                                                  |
  *   CheckQA (waitForTaskToken: { exitCode, tasks }) --> CheckQAExit
- *     |   23: an attempt or the first sign-in failed ----+
+ *     |   23: another session, or a failed sign-in -------+
  *     |   14: a QA report labelled bug: a fix round on the reopened tasks --> BuildTasks
  *     |       (then Review, OpenPullRequest and AcquireTest, which the holder passes at once)
  *     |   22: a report labelled infra, the first in its round --> WaitDeploy

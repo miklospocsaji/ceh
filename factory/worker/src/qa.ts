@@ -13,7 +13,8 @@
  *    (0444) into `files/` in each viewport's output folder: the browser server accepts an upload
  *    from its output folder wherever the session starts it (add-qa-files).
  * 3. Sign in, if the target's QA signs in: a browser of the task's own, under the same origin
- *    limits as the session's, follows the target's declared steps with the QA login, saves the
+ *    limits as the session's, follows the target's declared steps with the QA login, reading back
+ *    what it typed before each click and filling again what the page lost, saves the
  *    storage state to `<home>/qa-state.json` (0400), outside both read roots, and closes. A step
  *    that fails uploads the page's screenshot (kept, never published) and the outcome
  *    `login-failed` naming the step, and no session starts.
@@ -65,6 +66,10 @@ const CHANGE_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const DETAIL_LIMIT = 4 * 1024;
 /** Values of the saved state shorter than this are not redacted: they would match ordinary text. */
 const MIN_STATE_SECRET = 16;
+/** How often the fields a page cleared or changed are filled again before a click. */
+const MAX_REFILLS = 3;
+/** How long the page gets after that, before every field is read again. */
+const REFILL_WAIT_MS = 500;
 
 /** Each viewport's browser: desktop 1280×800 with no touch, mobile 390×844 with touch and a mobile user agent. */
 export const VIEWPORTS: Readonly<Record<QaViewport, Record<string, unknown>>> = {
@@ -86,6 +91,8 @@ export interface SignInBrowser {
   goto(url: string): Promise<void>;
   click(element: LoginElement): Promise<void>;
   fill(element: LoginElement, value: string): Promise<void>;
+  /** What the field holds now. It may be a part of a secret, so it is compared and never written down. */
+  value(element: LoginElement): Promise<string>;
   /** Waits until the page is on `origin` and shows `text`, either or both. */
   waitFor(wait: { origin?: string | undefined; text?: string | undefined }): Promise<void>;
   /** A PNG of the page as it is. */
@@ -110,6 +117,8 @@ export interface QaDeps {
   launchSignIn: LaunchSignIn;
   /** The browser server's CLI; defaults to the image's. */
   mcpCli?: string;
+  /** Waits after a sign-in field was filled again; defaults to a timer. */
+  sleep?: (ms: number) => Promise<void>;
   out: (text: string) => void;
   err: (text: string) => void;
 }
@@ -388,16 +397,61 @@ function tail(text: string): string {
   return text.length <= DETAIL_LIMIT ? text : text.slice(text.length - DETAIL_LIMIT);
 }
 
+function describeElement(element: LoginElement): string {
+  return "label" in element ? `the field labelled "${element.label}"` : `the ${element.role} "${element.name}"`;
+}
+
 /** What a sign-in step does, for the outcome: its number, its kind and its element, never a fill value. */
 export function describeStep(step: LoginStep, index: number): string {
-  const element = (target: LoginElement) => ("label" in target ? `the field labelled "${target.label}"` : `the ${target.role} "${target.name}"`);
   const what =
     "click" in step
-      ? `click ${element(step.click)}`
+      ? `click ${describeElement(step.click)}`
       : "fill" in step
-        ? `fill ${element(step.fill)} with ${step.fill.value === "{password}" || step.fill.value === "{username}" ? step.fill.value : "its value"}`
+        ? `fill ${describeElement(step.fill)} with ${step.fill.value === "{password}" || step.fill.value === "{username}" ? step.fill.value : "its value"}`
         : `wait for ${[step.wait.origin === undefined ? undefined : `the origin ${step.wait.origin}`, step.wait.text === undefined ? undefined : `the text "${step.wait.text}"`].filter((part) => part !== undefined).join(" and ")}`;
   return `step ${String(index + 1)} (${what})`;
+}
+
+/** A field the sign-in filled since the last click. */
+interface FilledField {
+  element: LoginElement;
+  value: string;
+  /** Its step's number, from 1. */
+  step: number;
+  refills: number;
+}
+
+/**
+ * Before a click: reads back every field filled since the last one, and fills again those that do
+ * not hold exactly what was typed (fix-qa-run-gaps, decisions 1 to 4). A page may clear a field
+ * long after it was filled, or clear one while another is filled, so all are read each time.
+ * Throws when a field still does not hold its value. Neither the error nor the log says what was
+ * typed or read: a part of the password would not be redacted.
+ */
+async function holdFields(deps: QaDeps, browser: SignInBrowser, fields: readonly FilledField[]): Promise<void> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let round = 1; ; round++) {
+    const lost: { field: FilledField; how: string }[] = [];
+    for (const field of fields) {
+      const held = await browser.value(field.element).catch((error: unknown) => {
+        throw new Error(`${describeElement(field.element)}, filled in step ${String(field.step)}, could not be read: ${message(error)}`);
+      });
+      if (held !== field.value) lost.push({ field, how: held === "" ? "was empty" : "held something else" });
+    }
+    if (lost.length === 0) return;
+    if (round > MAX_REFILLS) {
+      const after = (refills: number) => (refills === 0 ? "another field was filled again" : `it was filled ${String(refills)} more ${refills === 1 ? "time" : "times"}`);
+      throw new Error(lost.map(({ field, how }) => `${describeElement(field.element)}, filled in step ${String(field.step)}, ${how} after ${after(field.refills)}`).join("; "));
+    }
+    for (const { field, how } of lost) {
+      await browser.fill(field.element, field.value).catch((error: unknown) => {
+        throw new Error(`${describeElement(field.element)}, filled in step ${String(field.step)}, ${how} and could not be filled again: ${message(error)}`);
+      });
+      field.refills++;
+      deps.out(`factory-qa: the sign-in filled ${describeElement(field.element)} again (${String(round)} of ${String(MAX_REFILLS)}): it ${how}\n`);
+    }
+    await sleep(REFILL_WAIT_MS);
+  }
 }
 
 /**
@@ -414,14 +468,21 @@ async function signIn(deps: QaDeps, origins: readonly string[], login: NonNullab
     return `the sign-in browser did not start: ${message(error)}`;
   }
   let where = `the start ${login.start}`;
+  let filled: FilledField[] = [];
   try {
     await browser.goto(login.start);
     for (const [index, step] of login.steps.entries()) {
       where = describeStep(step, index);
-      if ("click" in step) await browser.click(step.click);
-      else if ("fill" in step) {
+      if ("click" in step) {
+        await holdFields(deps, browser, filled);
+        await browser.click(step.click);
+        // The page may be another one now, without these fields.
+        filled = [];
+      } else if ("fill" in step) {
         const { value, ...element } = step.fill;
         await browser.fill(element, fill(value));
+        const same = describeElement(element);
+        filled = [...filled.filter((field) => describeElement(field.element) !== same), { element, value: fill(value), step: index + 1, refills: 0 }];
       }
       else await browser.waitFor({ origin: step.wait.origin, text: step.wait.text === undefined ? undefined : fill(step.wait.text) });
     }

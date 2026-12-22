@@ -161,6 +161,8 @@ async function session(n: number, over: Over = {}, findings: QaFinding[] = [], s
 /** The change to `session` that gives every check of attempt `n` the same result, but for the first `but`. */
 const every = async (n: number, over: Partial<Entry>, but = 0): Promise<Over> => Object.fromEntries((await givenTo(n)).slice(but).map((key) => [key, over]));
 const failedSession = (n: number, reason: NonNullable<QaOutcome["reason"]>, detail = `The session ended with ${reason}.`) => qaOutput(n, { outcome: { passed: false, reason, detail } });
+/** The QA task of attempt `n` could not sign in. */
+const signInFails = (n: number) => qaOutput(n, { outcome: { passed: false, reason: "login-failed", detail: "the sign-in failed at step 5" }, messages: false });
 
 let calls: FakeCall[] = [];
 let folders = 0;
@@ -626,7 +628,7 @@ describe("CheckQA's routing (task 4.3)", { timeout: 60_000 }, () => {
     expect((await inputOf(2)).evidence).toBeUndefined();
     await qaOutput(2, { outcome: { passed: false, reason: "login-failed", detail }, messages: false });
 
-    expect((await check()).kind).toBe("escalate");
+    expect(await check()).toMatchObject({ kind: "escalate", reason: "QA sign-in failed 2 times in a row" });
 
     const rows = await qaRows();
     expect(rows.map((row) => row.failureReason)).toEqual(["login-failed", "login-failed"]);
@@ -637,6 +639,61 @@ describe("CheckQA's routing (task 4.3)", { timeout: 60_000 }, () => {
     expect(comment?.body).toContain('step 3 (fill the field labelled "Password" with {password})');
     expect(comment?.body).toContain("QA login");
     expect(comment?.body).toContain("sign-in steps");
+    expect(comment?.body).toContain("sign-in failed 2 times in a row, so no QA session ran.");
+  });
+
+  it("Scenario: Task without an outcome says nothing of the login", async () => {
+    await inQa();
+    await signInFails(1);
+    expect((await check()).kind).toBe("retry");
+    // Attempt 2's task leaves nothing.
+    expect((await check()).kind).toBe("retry");
+    await signInFails(3);
+
+    expect((await check()).kind).toBe("escalate");
+
+    expect((await qaRows()).map((row) => row.failureReason)).toEqual(["login-failed", "no-outcome", "login-failed"]);
+    expect(await current()).toMatchObject({ state: "escalated", stoppedIn: "qa" });
+    const [comment] = commentsOn(40);
+    expect(comment?.body).toContain("sign-in failed 2 times in a row.");
+    expect(comment?.body).not.toContain("no QA session ran");
+  });
+
+  it("Scenario: New QA run forgets the last run's failed sign-in", async () => {
+    await inQa();
+    await signInFails(1);
+    expect((await check()).kind).toBe("retry");
+    // Stopped before the second try, as `/abort` does, and deployed again.
+    const open = (await qaRows()).at(-1);
+    await closeAttempt(f.db.pool, open?.id ?? "", { outcome: "aborted" });
+    await f.db.pool.query("UPDATE work_items SET state = 'deploying-test' WHERE id = $1", [(await current()).id]);
+    await deploy(40);
+    expect((await inputOf(3)).progress.sessions).toEqual([]);
+    await signInFails(3);
+
+    expect((await check()).kind).toBe("retry");
+
+    expect(await current()).toMatchObject({ state: "qa" });
+    expect(await givenTo(4)).toEqual(await givenTo(3));
+    expect(commentsOn(40)).toEqual([]);
+  });
+
+  it("leaves failed sign-ins that were not in a row out of the session limit's count", async () => {
+    await inQa();
+    // One batch, so 5 sessions; each settles one of the 6 checks. The sign-in fails before the first two.
+    for (const n of [1, 3]) {
+      await signInFails(n);
+      expect((await check()).kind).toBe("retry");
+      await session(n + 1, await every(n + 1, UNCHECKED, 1));
+      expect((await check()).kind).toBe("retry");
+    }
+    for (const n of [5, 6, 7]) {
+      await session(n, await every(n, UNCHECKED, 1));
+      expect((await check()).kind).toBe(n === 7 ? "escalate" : "retry");
+    }
+    const [comment] = commentsOn(40);
+    expect(comment?.body).toContain("QA has had the 5 sessions");
+    expect(comment?.body).toContain("1 of 6 checks is still open");
   });
 
   it("Scenario: QA report is classified with one label", async () => {

@@ -1344,7 +1344,7 @@ A QA run's input and output SHALL live under a prefix of the artifact bucket tha
 - **THEN** no policy of the build, synth or deployer task allows writing under the QA prefix, and the QA task's policies allow writing only under it
 
 ### Requirement: A failed sign-in runs no session
-When the QA task's scripted sign-in fails, no QA explorer session SHALL start. The outcome SHALL be `login-failed`, naming the step that failed, with a screenshot of the page kept in the artifact store and not published. It SHALL count toward no QA attempt. It SHALL be retried once, and a second failed sign-in in the same QA run SHALL escalate the work item, naming the step, and free `test`.
+When the QA task's scripted sign-in fails, no QA explorer session SHALL start. The outcome SHALL be `login-failed`, naming the step that failed, with a screenshot of the page kept in the artifact store and not published. It SHALL count toward no QA attempt. The sign-in SHALL be tried again, and a second failed sign-in in a row SHALL escalate the work item, naming the step, and free `test`.
 
 #### Scenario: Failed sign-in names its step
 - **WHEN** the sign-in step that fills `{password}` finds no field labelled `Password`
@@ -1352,7 +1352,7 @@ When the QA task's scripted sign-in fails, no QA explorer session SHALL start. T
 
 #### Scenario: Second failed sign-in escalates
 - **WHEN** the retried sign-in fails at the same step
-- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the escalation comment names the step and says to check the QA login and the target's sign-in steps
+- **THEN** the work item is `escalated` with `stopped_in` `qa`, `test` is free, and the escalation comment names the step, says that the sign-in failed 2 times in a row, and says to check the QA login and the target's sign-in steps
 
 ### Requirement: QA issues are classified once per report
 On an ended QA run with the verdict `issues`, the failure classifier SHALL run once, with the failed and blocked scenarios and the findings of all its sessions as untrusted data, and SHALL return one label for the run's report. `flaky` SHALL count as `infra`, and a classifier attempt that fails SHALL count as `bug`.
@@ -1927,3 +1927,22 @@ A QA session that fails, including one whose task left no output after the state
 #### Scenario: Third turn cap in a row names the limit
 - **WHEN** the QA explorer stops on its turn cap in three sessions in a row, and the run has no failed check
 - **THEN** the work item escalates, and the comment names the role `qa-explorer`, the limit `maxTurns`, its value and `factory/roles/qa-explorer.yaml`
+
+### Requirement: A sign-in that worked starts the count again
+Failed sign-ins SHALL be counted in a row within one QA run. A QA task that got past its sign-in SHALL start the count again, whatever came of its session. One that left no readable outcome SHALL neither add to the count nor start it again. Every QA run SHALL start with a count of 0.
+
+#### Scenario: Session between two failed sign-ins starts the count again
+- **WHEN** a QA run's sign-in fails, the next session settles its batch, and the sign-in after that fails
+- **THEN** the work item does not escalate, and the next QA attempt is given the same batch as the sign-in that failed last
+
+#### Scenario: Failed session shows that the login works
+- **WHEN** a sign-in fails, the next session stops on its turn cap, and the sign-in after that fails
+- **THEN** the work item does not escalate, and another QA attempt starts
+
+#### Scenario: Task without an outcome says nothing of the login
+- **WHEN** a sign-in fails, the next QA task ends without an outcome, and the sign-in after that fails
+- **THEN** the work item is `escalated`, and the comment says that the sign-in failed 2 times in a row
+
+#### Scenario: New QA run forgets the last run's failed sign-in
+- **WHEN** a QA run whose last sign-in failed is stopped, the change is deployed again, and the first sign-in of the new run fails
+- **THEN** the work item does not escalate, and the sign-in is tried again
