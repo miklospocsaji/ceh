@@ -77,13 +77,23 @@ function report(): QaReport {
   };
 }
 
-/** A sign-in browser that records what it was asked, fails at `failAt` (a label or name), and saves a state holding the token. */
+/** What the sign-in page does to its fields, by label or name, once `filled` was typed into. */
+type PageScript = (fields: Map<string, string>, filled: string) => void;
+
+/**
+ * A sign-in browser that records what it was asked, fails at `failAt` (a label or name), and saves
+ * a state holding the token. `page` may clear or change its fields after each filling; a click
+ * opens a page without them.
+ */
 class FakeSignIn implements SignInBrowser {
   readonly calls: string[] = [];
+  readonly fields = new Map<string, string>();
   closed = false;
   readonly failAt: string | undefined;
-  constructor(failAt?: string) {
+  readonly page: PageScript | undefined;
+  constructor(failAt?: string, page?: PageScript) {
     this.failAt = failAt;
+    this.page = page;
   }
   private check(element: LoginElement): void {
     const name = "label" in element ? element.label : element.name;
@@ -96,12 +106,21 @@ class FakeSignIn implements SignInBrowser {
   click(element: LoginElement) {
     this.calls.push(`click ${JSON.stringify(element)}`);
     this.check(element);
+    this.fields.clear();
     return Promise.resolve();
   }
   fill(element: LoginElement, value: string) {
     this.calls.push(`fill ${JSON.stringify(element)} ${value === LOGIN.password ? "<password>" : value}`);
     this.check(element);
+    const name = "label" in element ? element.label : element.name;
+    this.fields.set(name, value);
+    this.page?.(this.fields, name);
     return Promise.resolve();
+  }
+  value(element: LoginElement) {
+    this.calls.push(`read ${JSON.stringify(element)}`);
+    const value = this.fields.get("label" in element ? element.label : element.name);
+    return value === undefined ? Promise.reject(new Error("locator.inputValue: Timeout 30000ms exceeded.\nCall log: waiting")) : Promise.resolve(value);
   }
   waitFor(wait: { origin?: string | undefined; text?: string | undefined }) {
     this.calls.push(`wait ${JSON.stringify(wait)}`);
@@ -141,12 +160,15 @@ interface Run {
   sessions: Session[];
   launches: { origins: readonly string[]; chromiumArgs: readonly string[] }[];
   browser: FakeSignIn;
+  /** The waits of the sign-in, in milliseconds. */
+  sleeps: number[];
 }
 
 interface RunOptions {
   env?: Record<string, string | undefined>;
   target?: Target;
   failAt?: string;
+  page?: PageScript;
   /** What the fake session does: it may write screenshots into the output folders and return a result or throw. */
   act?: (session: Session) => unknown;
   createRunRole?: QaDeps["createRunRole"];
@@ -165,7 +187,8 @@ async function qa(options: RunOptions = {}): Promise<Run> {
   const err: string[] = [];
   const sessions: Session[] = [];
   const launches: Run["launches"] = [];
-  const browser = new FakeSignIn(options.failAt);
+  const browser = new FakeSignIn(options.failAt, options.page);
+  const sleeps: number[] = [];
   const launchSignIn: LaunchSignIn = (launch) => {
     launches.push(launch);
     return Promise.resolve(browser);
@@ -195,11 +218,15 @@ async function qa(options: RunOptions = {}): Promise<Run> {
         }),
     launchSignIn,
     mcpCli: "/opt/playwright-mcp/cli.js",
+    sleep: (ms) => {
+      sleeps.push(ms);
+      return Promise.resolve();
+    },
     out: (text) => out.push(text),
     err: (text) => err.push(text),
   };
   const code = await runQa(["--change", CHANGE_ID], deps);
-  return { code, out: out.join(""), err: err.join(""), sessions, launches, browser };
+  return { code, out: out.join(""), err: err.join(""), sessions, launches, browser, sleeps };
 }
 
 async function outcome(): Promise<QaOutcome> {
@@ -255,9 +282,14 @@ describe("factory-qa: the scripted sign-in", () => {
       'click {"role":"button","name":"Sign in"}',
       'fill {"label":"Email address"} qa@example.com',
       'fill {"label":"Password"} <password>',
+      'read {"label":"Email address"}',
+      'read {"label":"Password"}',
       'click {"role":"button","name":"Sign in"}',
       `wait {"origin":"https://test.vocab.logtion.app","text":"qa@example.com"}`,
     ]);
+    // Nothing was lost, so nothing is waited for or logged.
+    expect(run.sleeps).toEqual([]);
+    expect(run.out).not.toContain("again");
     expect(run.browser.closed).toBe(true);
     const session = run.sessions[0];
     expect(session?.stateExisted).toBe(true);
@@ -290,6 +322,150 @@ describe("factory-qa: the scripted sign-in", () => {
     expect(await store.exists(qaLoginScreenshotKey(CHANGE_ID, 1))).toBe(true);
     expect(run.browser.closed).toBe(true);
     expect(existsSync(join(home, "qa-state.json"))).toBe(false);
+  });
+
+  const CLICK = 'click {"role":"button","name":"Sign in"}';
+  const EMAIL = "Email address";
+  const PASSWORD = "Password";
+  /** The calls from the first field on, without the wait at the end. */
+  const formCalls = (run: Run) => run.browser.calls.slice(2, -1);
+
+  it("Scenario: Cleared field is filled again before the click", async () => {
+    await writeInput();
+    let cleared = false;
+    const run = await qa({
+      page: (fields, filled) => {
+        if (filled === PASSWORD && !cleared) {
+          fields.set(EMAIL, "");
+          cleared = true;
+        }
+      },
+    });
+    expect(formCalls(run)).toEqual([
+      'fill {"label":"Email address"} qa@example.com',
+      'fill {"label":"Password"} <password>',
+      'read {"label":"Email address"}',
+      'read {"label":"Password"}',
+      'fill {"label":"Email address"} qa@example.com',
+      'read {"label":"Email address"}',
+      'read {"label":"Password"}',
+      CLICK,
+    ]);
+    expect(run.sleeps).toEqual([500]);
+    expect(run.out).toContain('factory-qa: the sign-in filled the field labelled "Email address" again (1 of 3): it was empty\n');
+    expect(run.out).not.toContain(LOGIN.username);
+    expect(run.sessions).toHaveLength(1);
+    expect(await outcome()).toEqual({ passed: true });
+  });
+
+  it("Scenario: Field cleared by the second filling is caught", async () => {
+    await writeInput();
+    let emails = 0;
+    const run = await qa({
+      page: (fields, filled) => {
+        if (filled === PASSWORD && emails === 1) fields.set(EMAIL, "");
+        if (filled === EMAIL && ++emails === 2) fields.set(PASSWORD, "");
+      },
+    });
+    expect(formCalls(run).slice(4)).toEqual([
+      'fill {"label":"Email address"} qa@example.com',
+      'read {"label":"Email address"}',
+      'read {"label":"Password"}',
+      'fill {"label":"Password"} <password>',
+      'read {"label":"Email address"}',
+      'read {"label":"Password"}',
+      CLICK,
+    ]);
+    expect(run.out).toContain('"Password" again (2 of 3): it was empty');
+    expect(await outcome()).toEqual({ passed: true });
+  });
+
+  it("Scenario: Field that stays empty fails the sign-in", async () => {
+    await writeInput();
+    const run = await qa({ page: (fields) => fields.set(EMAIL, "") });
+    expect(run.code).toBe(QA_EXIT.ok);
+    expect(run.sessions).toEqual([]);
+    expect(run.browser.calls.filter((call) => call === CLICK)).toHaveLength(1);
+    expect(run.browser.calls.filter((call) => call.startsWith('fill {"label":"Email address"}'))).toHaveLength(4);
+    const failed = await outcome();
+    expect(failed).toMatchObject({ passed: false, reason: "login-failed" });
+    expect(failed.detail).toContain('the sign-in failed at step 4 (click the button "Sign in"): the field labelled "Email address", filled in step 2, was empty after it was filled 3 more times. Check');
+    expect(await store.exists(qaLoginScreenshotKey(CHANGE_ID, 1))).toBe(true);
+  });
+
+  it("Scenario: Field the page rewrites fails the sign-in", async () => {
+    await writeInput();
+    const kept = "QA@EXAMPLE.COM";
+    const run = await qa({
+      page: (fields, filled) => {
+        if (filled === EMAIL) fields.set(EMAIL, kept);
+      },
+    });
+    const failed = await outcome();
+    expect(failed).toMatchObject({ passed: false, reason: "login-failed" });
+    expect(failed.detail).toContain('the field labelled "Email address", filled in step 2, held something else after it was filled 3 more times');
+    for (const text of [JSON.stringify(failed), run.out, run.err]) for (const value of [LOGIN.username, kept]) expect(text).not.toContain(value);
+  });
+
+  it("Scenario: Part of a password is not shown", async () => {
+    await writeInput();
+    const part = LOGIN.password.slice(0, 13);
+    const run = await qa({
+      page: (fields, filled) => {
+        if (filled === PASSWORD) fields.set(PASSWORD, part);
+      },
+    });
+    expect(run.browser.calls.filter((call) => call === CLICK)).toHaveLength(1);
+    const written = await store.get(qaOutcomeKey(CHANGE_ID, 1));
+    // Control: the field is named.
+    expect(written).toContain("held something else");
+    expect(run.out).toContain('"Password" again (3 of 3): it held something else');
+    for (const text of [written, run.out, run.err]) for (const value of [LOGIN.password, part]) expect(text).not.toContain(value);
+  });
+
+  it("Scenario: Field of an earlier page is not looked for", async () => {
+    await writeInput();
+    const next = { click: { role: "button" as const, name: "Next" } };
+    const steps = testTarget().qa.login?.steps ?? [];
+    const target = testTarget({ qa: { ...testTarget().qa, login: { start: "https://test.vocab.logtion.app", steps: [...steps.slice(0, 2), next, ...steps.slice(2)] } } });
+    const run = await qa({ target });
+    expect(formCalls(run)).toEqual([
+      'fill {"label":"Email address"} qa@example.com',
+      'read {"label":"Email address"}',
+      'click {"role":"button","name":"Next"}',
+      'fill {"label":"Password"} <password>',
+      'read {"label":"Password"}',
+      CLICK,
+    ]);
+    expect(await outcome()).toEqual({ passed: true });
+  });
+
+  it("names every field that lost its value, how often each was filled, and one that is gone", async () => {
+    await writeInput();
+    // The email is lost at once and for good; the password only by the email's third refill.
+    let emails = 0;
+    await qa({
+      page: (fields, filled) => {
+        if (filled === EMAIL && ++emails === 4) fields.set(PASSWORD, "");
+        fields.set(EMAIL, "");
+      },
+    });
+    expect((await outcome()).detail).toContain(
+      'the field labelled "Email address", filled in step 2, was empty after it was filled 3 more times; the field labelled "Password", filled in step 3, was empty after another field was filled again. Check',
+    );
+
+    await qa({ page: (fields, filled) => filled === PASSWORD && fields.delete(EMAIL) });
+    expect((await outcome()).detail).toContain('step 4 (click the button "Sign in"): the field labelled "Email address", filled in step 2, could not be read: locator.inputValue: Timeout 30000ms exceeded');
+  });
+
+  it("checks a field filled twice once, with its later value", async () => {
+    await writeInput();
+    const steps = testTarget().qa.login?.steps ?? [];
+    const target = testTarget({ qa: { ...testTarget().qa, login: { start: "https://test.vocab.logtion.app", steps: [...steps.slice(0, 1), { fill: { label: EMAIL, value: "first" } }, ...steps.slice(1)] } } });
+    const run = await qa({ target });
+    expect(formCalls(run).filter((call) => call.startsWith("read"))).toEqual(['read {"label":"Email address"}', 'read {"label":"Password"}']);
+    expect(run.sleeps).toEqual([]);
+    expect(await outcome()).toEqual({ passed: true });
   });
 
   it("fails the sign-in, naming the variable, when the target signs in and the QA login is unset", async () => {

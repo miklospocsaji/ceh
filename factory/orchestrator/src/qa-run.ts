@@ -41,7 +41,7 @@ export const MAX_QA_ATTEMPTS = 3;
 export const QA_BATCH_SCENARIOS = 10;
 /** The sessions a QA run may have beyond one per batch it started with, failed sign-ins aside. */
 export const QA_EXTRA_SESSIONS = 4;
-/** Failed sign-ins per QA run: the second escalates. */
+/** Failed sign-ins in a row within a QA run: the second escalates. A session that got past its sign-in starts the count again. */
 export const MAX_QA_LOGINS = 2;
 /** QA reports labelled `bug` per work item (since an escalated resume): the next one escalates. */
 export const MAX_QA_ROUNDS = 2;

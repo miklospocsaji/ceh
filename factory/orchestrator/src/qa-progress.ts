@@ -23,8 +23,8 @@ export interface QaScreenshotProblem {
 export type QaSession = { attempt: number; report: QaReport; screenshotProblems: readonly QaScreenshotProblem[] } | { attempt: number; failure: QaFailure };
 
 /**
- * Why a run ends with no verdict: the wrong auth mode, the second failed sign-in, the third failed
- * session in a row, or the session limit.
+ * Why a run ends with no verdict: the wrong auth mode, the second failed sign-in in a row, the
+ * third failed session in a row, or the session limit.
  */
 export type QaEscalationReason = "auth-mode-mismatch" | "login-failed" | "failed-sessions" | "session-limit";
 
@@ -83,7 +83,7 @@ function nextBatch(progress: QaProgress): { batch: QaBatch; queue: string[][] } 
 /** How the run ends after its last session, in decision 7's order of precedence; undefined when it goes on. */
 function ending(progress: QaProgress, failure: QaFailure | undefined, allBlocked: boolean): Exclude<QaAdvance["next"], { kind: "session" }> | undefined {
   if (failure?.reason === "auth-mode-mismatch") return { kind: "escalate", reason: "auth-mode-mismatch" };
-  if (failure?.reason === "login-failed" && progress.sessions.filter((session) => session.failure === "login-failed").length >= MAX_QA_LOGINS) return { kind: "escalate", reason: "login-failed" };
+  if (failure?.reason === "login-failed" && failedSignInsInARow(progress) >= MAX_QA_LOGINS) return { kind: "escalate", reason: "login-failed" };
   // A failed task of a run with nothing to check has no result to end it with, so it is tried again.
   const verdict = qaVerdict(progress);
   if (failure === undefined && verdict !== undefined && (allBlocked || openChecks(progress).length === 0)) return { kind: "verdict", verdict };
@@ -114,6 +114,15 @@ export function sessionLimit(progress: Pick<QaProgress, "plan">): number {
 export function failedInARow(progress: Pick<QaProgress, "sessions">): number {
   const sessions = countedSessions(progress);
   return sessions.length - 1 - sessions.findLastIndex((session) => session.failure === null);
+}
+
+/**
+ * The failed sign-ins since the last session that got past its own (fix-qa-run-gaps, decision 5). A
+ * task without an outcome may have died before its sign-in: it neither counts nor ends the row.
+ */
+export function failedSignInsInARow(progress: Pick<QaProgress, "sessions">): number {
+  const signedIn = progress.sessions.findLastIndex((session) => session.failure !== "login-failed" && session.failure !== "no-outcome");
+  return progress.sessions.slice(signedIn + 1).filter((session) => session.failure === "login-failed").length;
 }
 
 /** The run's report so far, the result of a QA attempt that succeeded. */

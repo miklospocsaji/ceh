@@ -6,7 +6,8 @@
  *
  * The app signs in as vocab's does, in its shape: `/` shows "Sign in" until `localStorage` holds a
  * token, which `/callback` gets for the code the sign-in page's form returns; then `/` asks `/me`
- * with the token as a bearer and shows "Signed in as <username>" and "Sign out".
+ * with the token as a bearer and shows "Signed in as <username>" and "Sign out". The sign-in page
+ * loses the email address while the password is typed, so a sign-in must check what it typed.
  *
  * `node site.ts <username> <password>`; nothing here is a real credential.
  */
@@ -68,6 +69,10 @@ if (token === null) {
     document.getElementById("out").onclick = () => { localStorage.removeItem("fixture.token"); location.reload(); };
   });
 }`;
+
+/** Loses the email address once per load, when the password gets its first input (fix-qa-run-gaps, decision 12). */
+const LOGIN_SCRIPT = `
+document.getElementById("p").addEventListener("input", () => { document.getElementById("u").value = ""; }, { once: true });`;
 
 const CALLBACK_SCRIPT = `
 const code = new URLSearchParams(location.search).get("code");
@@ -160,7 +165,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<true> 
       "text/html",
       page(
         "Sign in",
-        `<h1>Sign in to the fixture</h1><form method="post" action="/login"><label for="u">Email address</label><input id="u" name="username" type="email"><label for="p">Password</label><input id="p" name="password" type="password"><button type="submit">Sign in</button></form>`,
+        `<h1>Sign in to the fixture</h1><form method="post" action="/login"><label for="u">Email address</label><input id="u" name="username" type="email"><label for="p">Password</label><input id="p" name="password" type="password"><button type="submit">Sign in</button></form><script>${LOGIN_SCRIPT}</script>`,
       ),
     );
   }

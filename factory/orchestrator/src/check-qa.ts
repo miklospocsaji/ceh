@@ -12,8 +12,8 @@
  *    what it left open, its notes and the split of its batch live on in the next attempt's input.
  * 3. Another session: the next input is written with its batch, the run and a failure's evidence,
  *    its attempt opened, and it answers 23.
- * 4. The run ends with no verdict (the wrong auth mode, the second failed sign-in, the third failed
- *    session in a row, the session limit): it escalates, and names the checks still open.
+ * 4. The run ends with no verdict (the wrong auth mode, the second failed sign-in in a row, the
+ *    third failed session in a row, the session limit): it escalates, and names the checks still open.
  * 5. The run ends with a verdict. The run's last attempt that succeeded carries it, which is an
  *    earlier one when a failed session ended the run: its id is in the comment's marker and the
  *    reopening commit's trailer, and it gets the label. The screenshots the settled checks name are
@@ -64,7 +64,7 @@ import type { HandlerContext } from "./handler.ts";
 import { DEPLOYING_TEST } from "./prepare-test.ts";
 import { qaCheckKey, qaEvidenceKey, qaMessagesKey, qaOutcomeKey, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";
 import { failuresBlock, findingsBlock, imageKey, openChecksBlock, qaMarker, reportBody, untrustedBlock, type QaSessionFigures } from "./qa-comment.ts";
-import { advance, qaRunReport, type QaAdvance, type QaEscalationReason, type QaScreenshotProblem, type QaSession } from "./qa-progress.ts";
+import { advance, failedSignInsInARow, qaRunReport, type QaAdvance, type QaEscalationReason, type QaScreenshotProblem, type QaSession } from "./qa-progress.ts";
 import { failedScenarios, lastQaRun, MAX_QA_ATTEMPTS, MAX_QA_ROUNDS, openQaAttempt, QA, QA_ROLE, qaAttemptNumber, qaAttempts, qaTasksToReopen, readQaInput, wasHandedOver, type QaStore } from "./qa-run.ts";
 import { AWAITING_ACCEPTANCE } from "./acceptance.ts";
 import { counts, retriesSince, roundsSince } from "./resume.ts";
@@ -252,20 +252,22 @@ function escalateRun(ctx: CheckQaContext, item: WorkItemRow, progress: QaProgres
   const last = failure === undefined ? [] : [`The last session failed with \`${failure.reason}\`. Its evidence:`, untrustedBlock(failure.evidence)];
   const limit = limitMessage(ctx.qaExplorer, failure?.reason);
   const rest = [...(limit === undefined ? [] : [limit]), ...openChecksBlock(progress), "Reply `/resume` to deploy the change again and run QA from the start."];
-  const signIns = progress.sessions.filter((session) => session.failure === "login-failed").length;
   switch (reason) {
     case "auth-mode-mismatch":
       return escalate(ctx, item, [`${lead}. A QA session ran in the wrong auth mode (\`auth-mode-mismatch\`), which is never tried again.`, ...rest], "QA escalated: auth-mode-mismatch");
-    case "login-failed":
+    case "login-failed": {
+      const inARow = failedSignInsInARow(progress);
       return escalate(ctx, item, [
-        `${lead}: QA's scripted sign-in failed ${String(signIns)} times${signIns === progress.sessions.length ? ", so no QA session ran" : ""}.`,
+        `${lead}: QA's scripted sign-in failed ${String(inARow)} times in a row${inARow === progress.sessions.length ? ", so no QA session ran" : ""}.`,
         untrustedBlock(failure?.evidence ?? ""),
         `Check the QA login in \`/ceh/targets/${ctx.target.name}/qa-login\` and the sign-in steps (\`qa.login\` in \`targets/${ctx.target.name}/target.yaml\`) against the sign-in page. The page's screenshot is kept in the artifact store under \`qa/${item.changeId}/\`. Then reply \`/resume\`: the change is deployed again, and QA runs.`,
-      ], `QA sign-in failed ${String(signIns)} times`);
+      ], `QA sign-in failed ${String(inARow)} times in a row`);
+    }
     case "failed-sessions":
       return escalate(ctx, item, [`${lead}. QA failed ${String(MAX_QA_ATTEMPTS)} sessions in a row, and found no defect before.`, ...last, ...rest], `QA escalated after ${String(MAX_QA_ATTEMPTS)} failed sessions: ${failure?.reason ?? "error"}`);
     case "session-limit": {
-      const sessions = String(progress.sessions.length - signIns);
+      // Every failed sign-in of the run, in a row or not: none was a session.
+      const sessions = String(progress.sessions.filter((session) => session.failure !== "login-failed").length);
       return escalate(ctx, item, [`${lead}. QA has had the ${sessions} sessions a change of this size gets, and found no defect, but could not settle every check.`, ...last, ...rest], `QA escalated after ${sessions} sessions with checks still open`);
     }
   }

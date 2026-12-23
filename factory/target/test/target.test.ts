@@ -619,6 +619,21 @@ describe("vocab's QA files for rare lookups (add-qa-skip-check)", () => {
     expect(rows(committed("kindle.db"), "LOOKUPS").map((lookup) => lookup["id"])).not.toContain(added[0]?.["id"]);
   });
 
+  it("Scenario: Line on kindle.db agrees with the file", async () => {
+    const about = (await loadTarget("vocab")).qa.files?.find((file) => file.name === "kindle.db")?.about ?? "";
+    const line = /(\d+) of its words differ from their stem only in case, such as (.+)$/.exec(about);
+    const named = [...(line?.[2] ?? "").matchAll(/(\S+) \((?:stem )?(\S+)\)/g)].map(([, word, stem]) => ({ word, stem }));
+    expect(named.length).toBeGreaterThanOrEqual(2);
+
+    const inCaseOnly = (name: string) =>
+      rows(committed(name), "WORDS")
+        .map((row) => ({ word: String(row["word"]), stem: String(row["stem"]) }))
+        .filter(({ word, stem }) => word !== stem && word.toLowerCase() === stem.toLowerCase());
+    expect(Number(line?.[1])).toBe(inCaseOnly("kindle.db").length);
+    // The words named are in the older files too, so the line misleads nobody who uploads one of those.
+    for (const name of ["kindle.db", "kindle-older.db", "kindle-one-more-lookup.db"]) expect(inCaseOnly(name), name).toEqual(expect.arrayContaining(named));
+  });
+
   it("the committed files are what make.ts writes", async () => {
     const dir = await mkdtemp(join(tmpdir(), "factory-qa-files-"));
     roots.push(dir);
@@ -640,6 +655,10 @@ describe("the template lists (add-release-checks)", () => {
     expect(test.parameters).not.toContain("/vocab/base/prod/database-secret-arn");
     expect(prod.parameters).toContain("/vocab/base/prod/database-secret-arn");
     expect(prod.parameters).not.toContain("/vocab/base/test/database-secret-arn");
+    expect(test.parameters).toContain("/vocab/base/test/translation-model-arn");
+    expect(test.parameters).not.toContain("/vocab/base/prod/translation-model-arn");
+    expect(prod.parameters).toContain("/vocab/base/prod/translation-model-arn");
+    expect(prod.parameters).not.toContain("/vocab/base/test/translation-model-arn");
     expect(resourceTypes).toContain("AWS::Lambda::Function");
     expect(resourceTypes).not.toContain("AWS::IAM::User");
     expect(resourceTypes).not.toContain("AWS::CloudFormation::Stack");

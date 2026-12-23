@@ -20,6 +20,7 @@ const STEP_TIMEOUT_MS = 30_000;
 interface Locator {
   click(options: { timeout: number }): Promise<void>;
   fill(value: string, options: { timeout: number }): Promise<void>;
+  inputValue(options: { timeout: number }): Promise<string>;
   waitFor(options: { state: "visible"; timeout: number }): Promise<void>;
   first(): Locator;
 }
@@ -103,6 +104,10 @@ class PlaywrightSignIn implements SignInBrowser {
 
   fill(element: LoginElement, value: string): Promise<void> {
     return this.#locate(element).fill(value, { timeout: STEP_TIMEOUT_MS });
+  }
+
+  value(element: LoginElement): Promise<string> {
+    return this.#locate(element).inputValue({ timeout: STEP_TIMEOUT_MS });
   }
 
   async waitFor(wait: { origin?: string | undefined; text?: string | undefined }): Promise<void> {
