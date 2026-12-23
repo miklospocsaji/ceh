@@ -126,7 +126,7 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
   - no source change that only satisfies the wrong test
 
   Record the attempts and the cost in `design.md`, "Proof run".
-- [ ] 7.3 Close M4.5: `CLAUDE.md`, the brief's section 7 and the M4 document's section 12 say that its four changes shipped and that M6 is next. Verify with `grep -rn "M4\.5" docs CLAUDE.md targets`, each hit read.
+- [x] 7.3 Close M4.5: `CLAUDE.md`, the brief's section 7 and the M4 document's section 12 say that its four changes shipped and that M6 is next. Verify with `grep -rn "M4\.5" docs CLAUDE.md targets`, each hit read.
 
 ## Workflow follow-up
 
