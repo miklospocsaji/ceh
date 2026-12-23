@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-23
+goal: "Run every factory role on Claude Opus 5.6 at a stated effort, so that the factory is held back
+  less often by a weak test, a wrong label or a failed attempt"
+x-complexity: medium
