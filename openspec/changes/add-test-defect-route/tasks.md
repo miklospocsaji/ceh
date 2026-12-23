@@ -119,8 +119,8 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 7. The cloud
 
-- [ ] 7.1 The owner runs `AWS_PROFILE=ceh pnpm infra:diff -c budgetEmail=<address>` and then `pnpm infra:deploy` with the same variable and flag, with no execution running or paused. Verify that the diff shows new images only, and that every task definition of the stack is on its newest revision.
-- [ ] 7.2 Prove it on the next `vocab` issue with a seeded defect, as the owner decided on 21 December 2026 (design, "Proof"). Wait for a commit `test(<change-id>): tests for task <id>` on the change branch, for a task whose tests hold a mock. Comment `/abort`, push a commit that breaks the mock, and comment `/resume`. Confirm the push and each comment with the owner when it is made. If a real defect came first, use that and seed nothing. Verify in the artifact bucket and on the branch:
+- [x] 7.1 The owner runs `AWS_PROFILE=ceh pnpm infra:diff -c budgetEmail=<address>` and then `pnpm infra:deploy` with the same variable and flag, with no execution running or paused. Verify that the diff shows new images only, and that every task definition of the stack is on its newest revision.
+- [x] 7.2 Prove it on the next `vocab` issue with a seeded defect, as the owner decided on 21 December 2026 (design, "Proof"). Wait for a commit `test(<change-id>): tests for task <id>` on the change branch, for a task whose tests hold a mock. Comment `/abort`, push a commit that breaks the mock, and comment `/resume`. Confirm the push and each comment with the owner when it is made. If a real defect came first, use that and seed nothing. Verify in the artifact bucket and on the branch:
   - the label `test-defect`, one test-author build with `returned`, then a gates-only build of the last patch
   - the corrected test in a commit of its own, and the task's tick with the patch
   - no source change that only satisfies the wrong test
