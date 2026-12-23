@@ -15,6 +15,6 @@ Pick one kind:
 - `design-flaw` when the design or contracts cannot deploy as written, whatever the code.
 - `spec-ambiguity` when the failure shows the specs allow readings that cannot both deploy.
 
-`flaky` does not fit a deploy; when a rerun might pass and nothing points at the change, use `infra`. Every kind but `infra` goes to the owner, so when in doubt between `infra` and another kind, pick the other.
+`flaky` does not fit a deploy; when a rerun might pass and nothing points at the change, use `infra`. `test-defect` does not fit a deploy: it is for a failed green gate, and no test ran here. Every kind but `infra` goes to the owner, so when in doubt between `infra` and another kind, pick the other.
 
 Return the same structured output as for a failed gate: `kind` and `evidence`, where the evidence quotes the lines of the log that decided it.

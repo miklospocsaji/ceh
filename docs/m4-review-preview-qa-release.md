@@ -287,7 +287,7 @@ Added from the exit run's findings, in the same change: a QA report names why it
 
 Added on 21 December 2026, after `vocab` #53 stopped in Build and in QA:
 - `add-qa-skip-check`: the worker plans the QA run, gives it out in batches, keeps what is settled and derives the verdict, and QA runs Opus 5.5 with $5.00 a session (section 5; ADR 0019, amendment of 21 December 2026)
-- `add-test-defect-route`, after it: a failed green gate caused by the task's own test goes back to its test author
+- `add-test-defect-route`, after it: a failed green gate caused by the task's own test goes back to its test author, at most twice per task, and the last patch is then checked on the corrected tests with no new session (ADR 0017, amendment of 21 December 2026)
 
 M6 comes after M4.5, before M5.
 

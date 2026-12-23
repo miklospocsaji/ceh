@@ -5,6 +5,9 @@
  *   `work-items/<changeId>/tasks/<taskId>/<role>/<n>`, and then points the task's `next.json` at it.
  * - The build reads `next.json` for its role, mode and input key, and writes its outputs next to
  *   the input: `patch.diff`, `gates.json`, `messages.jsonl` and, last, `outcome.json`.
+ * A task back with its test author (add-test-defect-route) has `returned` in the input of that
+ * session: what failed, the implementer's notes and its patch. The corrected tests are then checked by
+ * a `gates-only` build of that patch at the branch head.
  * The store is an interface here, so the orchestrator does not depend on the worker: the worker's
  * `FsStore` and `S3Store` both fit it.
  */
@@ -22,7 +25,8 @@ export type RunBuild = (request: { changeId: string; taskId: string }) => Promis
 /**
  * `next.json`: which build to run next for a task.
  * - `session`: run `role` on `input`, then its gates.
- * - `gates-only`: apply `patch` at the input's base commit and run the green gates, with no session.
+ * - `gates-only`: apply `patch` at the input's base commit and run the green gates, with no session:
+ *   again after a `flaky` failure, or on tests the test author corrected.
  */
 export interface NextBuild {
   role: string;

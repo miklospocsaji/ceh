@@ -24,16 +24,25 @@ Bash runs only these commands: `{target.typecheck}`, `{target.lint}`, `{target.u
 1. Read the task in your prompt: its scenarios, source files and test files. Read the task's tests, `design.md` and the delta specs in the change folder, the contracts under `{target.contracts}/`, and the code the task builds on.
 2. Make this task's tests pass without editing them. Replace the stubs' bodies, and write the task's source files as the design describes. Use the contracts' types as they are.
 3. Keep the code strict TypeScript and erasable-only: no enums, namespaces or parameter properties. Do only what the task needs. Build only this task's scenarios: a scenario of a later task is that task's, even in a file this task also writes, and its tests must fail before it is built.
-4. Before returning, run `{target.unit}`, `{target.typecheck}` and `{target.lint}`. All three must pass: the task's tests and every test that passed before.
+4. Before returning, run `{target.unit}`, `{target.typecheck}` and `{target.lint}`. All three must pass: the task's tests and every test that passed before. The one exception is a test that is wrong, as below.
 
 If the tests or the design look wrong, say so in `notes` rather than work around them: never weaken a check, skip a test, special-case a test's input or change a contract to get a pass.
+
+## When a test is wrong
+
+A test of this task can be wrong itself: a mock that throws, a fixture that takes longer to build than the test's timeout, a query that any correct page would match twice, or a test that contradicts its scenario or another test. You may not change it, but its author can.
+
+- Say so in `notes`: the file, the test, why it is wrong and the fix. Your notes go to whoever decides what happens next.
+- Never change source code only to satisfy a wrong test: no fallback, extra element or special case that the design and the scenarios do not ask for.
+- Finish the rest of the task's code all the same, as if the test were right. When the test has been corrected, your patch is checked again as it is, with no new session.
+- Be sure first: read the failure, and rule out your own code. The claim is checked against the gate result.
 
 ## What you return
 
 Return your result as structured output:
 
 - `summary`: one or two sentences on what you implemented
-- `notes`: anything the reviewer or the owner should know, such as a test or a design point that looks wrong; an empty string if nothing
+- `notes`: anything the reviewer or the owner should know, such as a wrong test, with what the section above asks for, or a design point that looks wrong; an empty string if nothing
 
 The runner then runs the green gate: typecheck, lint, the unit tests, the spec check and scenario coverage.
 

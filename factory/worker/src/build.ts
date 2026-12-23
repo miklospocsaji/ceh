@@ -19,11 +19,17 @@
  *    after the implementer and after the test author of a contract task, a task with no source
  *    files (add-contract-tasks), with the model credential's value redacted.
  * 7. Write `patch.diff`, `gates.json` (if the gates ran), `messages.jsonl` and, last,
- *    `outcome.json`, next to the input key.
+ *    `outcome.json`, next to the input key. The model credential's value is redacted from what the
+ *    role returned, since its notes can reach other roles and the issue (add-test-defect-route).
  *
  * With `--patch` (the implementer only; add-build-loop design, "Gates-only re-run"), steps 3 to 7
  * run with no session: the given patch is applied at `baseCommit` in place of step 4, and
- * `messages.jsonl` is empty.
+ * `messages.jsonl` is empty. A patch that does not apply there is a failed outcome with the reason
+ * `patch-conflict`, no gates and an empty patch (add-test-defect-route, decision 4).
+ *
+ * A task that came back to its test author (add-test-defect-route) has `returned` in its input: the
+ * session's prompt holds it, and corrected tests that all pass are refused, not taken as a task
+ * built already, unless the implementer's patch was empty.
  *
  * Exit 0 when the outcome is written, whether it passed or failed; 1 on a crash, with no outcome;
  * 2 on bad input.
@@ -33,7 +39,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, posix, relative, sep } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { BuildOutcome, CodeReviewFinding, PlanResult, QaBuildFindings, type GatesResult } from "@ceh/factory-artifacts";
-import { redact, runGates as defaultRunGates, targetGates, type RunGatesOptions } from "@ceh/factory-gates";
+import { redact, redactValue, runGates as defaultRunGates, targetGates, type RunGatesOptions } from "@ceh/factory-gates";
 import {
   AttemptFailed,
   diffCheck,
@@ -105,6 +111,8 @@ export const BuildInput = z.strictObject({
   qaFindings: QaBuildFindings.optional(),
   /** In a fix round: the red gate runs in its fix-round form. */
   fixRound: z.literal(true).optional(),
+  /** For the test author, when its tests were labelled `test-defect` (add-test-defect-route): the implementer's failed attempt, bounded. */
+  returned: z.strictObject({ evidence: z.string(), notes: z.string(), patch: z.string() }).optional(),
 });
 export type BuildInput = z.infer<typeof BuildInput>;
 
@@ -307,7 +315,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
   let roleResult: unknown;
   let reason: BuildOutcome["reason"];
   if (patch !== undefined) {
-    await applyPatch(worktree, patch, env);
+    if (!(await applyPatch(worktree, patch, env))) reason = "patch-conflict";
   } else {
     const runRole = deps.createRunRole({ recorder, container: env["FACTORY_CONTAINER"] === "build" ? "build" : "worker" });
     const prompt = renderTaskPrompt({
@@ -318,6 +326,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       ...(input.ownerGuidance === undefined ? {} : { ownerGuidance: input.ownerGuidance }),
       ...(input.reviewFindings === undefined ? {} : { reviewFindings: input.reviewFindings }),
       ...(input.qaFindings === undefined ? {} : { qaFindings: input.qaFindings }),
+      ...(input.returned === undefined ? {} : { returned: input.returned }),
     });
     try {
       roleResult = await runRole(role, {
@@ -349,7 +358,8 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       mode,
       ...(input.fixRound === true && mode === "red" ? { fixRound: true } : {}),
       // A task an earlier task built: its test author's passing tests run the green checks (add-contract-tasks).
-      ...(mode === "red" && input.fixRound !== true ? { acceptBuilt: true } : {}),
+      // Not for corrected tests, which must fail again without the patch, if it changed anything (add-test-defect-route, decision 6).
+      ...(mode === "red" && input.fixRound !== true && (input.returned === undefined || input.returned.patch.trim() === "") ? { acceptBuilt: true } : {}),
       secrets,
       ...targetGates(target),
     });
@@ -375,7 +385,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
     role: role.name,
     outcome: reason === undefined ? "passed" : "failed",
     ...(reason === undefined ? {} : { reason }),
-    ...(roleResult === undefined ? {} : { roleResult }),
+    ...(roleResult === undefined ? {} : { roleResult: redactValue(roleResult, secrets) }),
     diffCheck: check,
     ...(gatesKey === undefined ? {} : { gates: gatesKey }),
     patch: patchKey,
@@ -406,12 +416,21 @@ async function clone(input: BuildInput, worktree: string, env: Record<string, st
   await run("git", ["checkout", "--quiet", "--detach", input.baseCommit], { ...options, cwd: worktree });
 }
 
-/** Applies a gates-only run's patch to the clone, as `diffPatch` made it: binary, untracked files included. */
-async function applyPatch(worktree: string, patch: string, env: Record<string, string | undefined>): Promise<void> {
-  if (patch === "") return;
+/**
+ * Applies a gates-only run's patch to the clone, as `diffPatch` made it: binary, untracked files
+ * included. False when it does not apply (git's exit code 1): git then changed nothing.
+ */
+async function applyPatch(worktree: string, patch: string, env: Record<string, string | undefined>): Promise<boolean> {
+  if (patch === "") return true;
   const file = join(worktree, "..", "rerun.patch");
   await writeFile(file, patch);
-  await run("git", ["apply", "--binary", file], { cwd: worktree, env: toolEnv(env), maxBuffer: MAX_BUFFER });
+  try {
+    await run("git", ["apply", "--binary", file], { cwd: worktree, env: toolEnv(env), maxBuffer: MAX_BUFFER });
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 1) return false;
+    throw error;
+  }
 }
 
 /**

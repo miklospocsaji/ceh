@@ -1,6 +1,6 @@
 # 0017 Review and fix rounds
 
-Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer; amended 2026-12-07 by add-qa-explorer)
+Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer; amended 2026-12-07 by add-qa-explorer, 2026-12-11 by add-acceptance-release and 2026-12-21 by add-test-defect-route)
 
 ## Context
 
@@ -67,3 +67,15 @@ The owner's `/revise` at acceptance (ADR 0020) is a third source of fix rounds. 
 - **What the builders get.** A reopened task's first build gets the findings for it, as `reviewFindings`, and the owner's comment, as `ownerGuidance`. A `kind: test` finding sends the test author first.
 - **Round counts start again.** Triage sets `review_rounds` and `qa_rounds` to 0. Review and CheckQA count their rounds since the later of an escalated `/resume` and the latest acceptance `/revise`. Attempt retries are not reset. The owner started the round; the acceptance stage's 5 revisions and the work item's budget bound it.
 - **Then as any fix round.** Build, Review, the test deploy and QA run again, keeping `test`, and a clean QA run asks for acceptance again.
+
+## Amendment 2026-12-21: a wrong test goes back to its test author in Build (add-test-defect-route)
+
+Until now only a review finding of kind `test` sent a task back to its test author. In the build loop a wrong test cost three implementer sessions and an escalation, or a workaround in the source code: `vocab` #53 stopped that way three times. Build now has the same route.
+
+- **The classifier decides, not the implementer.** It gets a sixth label, `test-defect`, for a failed green gate, and the implementer's notes as untrusted data. The implementer only says in its notes which test is wrong and why; it still may not write tests, and must not bend the source to fit a wrong one. The label fits no review, QA report or deploy: there it counts as `bug`.
+- **A return.** A task labelled `test-defect` goes back to its test author from the branch head, with what failed, the notes (at most 4 KB) and the implementer's patch (at most 64 KB). The test author still writes only tests and stubs, and its corrected tests must pass the red gate. If it finds the tests right, it leaves them as they are and says why.
+- **Then the last patch is checked first.** Once the corrected tests are committed, the gates run on the last session's patch at the new head, with no session. If they pass, the task is done. If they fail, the failure is classified like any other. A patch that no longer applies (`patch-conflict`) is a `bug` for the implementer, with no classifier run.
+- **Limits.** At most 2 returns per task, counted from its plan, its reopening or the `/resume` of an escalation; the third `test-defect` escalates. A return starts the attempts of both roles again, but neither the count of `infra` failures nor the one re-run after `flaky`. Every escalation of a task quotes the last implementer session's notes and says how often the task went back.
+- **A failure that repeats on the same patch is not load.** After the re-run that follows `flaky`, the worker compares the two gates results. The classifier is told what failed in both, and if it still says `flaky`, the worker records `bug`. The red gate refuses a test that fails only by its timeout.
+
+Accepted risk: a classifier that believes wrong notes can have a right test weakened. The red gate still needs the corrected tests to fail without the code, the test author is told to keep what a scenario asks for, and Review reads the tests against the specs.

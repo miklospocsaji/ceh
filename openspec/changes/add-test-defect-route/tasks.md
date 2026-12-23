@@ -28,8 +28,8 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 1. The red gate
 
-- [ ] 1.1 Write failing tests, then `timedOut` in `factory/gates/src/vitest-report.ts` (design, decision 12). Add a fixture folder `factory/gates/test/fixtures/report-timeouts` that sets a short limit in its tests: a test, a `beforeEach`, an `aroundEach`, an `afterEach` after a failed assertion, an app's own "timed out" error, and a synchronous wait before a thrown error. Leave the folder `report` as it is, since its test counts the files. Name the new folder in `factory/gates/test/fixtures/README.md`. Verify with `factory/gates/test/vitest-report.test.ts`, on a report of the pinned Vitest, that only the first three are timeouts.
-- [ ] 1.2 Write failing tests, then the timeout rule in `redCheck` (`factory/gates/src/run.ts`), in both forms, with `timeout` as a `problem` in `factory/artifacts/src/gates-result.ts`. Verify with `factory/gates/test/run.test.ts` and `factory/artifacts/test/gates-result.test.ts`. Scenarios:
+- [x] 1.1 Write failing tests, then `timedOut` in `factory/gates/src/vitest-report.ts` (design, decision 12). Add a fixture folder `factory/gates/test/fixtures/report-timeouts` that sets a short limit in its tests: a test, a `beforeEach`, an `aroundEach`, an `afterEach` after a failed assertion, an app's own "timed out" error, and a synchronous wait before a thrown error. Leave the folder `report` as it is, since its test counts the files. Name the new folder in `factory/gates/test/fixtures/README.md`. Verify with `factory/gates/test/vitest-report.test.ts`, on a report of the pinned Vitest, that only the first three are timeouts.
+- [x] 1.2 Write failing tests, then the timeout rule in `redCheck` (`factory/gates/src/run.ts`), in both forms, with `timeout` as a `problem` in `factory/artifacts/src/gates-result.ts`. Verify with `factory/gates/test/run.test.ts` and `factory/artifacts/test/gates-result.test.ts`. Scenarios:
   - A test that only times out fails the red gate
   - A hook that times out fails the red gate
   - A timeout beside a real failure passes the red gate
@@ -37,58 +37,58 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 2. The label and the prompts
 
-- [ ] 2.1 Write failing tests, then `test-defect` in `ClassificationResult` (`factory/artifacts/src/role-results.ts`), the shared `gateLabelOnly`, and its use in `review.ts`, `check-qa.ts` and `check-test.ts` under `factory/orchestrator/src/` (design, decision 11). Add the line that it does not fit to `classify-review.md`, `classify-qa.md` and `classify-deploy.md` in `factory/roles/overlays/`. Until task 4.2, Step treats the label as `bug`. Verify with `factory/artifacts/test/role-results.test.ts`, `factory/roles/test/classifier.test.ts`, and `review.test.ts`, `check-qa.test.ts` and `check-test.test.ts` in `factory/orchestrator/test/`. Scenarios:
+- [x] 2.1 Write failing tests, then `test-defect` in `ClassificationResult` (`factory/artifacts/src/role-results.ts`), the shared `gateLabelOnly`, and its use in `review.ts`, `check-qa.ts` and `check-test.ts` under `factory/orchestrator/src/` (design, decision 11). Add the line that it does not fit to `classify-review.md`, `classify-qa.md` and `classify-deploy.md` in `factory/roles/overlays/`. Until task 4.2, Step treats the label as `bug`. Verify with `factory/artifacts/test/role-results.test.ts`, `factory/roles/test/classifier.test.ts`, and `review.test.ts`, `check-qa.test.ts` and `check-test.test.ts` in `factory/orchestrator/test/`. Scenarios:
   - Test defect on a review counts as a bug
   - Test defect on a QA report counts as a bug
   - Test defect on a deploy goes to the owner
-- [ ] 2.2 Write failing tests, then `factory/roles/failure-classifier.md` and the gate mode of `renderClassifierPrompt` in `factory/roles/src/classifier.ts`: the notes, and an optional part that says what ran again (a re-run with the repeated items, or a check on corrected tests with the test author's notes). Include notes that try to close their fence. Verify with `factory/roles/test/classifier.test.ts`. Scenarios:
+- [x] 2.2 Write failing tests, then `factory/roles/failure-classifier.md` and the gate mode of `renderClassifierPrompt` in `factory/roles/src/classifier.ts`: the notes, and an optional part that says what ran again (a re-run with the repeated items, or a check on corrected tests with the test author's notes). Include notes that try to close their fence. Verify with `factory/roles/test/classifier.test.ts`. Scenarios:
   - Classifier knows a wrong test from wrong code
   - Implementer's notes are data to the classifier
   - Classifier is told the failure repeated
   - Classifier sees the test author's answer
-- [ ] 2.3 Write failing tests, then `factory/roles/implementer.md` and `factory/roles/test-author.md` (design, decision 14). Keep what earlier changes require of them. Verify with `factory/roles/test/build-roles.test.ts`. Scenarios:
+- [x] 2.3 Write failing tests, then `factory/roles/implementer.md` and `factory/roles/test-author.md` (design, decision 14). Keep what earlier changes require of them. Verify with `factory/roles/test/build-roles.test.ts`. Scenarios:
   - Implementer is told to report a wrong test
   - Test author is told to keep tests fast
-- [ ] 2.4 Write failing tests, then `returned` in `renderTaskPrompt` (`factory/roles/src/prompt.ts`), as a section of its own with three fences (design, decision 3). Verify with `factory/roles/test/prompt.test.ts`. Scenarios:
+- [x] 2.4 Write failing tests, then `returned` in `renderTaskPrompt` (`factory/roles/src/prompt.ts`), as a section of its own with three fences (design, decision 3). Verify with `factory/roles/test/prompt.test.ts`. Scenarios:
   - Returned test author sees what failed
   - Instructions in a returned patch are data
   - Retried returned test author sees both failures
 
 ## 3. The build container
 
-- [ ] 3.1 Write failing tests, then `returned` in `BuildInput` and in the session's prompt, and when `acceptBuilt` is asked for, in `factory/worker/src/build.ts` (design, decision 6). Verify with `factory/worker/test/build.test.ts`, with the real gates' refusal in `factory/gates/test/run.test.ts`. Scenarios:
+- [x] 3.1 Write failing tests, then `returned` in `BuildInput` and in the session's prompt, and when `acceptBuilt` is asked for, in `factory/worker/src/build.ts` (design, decision 6). Verify with `factory/worker/test/build.test.ts`, with the real gates' refusal in `factory/gates/test/run.test.ts`. Scenarios:
   - Weakened test is refused
   - Returned task with an empty patch may be built already
-- [ ] 3.2 Write failing tests, then the reason `patch-conflict` in `BUILD_FAILURE_REASONS` (`factory/artifacts/src/role-results.ts`) and in the ledger's `FailureReason` (`factory/ledger/src/queries.ts`), and a failed outcome with that reason and no gates when a gates-only patch does not apply (design, decision 4). Verify with `factory/worker/test/build.test.ts` that the clone is unchanged and the exit code is 0, and with `factory/artifacts/test/role-results.test.ts`. The scenario is finished in task 4.3:
+- [x] 3.2 Write failing tests, then the reason `patch-conflict` in `BUILD_FAILURE_REASONS` (`factory/artifacts/src/role-results.ts`) and in the ledger's `FailureReason` (`factory/ledger/src/queries.ts`), and a failed outcome with that reason and no gates when a gates-only patch does not apply (design, decision 4). Verify with `factory/worker/test/build.test.ts` that the clone is unchanged and the exit code is 0, and with `factory/artifacts/test/role-results.test.ts`. The scenario is finished in task 4.3:
   - Patch that no longer applies goes to the implementer
-- [ ] 3.3 Write failing tests, then `redact` over the role's result before `outcome.json` is written (design, decision 13). Verify with `factory/worker/test/build.test.ts`. Scenario:
+- [x] 3.3 Write failing tests, then `redact` over the role's result before `outcome.json` is written (design, decision 13). Verify with `factory/worker/test/build.test.ts`. Scenario:
   - Notes never hold the model credential
 
 ## 4. The route in Step
 
-- [ ] 4.1 Move `replay`, `evidenceOf`, `History` and the limits from `step.ts` to a new `factory/orchestrator/src/build-history.ts`, with no change in behaviour. Extend `factory/orchestrator/test/fake-build-runner.ts`: a failed step may have notes, as the real container writes its `roleResult`, and a gates-only patch that does not apply ends as `patch-conflict`. Verify that the tests of `step`, `contract-task`, `review-fix`, `qa-fix-round`, `resume` and `design-flaw` pass unchanged.
-- [ ] 4.2 Write failing tests, then the return to the test author: `returns`, `returned`, the counts that start again, `cutStart` in `factory/orchestrator/src/evidence.ts`, and `returned` in the build input (design, decisions 1 to 3 and 8). Test the history's table in a new `factory/orchestrator/test/build-history.test.ts`, and Step in a new `test-defect.test.ts`. Scenarios:
+- [x] 4.1 Move `replay`, `evidenceOf`, `History` and the limits from `step.ts` to a new `factory/orchestrator/src/build-history.ts`, with no change in behaviour. Extend `factory/orchestrator/test/fake-build-runner.ts`: a failed step may have notes, as the real container writes its `roleResult`, and a gates-only patch that does not apply ends as `patch-conflict`. Verify that the tests of `step`, `contract-task`, `review-fix`, `qa-fix-round`, `resume` and `design-flaw` pass unchanged.
+- [x] 4.2 Write failing tests, then the return to the test author: `returns`, `returned`, the counts that start again, `cutStart` in `factory/orchestrator/src/evidence.ts`, and `returned` in the build input (design, decisions 1 to 3 and 8). Test the history's table in a new `factory/orchestrator/test/build-history.test.ts`, and Step in a new `test-defect.test.ts`. Scenarios:
   - Test defect goes to the test author
   - Test defect on the last attempt does not escalate
   - Returned task in a fix round keeps its findings
   - Repeated step sends a task back once
   - Re-planned task forgets its return
-- [ ] 4.3 Write failing tests, then the check of the last patch: the mode `recheck` at the branch head, a `flaky` on it, `patch-conflict`, and the classifier's input for it with the test author's notes (design, decisions 4 and 5). Verify with `build-history.test.ts` and `test-defect.test.ts`. Scenarios:
+- [x] 4.3 Write failing tests, then the check of the last patch: the mode `recheck` at the branch head, a `flaky` on it, `patch-conflict`, and the classifier's input for it with the test author's notes (design, decisions 4 and 5). Verify with `build-history.test.ts` and `test-defect.test.ts`. Scenarios:
   - Corrected test passes with the last patch
   - Last patch that fails again goes to the implementer
   - Patch that no longer applies goes to the implementer
   - Unchanged tests are checked again
   - Long notes and patches are cut
   - Attempts count again after a return
-- [ ] 4.4 Write failing tests, then the repeated failure: a pure function that compares two gates results, and its use when a re-run is recorded (design, decision 10). Cover tests, missing scenarios, a check that lists neither, and a file that does not load. Verify with `build-history.test.ts` and `test-defect.test.ts`. Scenarios:
+- [x] 4.4 Write failing tests, then the repeated failure: a pure function that compares two gates results, and its use when a re-run is recorded (design, decision 10). Cover tests, missing scenarios, a check that lists neither, and a file that does not load. Verify with `build-history.test.ts` and `test-defect.test.ts`. Scenarios:
   - Repeated timeout is not flaky
   - Repeated failure can be a test defect
   - Different failures do not repeat
-- [ ] 4.5 Write failing tests, then the limit of two returns, the notes and the number of returns in every escalation of `decide`, with a missing `outcome.json` too (design, decisions 8 and 15). Verify with `test-defect.test.ts`. Scenarios:
+- [x] 4.5 Write failing tests, then the limit of two returns, the notes and the number of returns in every escalation of `decide`, with a missing `outcome.json` too (design, decisions 8 and 15). Verify with `test-defect.test.ts`. Scenarios:
   - Third test defect escalates
   - Escalation quotes the implementer's notes
   - Escalation counts the returns
-- [ ] 4.6 Write failing tests, then resuming a return, and the guidance rule in `writeBuild` and `resumeGuidance` (`factory/orchestrator/src/resume.ts`) (design, decisions 8 and 9). Also cover an escalation on the third `infra` while the last patch waits. Verify with `factory/orchestrator/test/resume.test.ts`, whose existing guidance tests stay unchanged. Scenarios:
+- [x] 4.6 Write failing tests, then resuming a return, and the guidance rule in `writeBuild` and `resumeGuidance` (`factory/orchestrator/src/resume.ts`) (design, decisions 8 and 9). Also cover an escalation on the third `infra` while the last patch waits. Verify with `factory/orchestrator/test/resume.test.ts`, whose existing guidance tests stay unchanged. Scenarios:
   - Resume after a third test defect starts with the test author
   - Aborted check of the last patch runs again
   - Guidance skips a gates-only run
@@ -96,15 +96,18 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 ## 5. Real sessions
 
 - [ ] 5.1 Extend `factory/roles/test/classifier.live.test.ts` with four gate results: #53's three failures, rebuilt from the proposal's "Why" (a repeated timeout in a fixture helper, a base-less `new URL()` in a mock, the same in an assertion), each with notes, and a plain wrong result whose notes blame the test. Expect `test-defect` three times, then `bug`. Each session is Haiku, capped at $0.10. Run it with the owner's consent. Record the labels, the turns and the cost here.
+  - 21 December 2026: the test is written, type-checked and linted. Not run yet: it needs the owner's consent and `ANTHROPIC_API_KEY` in this worktree's `.env.local`.
 - [ ] 5.2 Extend `factory/worker/test/build-e2e.live.test.ts` with a returned task (design, "Proof"): a seeded wrong mock committed on the branch, a right patch, the test author with `returned`, then the gates-only run on its commit. The file's task 1.1 is domain code with no `fetch`, so seed the defect in its test, `app/domain/test/lookup-counts.test.ts`: a helper that gets the words from `new URL("/lookups?word=the")`, with no base, beside a stub of `app/domain/src/lookup-counts.ts` that throws. The patch replaces the stub with a right `countLookups`. The file's helper `factoryBuild` takes neither `returned` nor `--patch` today: give it both. Start again from `base`: the first test has already pushed the finished task to the branch, and has used attempt 1 of both roles. Commit the test author's patch with `record`. The test author's budget is $2. Verify that the corrected test passes the red gate, that the patch then passes the green gates unchanged, and that the session wrote only tests. Run it with the owner's consent. Record the turns and the cost here.
+  - 21 December 2026: the test is written, type-checked and linted. Not run yet: it needs the owner's consent and `ANTHROPIC_API_KEY` in this worktree's `.env.local`.
 
 ## 6. Gates and documents
 
-- [ ] 6.1 Run `pnpm gates coverage --change add-test-defect-route --tests factory`, `pnpm check` and `pnpm test:docker`. Verify that all three pass, and record the results here. The coverage gate also needs these scenarios, whose tests exist:
+- [x] 6.1 Run `pnpm gates coverage --change add-test-defect-route --tests factory`, `pnpm check` and `pnpm test:docker`. Verify that all three pass, and record the results here. The coverage gate also needs these scenarios, whose tests exist:
   - `run.test.ts`: Assertion failures pass the red gate, A test that cannot load fails the red gate, A passing new test fails the red gate, A broken existing test fails the red gate, Fix-round test that passes already passes the red gate, Fix-round red gate still refuses a test that cannot load, Task built by an earlier task passes on the green gates
   - `step.test.ts`: Spec ambiguity goes to the owner, Infrastructure failure waits and retries, Bug is retried with evidence, Three failed implementer attempts escalate, Flaky failure re-runs the gates only
   - `factory/roles/test/classifier.test.ts`: Instructions in gate output are data. `factory/ledger/test/classifier.test.ts`: Classifier labels a failed gate
-- [ ] 6.2 Update the documents:
+  - 21 December 2026, before `fix-qa-run-gaps` was merged: the coverage gate passes, `pnpm check` passes (105 files, 2078 tests), and `pnpm test:docker` passes. All three run again once `fix-qa-run-gaps` is merged into this branch.
+- [x] 6.2 Update the documents:
   - ADR 0017: a dated amendment (design, "ADRs"), and its status line. ADR 0016: one line on a resumed return and on guidance
   - The header comments of `step.ts`, `build.ts`, `build-io.ts` and `resume.ts`
   - `CLAUDE.md`, "Cloud runs": what a return is, the limit of two, what the owner sees in the escalation, and that a `/resume` after it starts with the test author, which may leave a test the owner corrected by hand as it is, after which the last patch is checked with no implementer session

@@ -16,14 +16,24 @@
  * contracts', so only the test author builds it, its gates are green, and its passed attempt
  * commits the tests with the tick and finishes the task. Reopened, it starts with the test author.
  *
+ * A return (add-test-defect-route): a green gate the classifier labels `test-defect` sends the task
+ * back to its test author, from the branch head, with what failed, the implementer's notes and its
+ * patch. Once its corrected tests pass the red gate and are committed, the gates run on the last
+ * session's patch at the new head, with no session: a pass finishes the task, a failure is
+ * classified like any other, and a patch that does not apply (`patch-conflict`) is a `bug` for the
+ * implementer. At most MAX_TEST_RETURNS per task; each starts both roles' attempts again, but not
+ * the `infra` count or the one re-run. When the re-run after `flaky` fails in what failed before,
+ * the classifier is told so, and a second `flaky` is recorded as `bug`. An escalation quotes the
+ * last session's notes and says how often the task went back. `build-history.ts` has the counts.
+ *
  * Limits per task: MAX_TEST_AUTHOR_ATTEMPTS failed test author attempts, MAX_IMPLEMENTER_ATTEMPTS
  * implementer sessions and MAX_INFRA_FAILURES `infra` labels. Builds after `infra` and the
- * gates-only re-run after the first `flaky` count toward neither role's limit.
+ * gates-only runs count toward neither role's limit.
  *
  * After a `/resume` (add-work-item-resume): an attempt closed `aborted` counts for nothing; a
  * resumed escalation's limits and last label start again from the `/resume`, while its committed
- * tests and the last failure's evidence carry over; and the first build gets the `/resume` text in
- * its `input.json`, never in the execution.
+ * tests, the last failure's evidence and an unfinished return carry over; and the first session gets
+ * the `/resume` text in its `input.json`, never in the execution. A gates-only run gets none.
  *
  * A task a review reopened (add-reviewer, "Step after a reopen"): its limits count from the
  * reopening; it starts with the implementer, or with the test author when a finding for it is about
@@ -36,7 +46,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { promisify } from "node:util";
-import { BuildOutcome, ClassificationResult, GatesResult } from "@ceh/factory-artifacts";
+import { BuildOutcome, ClassificationResult, GatesResult, ImplementationResult, TestResult } from "@ceh/factory-artifacts";
 import {
   closeAttempt,
   incrementDesignFlaws,
@@ -54,28 +64,28 @@ import {
   type WorkItemRow,
 } from "@ceh/factory-ledger";
 import { CodeReviewResult, QaRunReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
-import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
+import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RanAgain, type RetryEvidence, type ReturnedTask, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
+import { evidenceOf, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, MAX_TEST_RETURNS, repeatedFailures, replay, type History } from "./build-history.ts";
 import { isContractTask, nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
-import { classificationOf, failedChecks } from "./design-flaw.ts";
+import { classificationOf } from "./design-flaw.ts";
 import { escalateWith } from "./escalation.ts";
-import { fence } from "./evidence.ts";
+import { cutStart, fence, NOTES_LIMIT, PATCH_LIMIT } from "./evidence.ts";
 import { commitPaths, ensureWorktree, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
 import { QA_ROLE, qaFindingsFor } from "./qa-run.ts";
 import { resumeGuidance, retriesSince, revisionGuidance } from "./resume.ts";
 
+export { MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS };
+
 const run = promisify(execFile);
 const MAX_BUFFER = 256 * 1024 * 1024;
 
-/** Test author attempts per task before the work item escalates. */
-export const MAX_TEST_AUTHOR_ATTEMPTS = 3;
-/** Implementer sessions per task before the work item escalates. */
-export const MAX_IMPLEMENTER_ATTEMPTS = 3;
-/** `infra` failures per task: the first two wait and build again, the third escalates. */
-export const MAX_INFRA_FAILURES = 3;
 /** Design flaws per work item: the next one escalates. */
 export const MAX_DESIGN_FLAWS = 2;
+
+/** How many repeated failures a label or a prompt lists. */
+const MAX_REPEATED = 20;
 
 const BUILD = "build";
 /** The trailer that ties a task commit to the build attempt it came from, so a repeated step finds it. */
@@ -233,7 +243,9 @@ async function record(ctx: StepContext, item: WorkItemRow, task: TaskRow, attemp
 
   const reason: FailureReason = result.reason ?? "error";
   if (role === ctx.implementer && reason === "green" && gates !== undefined) {
-    await setAttemptClassification(db, attempt.id, await classify(ctx, item, task, gates, paths, worktree));
+    // A step that died after it stored the label finds it here.
+    const label = classificationOf(attempt) ?? (await labelGreen(ctx, item, task, attempt, gates, notesOf(result), paths, worktree));
+    await setAttemptClassification(db, attempt.id, label);
   } else if (role === ctx.implementer || reason === "diff-check") {
     // Failures before the gates count as `bug`, with no classifier call.
     await setAttemptClassification(db, attempt.id, { kind: "bug", evidence: reasonEvidence(reason, result.diffCheck.outside) });
@@ -243,13 +255,44 @@ async function record(ctx: StepContext, item: WorkItemRow, task: TaskRow, attemp
 
 function reasonEvidence(reason: string, outside: readonly string[]): string {
   if (reason === "diff-check") return `The attempt changed paths outside its writable paths: ${outside.join(", ")}.`;
+  if (reason === "patch-conflict") return "The earlier patch does not apply to the corrected tests, so nothing of it is in the checkout. Write the task's code again.";
   return `The attempt failed with \`${reason}\` before its gates ran.`;
 }
 
+/**
+ * The label of an implementer attempt's failed green gate. For a gates-only run the notes are those
+ * of the session whose patch it had, and the classifier is told what ran again. A failure that
+ * repeated on the same patch is not `flaky`, whatever the classifier says (add-test-defect-route,
+ * decision 10).
+ */
+async function labelGreen(ctx: StepContext, item: WorkItemRow, task: TaskRow, attempt: AttemptRow, gates: GatesResult, ownNotes: string, paths: readonly string[], worktree: string): Promise<ClassificationResult> {
+  const h = await historyOf(ctx, item, task, await fixRoundOf(ctx, item, task), attempt);
+  if (h.mode === "session") return classify(ctx, item, task, { gates, paths, worktree, notes: ownNotes });
+  const notes = h.session === undefined ? "" : await sessionNotes(ctx.store, h.session);
+  if (h.mode === "recheck") {
+    const answer = TestResult.safeParse(h.testPassed?.result);
+    return classify(ctx, item, task, { gates, paths, worktree, notes, ranAgain: { kind: "corrected-tests", testAuthorNotes: answer.success ? cutStart(answer.data.notes, NOTES_LIMIT) : "" } });
+  }
+  const all = repeatedFailures(h.rerunOf?.gates, gates);
+  const repeated = all.length <= MAX_REPEATED ? all : [...all.slice(0, MAX_REPEATED), `and ${String(all.length - MAX_REPEATED)} more`];
+  const label = await classify(ctx, item, task, { gates, paths, worktree, notes, ranAgain: { kind: "same-patch", repeated } });
+  if (label.kind !== "flaky" || repeated.length === 0) return label;
+  return { kind: "bug", evidence: `The failure repeated on the same patch, so it is not load. What failed in both runs:\n${repeated.map((entry) => `- ${entry}`).join("\n")}` };
+}
+
+interface GreenFailure {
+  gates: GatesResult;
+  paths: readonly string[];
+  worktree: string;
+  /** The notes of the session whose patch failed. */
+  notes: string;
+  ranAgain?: RanAgain;
+}
+
 /** Runs the failure classifier on a failed green gate; a classifier that fails leaves the failure a `bug`. */
-async function classify(ctx: StepContext, item: WorkItemRow, task: TaskRow, gates: GatesResult, paths: readonly string[], worktree: string): Promise<ClassificationResult> {
+async function classify(ctx: StepContext, item: WorkItemRow, task: TaskRow, { gates, paths, worktree, notes, ranAgain }: GreenFailure): Promise<ClassificationResult> {
   const attempt = await openAttempt(ctx.db, { workItemId: item.id, state: BUILD, role: ctx.classifier.name, taskId: task.taskId });
-  const prompt = renderClassifierPrompt({ changeId: item.changeId, task: { id: task.taskId, title: task.title, scenarios: task.scenarios }, gates, changedPaths: paths });
+  const prompt = renderClassifierPrompt({ changeId: item.changeId, task: { id: task.taskId, title: task.title, scenarios: task.scenarios }, gates, changedPaths: paths, notes: cutStart(notes, NOTES_LIMIT), ...(ranAgain === undefined ? {} : { ranAgain }) });
   try {
     const result = ClassificationResult.parse(
       await ctx.runRole(ctx.classifier, { id: item.id, changeId: item.changeId, worktree, issue: { title: "", body: "" }, changeFiles: [], specs: [], prompt }),
@@ -286,7 +329,8 @@ async function commitBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, a
         ? `test(${item.changeId}): task ${task.taskId} ${task.title}`
         : `test(${item.changeId}): tests for task ${task.taskId}`;
     const message = `${subject}\n\nWritten by the ${attempt.role} role for issue #${String(item.issueNumber)}.\n\n${ATTEMPT_TRAILER}: ${attempt.id}`;
-    commit = await commitPaths({ worktree, paths: finishing ? [...paths, tasksMd] : paths, message, ...(ctx.committer === undefined ? {} : { identity: ctx.committer }) });
+    // A returned test author may have changed nothing (add-test-defect-route, decision 5): no paths, no commit.
+    if (paths.length > 0 || finishing) commit = await commitPaths({ worktree, paths: finishing ? [...paths, tasksMd] : paths, message, ...(ctx.committer === undefined ? {} : { identity: ctx.committer }) });
   }
   await ctx.forge.pushBranch({ worktree, branch: item.branch });
   return commit ?? head;
@@ -307,115 +351,60 @@ async function tick(file: string, taskId: string): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 // Deciding the next move
 
-interface History {
-  /** The test author's tests are committed. */
-  tested: boolean;
-  testFailures: number;
-  /** The test author's last failed attempt. */
-  testFailure: AttemptRow | undefined;
-  sessions: number;
-  infra: number;
-  /** The evidence for the next attempt of the current role. */
-  evidence: RetryEvidence | undefined;
-  /** The last failure's label, `infra` asking for a wait. */
-  last: { kind: string; evidence: string; attempt: AttemptRow } | undefined;
-  /** How the next implementer build runs, and the session attempt a gates-only run re-checks. */
-  mode: "session" | "gates-only";
-  session: AttemptRow | undefined;
-  flakyUsed: boolean;
-}
-
-function replay(ctx: StepContext, attempts: readonly AttemptRow[], resetAt: Date | undefined, tested = false): History {
-  const h: History = { tested, testFailures: 0, testFailure: undefined, sessions: 0, infra: 0, evidence: undefined, last: undefined, mode: "session", session: undefined, flakyUsed: false };
-  // A resumed escalation starts its counts again; what is committed, and the evidence, stay.
-  const reset = () => Object.assign(h, { testFailures: 0, testFailure: undefined, sessions: 0, infra: 0, last: undefined, mode: "session", session: undefined, flakyUsed: false });
-  let resetDone = resetAt === undefined;
-  for (const attempt of attempts) {
-    if (attempt.role !== ctx.testAuthor.name && attempt.role !== ctx.implementer.name) continue;
-    if (attempt.outcome === "aborted") continue;
-    if (!resetDone && resetAt !== undefined && attempt.startedAt > resetAt) {
-      reset();
-      resetDone = true;
-    }
-    const label = classificationOf(attempt);
-    h.last = label === undefined ? undefined : { ...label, attempt };
-    if (attempt.outcome === "succeeded") {
-      // Only the test author gets here: a passed implementer ticked the task.
-      Object.assign(h, { tested: true, evidence: undefined, mode: "session" });
-      continue;
-    }
-    if (label?.kind === "infra") {
-      h.infra += 1;
-      continue;
-    }
-    if (attempt.role === ctx.testAuthor.name) {
-      h.testFailures += 1;
-      h.testFailure = attempt;
-      h.evidence = evidenceOf(attempt, label);
-      continue;
-    }
-    if (h.mode === "session") {
-      h.sessions += 1;
-      h.session = attempt;
-    }
-    if (label?.kind === "flaky" && !h.flakyUsed && h.session !== undefined) {
-      h.flakyUsed = true;
-      h.mode = "gates-only";
-      continue;
-    }
-    if (label?.kind === "flaky") h.flakyUsed = true;
-    h.mode = "session";
-    h.evidence = evidenceOf(attempt, label);
-  }
-  if (!resetDone) reset();
-  return h;
-}
-
-/** A failed attempt's evidence for the role's next attempt: the failed checks, then the label's evidence. */
-function evidenceOf(attempt: AttemptRow, label: { kind: string; evidence: string } | undefined): RetryEvidence {
-  const checks = failedChecks(attempt.gates);
-  const parts = [
-    ...(checks === "" ? [] : [checks]),
-    ...(label === undefined || label.evidence === "" ? [] : [label.kind === "bug" ? label.evidence : `The failure classifier labelled the failure \`${label.kind}\`: ${label.evidence}`]),
-  ];
-  return { reason: attempt.failureReason ?? "error", evidence: parts.length === 0 ? `The attempt failed with \`${attempt.failureReason ?? "error"}\`.` : parts.join("\n\n") };
+/** The task's history from its attempts, or from those before `until`. */
+async function historyOf(ctx: StepContext, item: WorkItemRow, task: TaskRow, fix: FixRound | undefined, until?: AttemptRow): Promise<History> {
+  const attempts = (await taskAttempts(ctx, item, task)).filter((attempt) => until === undefined || BigInt(attempt.id) < BigInt(until.id));
+  // A reopened task's tests are committed already, unless it must start with the test author. A
+  // contract task is only ever built by its test author (add-contract-tasks).
+  const tested = !isContractTask(task) && fix !== undefined && !fix.testFirst;
+  return replay({ testAuthor: ctx.testAuthor.name, implementer: ctx.implementer.name }, attempts, await retriesSince(ctx.db, item.id), tested);
 }
 
 async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktree: string): Promise<StepResult> {
   const fix = await fixRoundOf(ctx, item, task);
   const contract = isContractTask(task);
-  // A reopened task's tests are committed already, unless it must start with the test author. A
-  // contract task is only ever built by its test author (add-contract-tasks).
-  const h = replay(ctx, await taskAttempts(ctx, item, task), await retriesSince(ctx.db, item.id), !contract && fix !== undefined && !fix.testFirst);
+  const h = await historyOf(ctx, item, task, fix);
   const label = h.last;
+  const escalate = (summary: string, evidence: string, reason: string) => escalateTask(ctx, item, h, summary, evidence, reason);
 
   if (label?.kind === "design-flaw") {
     if (item.designFlaws >= MAX_DESIGN_FLAWS) {
-      return escalate(ctx, item, `Task ${describe(task)} failed with a design flaw, the ${ordinal(item.designFlaws + 1)} in this work item, so the design goes to the owner.`, label.evidence, "design-flaw limit");
+      return escalate(`Task ${describe(task)} failed with a design flaw, the ${ordinal(item.designFlaws + 1)} in this work item, so the design goes to the owner.`, label.evidence, "design-flaw limit");
     }
     await incrementDesignFlaws(ctx.db, item.id);
     return { kind: "design-flaw", workItem: await setWorkItemState(ctx.db, item.id, "design", { from: BUILD }) };
   }
   if (label?.kind === "spec-ambiguity") {
-    return escalate(ctx, item, `Task ${describe(task)} failed its green gates, and the failure classifier found the spec ambiguous. The owner's answer to this question is needed:`, label.evidence, "spec-ambiguity");
+    return escalate(`Task ${describe(task)} failed its green gates, and the failure classifier found the spec ambiguous. The owner's answer to this question is needed:`, label.evidence, "spec-ambiguity");
   }
   if (h.infra >= MAX_INFRA_FAILURES) {
-    return escalate(ctx, item, `Task ${describe(task)} failed with an infrastructure failure ${String(h.infra)} times. The last one:`, label?.evidence ?? "", "infra");
+    return escalate(`Task ${describe(task)} failed with an infrastructure failure ${String(h.infra)} times. The last one:`, label?.evidence ?? "", "infra");
+  }
+  if (h.returns > MAX_TEST_RETURNS && h.returned !== undefined) {
+    const { attempt } = h.returned;
+    return escalate(
+      `Task ${describe(task)} failed its green gates, and the failure classifier found its tests wrong for the ${ordinal(h.returns)} time. A \`/resume\` starts with the test author.`,
+      evidenceOf(attempt, classificationOf(attempt)).evidence,
+      "test returns",
+    );
   }
   const afterWait = label?.kind === "infra";
 
   if (!h.tested || contract) {
     if (h.testFailures >= MAX_TEST_AUTHOR_ATTEMPTS) {
       const limit = limitMessage(ctx.testAuthor, h.testFailure?.failureReason ?? undefined);
-      return escalate(ctx, item, `Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`} Evidence from the last one:`, h.evidence?.evidence ?? "", "test-author attempts");
+      return escalate(`Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`} Evidence from the last one:`, h.evidence?.evidence ?? "", "test-author attempts");
     }
-    return writeBuild(ctx, item, task, worktree, { role: ctx.testAuthor.name, mode: "session", evidence: h.evidence, afterWait, fix });
+    const returned = h.returned === undefined ? undefined : await returnedTask(ctx.store, h.returned);
+    return writeBuild(ctx, item, task, worktree, { role: ctx.testAuthor.name, mode: "session", evidence: h.evidence, afterWait, fix, ...(returned === undefined ? {} : { returned }) });
   }
 
   const sessionPrefix = h.session?.storePrefix;
-  if (h.mode === "gates-only" && typeof sessionPrefix === "string") {
-    const base = (await readInput(ctx.store, sessionPrefix)).baseCommit;
-    return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "gates-only", patch: `${sessionPrefix}/patch.diff`, base, evidence: undefined, afterWait, fix });
+  if (h.mode !== "session" && typeof sessionPrefix === "string") {
+    // The re-run repeats a run on its own base; corrected tests are at the branch head.
+    const repeats = h.mode === "rerun" ? h.rerunOf?.storePrefix : undefined;
+    const base = typeof repeats === "string" ? { base: (await readInput(ctx.store, repeats)).baseCommit } : {};
+    return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "gates-only", patch: `${sessionPrefix}/patch.diff`, ...base, evidence: undefined, afterWait, fix });
   }
   if (h.sessions >= MAX_IMPLEMENTER_ATTEMPTS) {
     const output = h.evidence?.evidence ?? "";
@@ -424,9 +413,32 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
       limit === undefined
         ? `Task ${describe(task)} failed its green gates in ${String(h.sessions)} implementer attempts. The last gate output:`
         : `Task ${describe(task)} failed in ${String(h.sessions)} implementer attempts; the last one stopped on a limit. ${limit} Its evidence:`;
-    return escalate(ctx, item, summary, output, "implementer attempts");
+    return escalate(summary, output, "implementer attempts");
   }
   return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "session", evidence: h.evidence, afterWait, fix });
+}
+
+/** What a returned task's test author gets: read from the store only here, so a missing object never changes the route. */
+async function returnedTask(store: ArtifactStore, returned: NonNullable<History["returned"]>): Promise<ReturnedTask> {
+  const { attempt, session } = returned;
+  return {
+    evidence: evidenceOf(attempt, classificationOf(attempt)).evidence,
+    notes: cutStart(await sessionNotes(store, session), NOTES_LIMIT),
+    patch: cutStart(await store.get(`${session.storePrefix ?? ""}/patch.diff`), PATCH_LIMIT),
+  };
+}
+
+/** The notes of an implementer session, from its `outcome.json`: the ledger keeps no result of a failed attempt. "" when it left none. */
+async function sessionNotes(store: ArtifactStore, session: AttemptRow): Promise<string> {
+  const key = `${session.storePrefix ?? ""}/outcome.json`;
+  if (!(await store.exists(key))) return "";
+  const outcome = BuildOutcome.safeParse(parseJson(await store.get(key)));
+  return outcome.success ? notesOf(outcome.data) : "";
+}
+
+function notesOf(outcome: BuildOutcome): string {
+  const result = ImplementationResult.safeParse(outcome.roleResult);
+  return result.success ? result.data.notes : "";
 }
 
 interface BuildRequest {
@@ -434,9 +446,11 @@ interface BuildRequest {
   mode: NextBuild["mode"];
   evidence: RetryEvidence | undefined;
   afterWait: boolean;
-  /** Gates-only: the patch to re-check and the commit it applies to. */
+  /** Gates-only: the patch to re-check, and the commit it applies to, by default the branch head. */
   patch?: string;
   base?: string;
+  /** For the test author of a task that came back to it. */
+  returned?: ReturnedTask;
   /** A reopened task's findings: every build of it gets them, and the red gate runs in its fix-round form. */
   fix: FixRound | undefined;
 }
@@ -450,7 +464,8 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
   // The green gates cover every scenario done so far. Every build may run them: the test author's
   // too, for a contract task or a task an earlier one built (add-contract-tasks).
   // A `/resume`'s text, or, for the first build of a task an acceptance revision reopened, the owner's `/revise` text.
-  const guidance = (await resumeGuidance(db, item.id)) ?? (await revisionGuidance(db, item.id, task));
+  // A gates-only run has no session to read it: it waits for the next one (add-test-defect-route, decision 9).
+  const guidance = request.mode === "gates-only" ? undefined : ((await resumeGuidance(db, item.id)) ?? (await revisionGuidance(db, item.id, task)));
   const covered = (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios);
 
   const input = {
@@ -461,6 +476,7 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
     cloneUrl: ctx.cloneUrl,
     task: { id: task.taskId, title: task.title, dependsOn: task.dependsOn, files: task.files, scenarios: task.scenarios, tests: task.tests },
     ...(request.evidence === undefined ? {} : { evidence: request.evidence }),
+    ...(request.returned === undefined ? {} : { returned: request.returned }),
     coveredSoFar: covered,
     ...(guidance === undefined ? {} : { ownerGuidance: guidance.text }),
     ...(request.fix === undefined
@@ -474,8 +490,20 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
   return { kind: "build", workItem: item, afterWait: request.afterWait };
 }
 
-async function escalate(ctx: StepContext, item: WorkItemRow, summary: string, evidence: string, reason: string): Promise<StepResult> {
-  const body = [`The factory escalated \`${item.changeId}\` to the owner. ${summary}`, ...(evidence === "" ? [] : [fence(evidence)])].join("\n\n");
+/**
+ * Escalates on a task: the summary and evidence, how often the task went back to its test author,
+ * and the last implementer session's notes, so the owner sees the cause it named
+ * (add-test-defect-route, decision 15). Without the notes when they can't be read.
+ */
+async function escalateTask(ctx: StepContext, item: WorkItemRow, h: History, summary: string, evidence: string, reason: string): Promise<StepResult> {
+  const returns = Math.min(h.returns, MAX_TEST_RETURNS);
+  const notes = h.lastSession === undefined ? "" : await sessionNotes(ctx.store, h.lastSession).catch(() => "");
+  const body = [
+    `The factory escalated \`${item.changeId}\` to the owner. ${summary}`,
+    ...(evidence === "" ? [] : [fence(evidence)]),
+    ...(returns === 0 ? [] : [`The task went back to its test author ${returns === 1 ? "once" : "twice"}, because its tests were found wrong.`]),
+    ...(notes.trim() === "" ? [] : ["The implementer's notes, from its last session:", fence(cutStart(notes, NOTES_LIMIT))]),
+  ].join("\n\n");
   const transition = await escalateWith(ctx, item, body, reason);
   if (transition.kind !== "escalate") throw new Error("escalation did not escalate");
   return { kind: "escalate", workItem: transition.workItem, reason: transition.reason };

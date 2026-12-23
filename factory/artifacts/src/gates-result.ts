@@ -9,7 +9,8 @@ const OUTPUT_BYTES = 16 * 1024;
 const GateTest = z.strictObject({
   file: z.string(),
   name: z.string(),
-  problem: z.enum(["passed", "failed", "load-error", "missing"]),
+  /** `timeout`: in the red check, a test of the task that failed only by its timeout (add-test-defect-route). */
+  problem: z.enum(["passed", "failed", "load-error", "missing", "timeout"]),
 });
 
 const GateCheck = z.strictObject({

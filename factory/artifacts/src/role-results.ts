@@ -118,14 +118,20 @@ export const ImplementationResult = z.strictObject({
 });
 export type ImplementationResult = z.infer<typeof ImplementationResult>;
 
-/** The failure classifier's result. */
+/**
+ * The failure classifier's result. `test-defect` fits only a failed green gate of an implementer
+ * (add-test-defect-route): Review, CheckQA and CheckTest record it as `bug`.
+ */
 export const ClassificationResult = z.strictObject({
-  kind: z.enum(["flaky", "bug", "design-flaw", "spec-ambiguity", "infra"]),
+  kind: z.enum(["flaky", "bug", "test-defect", "design-flaw", "spec-ambiguity", "infra"]),
   evidence: text,
 });
 export type ClassificationResult = z.infer<typeof ClassificationResult>;
 
-/** Why a build attempt failed: a runner failure reason, the diff check, or a gate. */
+/**
+ * Why a build attempt failed: a runner failure reason, the diff check, a gate, or the patch of a
+ * gates-only run that does not apply (`patch-conflict`, add-test-defect-route).
+ */
 export const BUILD_FAILURE_REASONS = [
   "max-turns",
   "budget",
@@ -138,6 +144,7 @@ export const BUILD_FAILURE_REASONS = [
   "diff-check",
   "red",
   "green",
+  "patch-conflict",
 ] as const;
 
 /**

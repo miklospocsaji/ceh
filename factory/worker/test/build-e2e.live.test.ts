@@ -10,6 +10,10 @@
  * container refuses a repository owned by another user, so the container copies it to its own
  * `/tmp` and then execs the real entry point; in the cloud the clone URL is GitHub's.
  *
+ * Then a returned task (add-test-defect-route task 5.2), from the plan's commit again: a committed test
+ * whose helper is wrong, beside a stub, and a right patch. The test author gets the task back with
+ * `returned` and must correct the test only; the gates-only run must pass the patch on its commit.
+ *
  * Api-key mode, with the roles' own budgets. Needs Docker and ANTHROPIC_API_KEY
  * in .env.local. The cost, the turns and the wall time of each role are printed for the task's
  * record.
@@ -22,6 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import { BuildOutcome, GatesResult } from "@ceh/factory-artifacts";
 import { redact } from "@ceh/factory-gates";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { BuildInput } from "../src/build.ts";
 import { assembleBuildDockerfile, dockerBuildArgs } from "../src/image.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -46,6 +51,8 @@ let work = "";
 let remote = "";
 let store = "";
 
+type Returned = NonNullable<BuildInput["returned"]>;
+
 interface RoleRun {
   status: number | null;
   output: string;
@@ -66,10 +73,10 @@ function put(root: string, path: string, content: string): void {
   writeFileSync(join(root, path), content);
 }
 
-/** One `factory-build <role> --input <key>` run in the build image, as a local run starts it. */
-function factoryBuild(role: string, baseCommit: string, attempt: string): RoleRun {
+/** One `factory-build <role> --input <key> [--patch <key>]` run in the build image, as a local run starts it. */
+function factoryBuild(role: string, baseCommit: string, attempt: string, { returned, patch }: { returned?: Returned; patch?: string } = {}): RoleRun {
   const prefix = `work-items/${CHANGE_ID}/tasks/${TASK.id}/${role}/${attempt}`;
-  put(store, `${prefix}/input.json`, `${JSON.stringify({ target: "vocab", changeId: CHANGE_ID, branch: CHANGE_ID, baseCommit, cloneUrl: "/tmp/remote.git", task: TASK, coveredSoFar: SCENARIOS }, null, 2)}\n`);
+  put(store, `${prefix}/input.json`, `${JSON.stringify({ target: "vocab", changeId: CHANGE_ID, branch: CHANGE_ID, baseCommit, cloneUrl: "/tmp/remote.git", task: TASK, coveredSoFar: SCENARIOS, ...(returned === undefined ? {} : { returned }) }, null, 2)}\n`);
   // The container's factory user (uid 10001) writes its outputs next to the input.
   for (let dir = prefix; dir !== "."; dir = dirname(dir)) chmodSync(join(store, dir), 0o777);
 
@@ -98,12 +105,13 @@ function factoryBuild(role: string, baseCommit: string, attempt: string): RoleRu
       role,
       "--input",
       `${prefix}/input.json`,
+      ...(patch === undefined ? [] : ["--patch", patch]),
     ],
     { encoding: "utf8", env: { PATH: process.env["PATH"], [KEY]: process.env[KEY] }, maxBuffer: 64 * 1024 * 1024 },
   );
   const wallMs = Math.round(performance.now() - started);
   const output = redact(`${run.stdout}${run.stderr}`, [process.env[KEY] ?? ""].filter((value) => value !== ""));
-  console.log(`--- factory-build ${role} (exit ${String(run.status)}, ${String(wallMs)} ms)\n${output}`);
+  console.log(`--- factory-build ${role} ${attempt} (exit ${String(run.status)}, ${String(wallMs)} ms)\n${output}`);
 
   const read = (key: string) => readFileSync(join(store, key), "utf8");
   const outcome = BuildOutcome.parse(JSON.parse(read(`${prefix}/outcome.json`)));
@@ -119,7 +127,7 @@ function factoryBuild(role: string, baseCommit: string, attempt: string): RoleRu
       `gates: ${JSON.stringify(gates?.checks.map((check) => [check.name, check.passed]))}\n` +
       `roleResult: ${JSON.stringify(outcome.roleResult, null, 2)}\n--- patch\n${read(outcome.patch)}`,
   );
-  runs[role] = roleRun;
+  runs[`${role} ${attempt}`] = roleRun;
   return roleRun;
 }
 
@@ -130,6 +138,50 @@ function record(role: string, patchKey: string): string {
   git(work, "push", "--quiet", remote, `HEAD:refs/heads/${CHANGE_ID}`);
   return git(work, "rev-parse", "HEAD").trim();
 }
+
+/** The returned task of add-test-defect-route task 5.2: the committed stub and wrong test, and what the implementer left. */
+const STUB = `export function countLookups(words: readonly string[]): Map<string, number> {
+  throw new Error(\`countLookups is not implemented (\${String(words.length)} words)\`);
+}
+`;
+const RIGHT = `export function countLookups(words: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const word of words) {
+    const key = word.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+`;
+const WRONG_TEST = `import { describe, expect, it } from "vitest";
+import { countLookups } from "../src/lookup-counts.ts";
+
+/** The words a lookup link names. */
+function wordsOf(link: string): string[] {
+  return new URL(link).searchParams.getAll("word");
+}
+
+describe("countLookups", () => {
+  it("Scenario: Lookups of one word are counted", () => {
+    const counts = countLookups(["serendipity", "quixotic", "serendipity", "serendipity"]);
+    expect(counts).toEqual(new Map([["serendipity", 3], ["quixotic", 1]]));
+  });
+
+  it("Scenario: Words differing only in case are counted together", () => {
+    const counts = countLookups(wordsOf("/lookups?word=The&word=the"));
+    expect(counts.get("the")).toBe(2);
+    expect(counts.has("The")).toBe(false);
+  });
+});
+`;
+const EVIDENCE = `The green gates failed.
+unit: app/domain/test/lookup-counts.test.ts > Scenario: Words differing only in case are counted together
+TypeError: Invalid URL
+ > wordsOf app/domain/test/lookup-counts.test.ts:6:10
+Serialized Error: { code: 'ERR_INVALID_URL', input: '/lookups?word=The&word=the' }
+
+The classifier: the test's helper wordsOf parses a relative link with new URL() and no base, which throws before countLookups is called.`;
+const NOTES = "In lookup-counts.test.ts, the helper wordsOf calls new URL() on a relative link with no base, so it throws for any code. Fix: give it a base, such as \"https://vocab.test\".";
 
 let base: string;
 
@@ -202,5 +254,41 @@ describe("end to end in the build container", () => {
     // The implementer left the tests as the test author wrote them.
     const final = record("implementer", green.outcome.patch);
     expect(git(work, "diff", "--name-only", next, final).split("\n").filter((path) => path !== "")).not.toContain(TASK.tests[0]);
+  });
+
+  it("a returned task: the test author corrects its test, then the last patch passes unchanged", { timeout: 1_800_000 }, () => {
+    const [source = ""] = TASK.files;
+    const [test = ""] = TASK.tests;
+    // From the plan's commit again: the first test finished the task on this branch.
+    git(work, "reset", "--quiet", "--hard", base);
+    put(work, source, STUB);
+    put(work, test, WRONG_TEST);
+    git(work, "add", "--all");
+    git(work, "commit", "--quiet", "-m", "test-author: a wrong test");
+    git(work, "push", "--quiet", "--force", remote, `HEAD:refs/heads/${CHANGE_ID}`);
+    const wrong = git(work, "rev-parse", "HEAD").trim();
+    put(work, source, RIGHT);
+    const patch = git(work, "diff", "--binary");
+    git(work, "checkout", "--quiet", "--", source);
+    const patchKey = `work-items/${CHANGE_ID}/seeded.diff`;
+    put(store, patchKey, patch);
+
+    const red = factoryBuild("test-author", wrong, "2", { returned: { evidence: EVIDENCE, notes: NOTES, patch } });
+    expect(red.status, red.output).toBe(0);
+    expect(red.outcome).toMatchObject({ role: "test-author", outcome: "passed", baseCommit: wrong, diffCheck: { passed: true, outside: [] } });
+    expect(red.gates).toMatchObject({ mode: "red", passed: true });
+
+    const corrected = record("test-author", red.outcome.patch);
+    const changed = git(work, "diff", "--name-only", wrong, corrected).split("\n").filter((path) => path !== "");
+    expect(changed).toEqual([test]);
+
+    const green = factoryBuild("implementer", corrected, "2", { patch: patchKey });
+    expect(green.status, green.output).toBe(0);
+    expect(green.outcome).toMatchObject({ role: "implementer", outcome: "passed", baseCommit: corrected });
+    expect(green.gates).toMatchObject({ mode: "green", passed: true });
+    // No session ran, and the patch is the seeded one.
+    expect(green.turns).toBeUndefined();
+    record("implementer", green.outcome.patch);
+    expect(readFileSync(join(work, source), "utf8")).toBe(RIGHT);
   });
 });
