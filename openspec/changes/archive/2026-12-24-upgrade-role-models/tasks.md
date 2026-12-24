@@ -85,8 +85,12 @@ How it is built:
 
 ## 6. Deploy
 
-- [ ] 6.1 Ask the owner to run `AWS_PROFILE=ceh pnpm infra:diff -c budgetEmail=<address>`, then the same with `infra:deploy`, from the commit to be deployed. No execution may be running or paused. Verify that the diff shows new image tags in the task definitions and nothing else. Record the commit and the time here.
-- [ ] 6.2 With the owner's yes, run `AWS_PROFILE=ceh pnpm test:cloud`, since the SDK changed under the boundaries on Fargate. Record the result here.
+- [x] 6.1 Ask the owner to run `AWS_PROFILE=ceh pnpm infra:diff -c budgetEmail=<address>`, then the same with `infra:deploy`, from the commit to be deployed. No execution may be running or paused. Verify that the diff shows new image tags in the task definitions and nothing else. Record the commit and the time here.
+  - Deployed by the owner on 24 December 2026 at 15:44 CET from `a9a3631`, which holds `master` with the image permissions fix (`448ba9b`). The diff showed new image tags in the eight task definitions and nothing else. `vocab` issue #60 was aborted first, so no execution was running or paused. Before the deploy, `pnpm check` (2,105 unit tests) and `pnpm test:docker` (28) passed on that commit.
+- [x] 6.2 With the owner's yes, run `AWS_PROFILE=ceh pnpm test:cloud`, since the SDK changed under the boundaries on Fargate. Record the result here.
+  - Run on 24 December 2026. The full suite: 14 of 16 tests passed. The two others passed when their files were rerun alone, with no change in between:
+    - "Unsigned webhook is rejected" got its 401s, but counted an execution that appeared during the test, of issue #62, which another test of the suite had opened.
+    - "QA boundaries hold on Fargate" failed at the last sign-in step: the signed-in page of `vocab`'s `test` did not appear within 30 seconds. The cause is not known.
 
 ## Workflow follow-up
 
