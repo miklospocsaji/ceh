@@ -55,17 +55,18 @@ describe("vocab's templates", () => {
     expect(checkTemplate(template("test"), PROD)).toMatchObject({ rule: "parameter", detail: expect.stringContaining("/vocab/base/test/database-secret-arn") as string });
   });
 
-  // Parameters listed ahead of the vocab change that will use them (CLAUDE.md: extend the lists
-  // and deploy before such an issue runs). Drop each one when the templates here are regenerated
-  // with it in them.
-  const ahead: Readonly<Record<"test" | "prod", readonly string[]>> = {
-    test: ["/vocab/base/test/translation-model-arn"],
-    prod: ["/vocab/base/prod/translation-model-arn"],
+  // Types and parameters listed ahead of the vocab change that will use them (CLAUDE.md: extend the
+  // lists and deploy before such an issue runs). Drop each one when the templates here are
+  // regenerated with it in them.
+  const ahead: { readonly types: readonly string[] } & Readonly<Record<"test" | "prod", readonly string[]>> = {
+    types: ["AWS::Lambda::EventSourceMapping", "AWS::SQS::Queue"],
+    test: [],
+    prod: [],
   };
 
   it("use every listed type and parameter, so the lists hold nothing spare", () => {
     const used = [template("test"), template("prod")].flatMap((value) => Object.values(value.Resources).map((resource) => resource.Type));
-    expect([...new Set(used)].sort()).toEqual([...resourceTypes].sort());
+    expect([...new Set([...used, ...ahead.types])].sort()).toEqual([...resourceTypes].sort());
     for (const [name, environment] of [["test", TEST], ["prod", PROD]] as const) {
       const names = Object.values(template(name).Parameters).map((parameter) => parameter["Default"]);
       const used = names.filter((value) => value !== "/cdk-bootstrap/hnb659fds/version");
