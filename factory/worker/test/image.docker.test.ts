@@ -34,6 +34,8 @@ beforeAll(() => {
   writeFileSync(join(context, ".env.local"), `CLAUDE_CODE_OAUTH_TOKEN=${SECRET}\n`);
   mkdirSync(join(context, "docs"), { recursive: true });
   writeFileSync(join(context, "docs/vocab.db"), VOCAB_DB);
+  // As a deploying shell with umask 077 leaves the context: the image must run all the same.
+  execFileSync("chmod", ["-R", "go-rwx", context]);
 
   docker("build", "--platform", "linux/amd64", "--file", join(context, "factory/worker/Dockerfile"), "--tag", IMAGE, context);
 });
@@ -57,6 +59,12 @@ describe("factory-worker image", () => {
     expect(user).not.toBe("");
     expect(["root", "0", "0:0"]).not.toContain(user);
     expect(sh("id -u")).not.toBe("0");
+  });
+
+  it("lets the factory user read all of its code, and write none, from a private build context", () => {
+    // pnpm writes its own state file for root only; nothing at run time reads it.
+    expect(sh("find /app ! -readable ! -name .pnpm-workspace-state-v1.json -print 2>&1 | head -n 5")).toBe("");
+    expect(sh("find /app ! -type l -writable -print 2>&1 | head -n 5")).toBe("");
   });
 
   it("is built for linux/amd64", () => {

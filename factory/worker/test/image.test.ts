@@ -75,6 +75,16 @@ describe("a target's build Dockerfile", () => {
   });
 });
 
+describe("the install stage", () => {
+  it("sets the permissions of the code it copies, so the deploying shell's umask cannot", () => {
+    const worker = readFileSync(join(REPO_ROOT, "factory/worker/Dockerfile"), "utf8");
+    const stage = /^FROM \S+ AS install$([\s\S]*?)^FROM /m.exec(worker)?.[1] ?? "";
+    // The root manifests are copied again by the last COPY.
+    const copies = [...stage.matchAll(/^COPY (.*)$/gm)].map((match) => match[1]).filter((copy) => !copy?.startsWith("package.json "));
+    expect(copies).toEqual(["--chmod=u=rwX,go=rX factory/ factory/", "--chmod=u=rwX,go=rX . ."]);
+  });
+});
+
 describe("the deployer stage", () => {
   it("installs the aws-cdk version infra pins, and runs factory-deploy", () => {
     const worker = readFileSync(join(REPO_ROOT, "factory/worker/Dockerfile"), "utf8");
