@@ -16,15 +16,18 @@ ARG NODE_IMAGE=node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf
 
 # The workspace with its production dependencies. Workspace packages stay in their own
 # folders, not node_modules, because Node's type stripping refuses .ts under node_modules.
+# --chmod: root owns the code and the factory user reads it, whatever the permissions in the
+# build context. CDK stages the context with the deploying shell's umask, and under 077 the
+# factory user could not open /app/factory.
 FROM ${NODE_IMAGE} AS install
 ENV PNPM_HOME=/opt/pnpm CI=true
 RUN npm install --global --ignore-scripts --prefix /opt/pnpm pnpm@12.15.0
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY factory/ factory/
+COPY --chmod=u=rwX,go=rX factory/ factory/
 RUN /opt/pnpm/bin/pnpm install --frozen-lockfile --prod --filter "@ceh/factory-worker..." --filter "ceh" \
  && rm -rf /root/.cache /root/.local/share/pnpm /root/.npm
-COPY . .
+COPY --chmod=u=rwX,go=rX . .
 
 FROM ${NODE_IMAGE} AS worker
 # bubblewrap and socat: without them the SDK refuses to start any session, Bash or not, since
