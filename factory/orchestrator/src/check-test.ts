@@ -30,7 +30,7 @@ import {
 import { AttemptFailed, renderClassifierPrompt, type DeployStep, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable, type TaskTokens } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
-import { classificationOf } from "./design-flaw.ts";
+import { classificationOf, gateLabelOnly } from "./design-flaw.ts";
 import { deployInputKey, deployOutcomeKey, synthOutcomeKey, deployNumberOf } from "./deploy-io.ts";
 import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
@@ -158,18 +158,18 @@ async function deployedOutcome(ctx: CheckTestContext, item: WorkItemRow, attempt
   return { kind: "deployed", workItem, commit };
 }
 
-/** Runs the failure classifier on the failed step; a failed classifier counts as `bug`, which escalates. */
+/** Runs the failure classifier on the failed step; `test-defect` and a failed classifier count as `bug`, which escalates. */
 async function classify(ctx: CheckTestContext, item: WorkItemRow, deploy: AttemptRow, commit: string, failure: Failure): Promise<{ kind: string; evidence: string }> {
   const worktree = `${ctx.home}/classify-deploy`;
   await mkdir(worktree, { recursive: true });
   const attempt = await openAttempt(ctx.db, { workItemId: item.id, state: DEPLOYING_TEST, role: ctx.classifier.name });
   const prompt = renderClassifierPrompt({ changeId: item.changeId, deploy: { step: failure.step, n: deploy.n, commit, log: failure.log.trim() === "" ? failure.detail : failure.log } });
   try {
-    const label = ClassificationResult.parse(
+    const result = ClassificationResult.parse(
       await ctx.runRole(ctx.classifier, { id: item.id, changeId: item.changeId, worktree, issue: { title: "", body: "" }, changeFiles: [], specs: [], prompt, attemptId: attempt.id }),
     );
-    await closeAttempt(ctx.db, attempt.id, { outcome: "succeeded", result: label });
-    return label;
+    await closeAttempt(ctx.db, attempt.id, { outcome: "succeeded", result });
+    return gateLabelOnly(result);
   } catch (error) {
     const reason: FailureReason = error instanceof AttemptFailed ? error.reason : "error";
     await closeAttempt(ctx.db, attempt.id, { outcome: "failed", failureReason: reason });

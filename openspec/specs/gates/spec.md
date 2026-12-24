@@ -50,7 +50,7 @@ The gates runner SHALL run in one of two modes for one task of a change, `red` o
 - **THEN** the overall result is failed, and both `lint` and `unit` are reported failed with output naming the file or test, while the other checks still ran
 
 ### Requirement: New tests fail for the right reason
-In `red` mode, the gates SHALL pass only if typecheck and lint pass, at least one test names each of the task's scenarios, every such test fails while it runs (not while its file loads), and every other test passes. A test file that fails to load, for example on a missing module or a syntax error, SHALL fail the red gate.
+In `red` mode, the gates SHALL pass only if typecheck and lint pass, at least one test names each of the task's scenarios, every such test fails while it runs (not while its file loads) and by more than a timeout, and every other test passes. A test file that fails to load, for example on a missing module or a syntax error, SHALL fail the red gate.
 
 #### Scenario: Assertion failures pass the red gate
 - **WHEN** the red gate runs for a task whose new tests import an existing stub and fail on an assertion or on the stub's "not implemented" error
@@ -67,6 +67,18 @@ In `red` mode, the gates SHALL pass only if typecheck and lint pass, at least on
 #### Scenario: A broken existing test fails the red gate
 - **WHEN** the new tests fail as required, but a test of another task now fails
 - **THEN** the red gate fails, and its output names that test
+
+#### Scenario: A test that only times out fails the red gate
+- **WHEN** a test naming one of the task's scenarios fails only because it ran past its timeout
+- **THEN** the red gate fails, and its output names that test and says that a timeout is not a failure of what the test checks
+
+#### Scenario: A hook that times out fails the red gate
+- **WHEN** a test naming one of the task's scenarios fails only because its `beforeEach` hook ran past its timeout
+- **THEN** the red gate fails, and its output names that test and the timeout
+
+#### Scenario: A timeout beside a real failure passes the red gate
+- **WHEN** a test naming one of the task's scenarios fails on an assertion, and its `afterEach` hook then times out
+- **THEN** the red gate passes
 
 ### Requirement: Every scenario has a test
 The coverage check SHALL read the scenario titles from the change's delta specs. It SHALL report every title, from all of them or from a given subset, that no test name contains verbatim as `Scenario: <title>`. Test names come from the unit run's Vitest report, or, when there is none, from the test files under every one of the target's coverage test directories. Coverage SHALL fail when any title is missing.
@@ -119,7 +131,7 @@ In a fix round, the red gate SHALL run in its fix-round form, and its result SHA
 - no test file fails to load
 - every test that names none of the task's scenarios passes
 
-A test that names one of the task's scenarios MAY pass or fail.
+A test that names one of the task's scenarios MAY pass, or fail by more than a timeout.
 
 #### Scenario: Fix-round test that passes already passes the red gate
 - **WHEN** the red gate runs in its fix-round form for a reopened task whose rewritten test names its scenario and passes against the existing code
@@ -129,6 +141,10 @@ A test that names one of the task's scenarios MAY pass or fail.
 - **WHEN** the red gate runs in its fix-round form and a test file of the task imports a module that does not exist
 - **THEN** the red gate fails, and its output names the test file
 
+#### Scenario: Fix-round test that only times out fails the red gate
+- **WHEN** the red gate runs in its fix-round form and a test naming one of the task's scenarios fails only by its timeout
+- **THEN** the red gate fails, and its output names that test and the timeout
+
 ### Requirement: A contract task's test author runs the green gates
 After a test author's session, the build container SHALL run the red gates, unless the task has no source files, in which case it SHALL run the green gates, with the scenarios of the tasks done so far when the input names them.
 
@@ -137,8 +153,19 @@ After a test author's session, the build container SHALL run the red gates, unle
 - **THEN** the gates ran in green mode and passed, and the outcome is passed
 
 ### Requirement: A task built already passes on the green gates
-After a test author's session outside a fix round, when typecheck and lint pass, every scenario of the task has a test, every test of the task passes and no other test fails, the task was built by an earlier task. The gates SHALL then run the green checks on the same unit run, and their result, in green mode, SHALL be the gates' result, with a red check that says the task was built already. In every other case the red gate's verdict SHALL stand.
+After a test author's session outside a fix round, when typecheck and lint pass, every scenario of the task has a test, every test of the task passes and no other test fails, the task was built by an earlier task. Unless "Corrected tests must fail again" refuses it, the gates SHALL run the green checks on the same unit run, and their result, in green mode, SHALL be the gates' result, with a red check that says the task was built already. In every other case the red gate's verdict SHALL stand.
 
 #### Scenario: Task built by an earlier task passes on the green gates
 - **WHEN** the red gates run for a test author outside a fix round, and every test of the task passes with no other test failing
 - **THEN** the result is in green mode, its typecheck, lint, unit, red, spec and coverage checks passed, and the red check says the task was built already
+
+### Requirement: Corrected tests must fail again
+Outside a fix round, when a task went back to its test author because its tests were wrong, and the implementer's patch had changed something, tests that all pass without that patch SHALL fail the red gate. They SHALL NOT count as a task built already. With an empty implementer's patch, they SHALL count as one.
+
+#### Scenario: Weakened test is refused
+- **WHEN** a test author gets a task back with an implementer's patch that writes its source file, and its corrected tests all pass against the stubs
+- **THEN** the red gate fails, and its output names the tests that pass
+
+#### Scenario: Returned task with an empty patch may be built already
+- **WHEN** a test author gets a task back with an empty implementer's patch, and its corrected tests all pass
+- **THEN** the gates' result is in green mode and passed

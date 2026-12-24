@@ -26,8 +26,8 @@
  *    attempt as an invalid result.
  * 3. On `approve`, answers 0. On `changes-requested`, counts the round; above MAX_REVIEW_ROUNDS it
  *    escalates with the findings. Otherwise the failure classifier labels the review once:
- *    `bug` (and `flaky`, `infra` or a failed classifier) reopens the named tasks for a fix round
- *    (answer 14, with the tasks); `design-flaw` reopens them and sends the change back to Design
+ *    `bug` (and `flaky`, `infra`, `test-defect` or a failed classifier) reopens the named tasks for a
+ *    fix round (answer 14, with the tasks); `design-flaw` reopens them and sends the change back to Design
  *    (answer 13), within the design-flaw limit; `spec-ambiguity` escalates (answer 3).
  * Each `changes-requested` round gets one issue comment with its findings, fenced.
  */
@@ -58,7 +58,7 @@ import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, re
 import { NotApplicable } from "./approval.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import { changeFolder } from "./change-files.ts";
-import { classificationOf } from "./design-flaw.ts";
+import { classificationOf, gateLabelOnly } from "./design-flaw.ts";
 import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, factoryHome, resetToRemoteHead, type GitIdentity } from "./git.ts";
@@ -305,10 +305,11 @@ async function classifyReview(ctx: ReviewContext, item: WorkItemRow, reviewAttem
   const prompt = renderClassifierPrompt({ changeId: item.changeId, review: { round, findings } });
   let label: ClassificationResult;
   try {
-    label = ClassificationResult.parse(
+    const result = ClassificationResult.parse(
       await ctx.runRole(ctx.classifier, { id: item.id, changeId: item.changeId, worktree, issue: { title: "", body: "" }, changeFiles: [], specs: [], prompt, attemptId: attempt.id }),
     );
-    await closeAttempt(ctx.db, attempt.id, { outcome: "succeeded", result: label });
+    await closeAttempt(ctx.db, attempt.id, { outcome: "succeeded", result });
+    label = gateLabelOnly(result);
   } catch (error) {
     const reason: FailureReason = error instanceof AttemptFailed ? error.reason : "error";
     await closeAttempt(ctx.db, attempt.id, { outcome: "failed", failureReason: reason });

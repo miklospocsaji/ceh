@@ -9,12 +9,13 @@ import type { TokenUsage } from "./recorder.ts";
 
 export type AuthMode = "api-key" | "subscription";
 /** Why an attempt failed: a runner reason, a build reason, or a build task that left no outcome. */
-/** Since add-test-deploy also a failed test deploy, naming its step; since add-qa-skip-check a QA session that settled nothing. */
+/** Since add-test-deploy also a failed test deploy, naming its step; since add-qa-skip-check a QA session that settled nothing; since add-test-defect-route a patch that does not apply on corrected tests. */
 export type FailureReason =
   | RoleFailureReason
   | "diff-check"
   | "red"
   | "green"
+  | "patch-conflict"
   | "no-outcome"
   | "no-what-changed"
   | "abandoned"

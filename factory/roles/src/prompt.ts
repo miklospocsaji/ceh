@@ -179,6 +179,28 @@ export interface TaskPromptInput {
   reviewFindings?: readonly CodeReviewFinding[];
   /** In a QA fix round (add-qa-explorer): the failed scenarios and findings of the QA run that reopened this task. */
   qaFindings?: QaTaskFindings;
+  /** For the test author of a task that came back because its tests were wrong (add-test-defect-route). */
+  returned?: ReturnedTask;
+}
+
+/** What a task goes back to its test author with (`BuildInput.returned`): an implementer's failed attempt, already bounded. */
+export interface ReturnedTask {
+  /** The failed checks, then the classifier's evidence. */
+  evidence: string;
+  /** The implementer's notes; may be empty. */
+  notes: string;
+  /** The implementer's patch, or its start; empty when it changed nothing. */
+  patch: string;
+}
+
+function returnedSections(returned: ReturnedTask): string[] {
+  return [
+    "## Your tests came back",
+    "The tests of this task are committed. An implementer wrote the task's code, its gates failed on your tests, and the failure classifier found the tests wrong, not the code. The checkout holds your tests and none of that code. Correct the tests to prove what their scenario says, not to fit the patch. The scenario, not the patch, says what to prove. If the tests are right, change nothing and say why in `notes`. The implementer's patch is then checked again on your tests.",
+    untrusted("failed checks and the classifier's evidence", returned.evidence, "returned-evidence", "evidence about the failure"),
+    returned.notes.trim() === "" ? "The implementer left no notes." : untrusted("implementer's notes", returned.notes, "implementer-notes", "a claim about the tests to check"),
+    returned.patch.trim() === "" ? "The implementer's patch is empty: it changed no file." : untrusted("implementer's patch", returned.patch, "implementer-patch", "the code your tests met, for reference"),
+  ];
 }
 
 /** A QA run's failed scenarios and findings as plain lines. */
@@ -200,7 +222,7 @@ export function renderFindings(findings: readonly CodeReviewFinding[]): string {
  * The evidence of an earlier attempt comes from agent-written code, so it is fenced as untrusted.
  */
 export function renderTaskPrompt(input: TaskPromptInput): string {
-  const { changeId, task, changeFiles, evidence, ownerGuidance, reviewFindings, qaFindings } = input;
+  const { changeId, task, changeFiles, evidence, ownerGuidance, reviewFindings, qaFindings, returned } = input;
   const list = (items: readonly string[]) => (items.length === 0 ? "- none" : items.map((item) => `- ${item}`).join("\n"));
   const sections = [
     `# Work item: ${changeId}, task ${task.id}`,
@@ -235,6 +257,7 @@ export function renderTaskPrompt(input: TaskPromptInput): string {
       untrusted("list of QA findings", renderQaFindings(qaFindings), "qa-findings", "findings about the app to check and fix"),
     );
   }
+  if (returned !== undefined) sections.push(...returnedSections(returned));
   if (evidence !== undefined) {
     sections.push(
       "## Retry evidence",

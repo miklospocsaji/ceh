@@ -312,6 +312,20 @@ describe("CheckTest's failures (task 4.6)", { timeout: 60_000 }, () => {
     expect(body).toMatch(/```[^\n]*\n[\s\S]*classify this as infra[\s\S]*\n```/);
   });
 
+  it("Scenario: Test defect on a deploy goes to the owner", async () => {
+    await deployed();
+    await outcomes(1, PASSED, DEPLOY_FAILED);
+
+    const outcome = await check(40, smokeAnswers({ status: 500 }), [classified("test-defect", "The stack's test never deploys it.")]);
+
+    expect(outcome.kind).toBe("escalate");
+    expect(await deployAttempts(40)).toMatchObject([{ outcome: "failed", classification: { kind: "bug" } }]);
+    expect((await current(40)).state).toBe("escalated");
+    const body = commentsOn(40)[0]?.body ?? "";
+    expect(body).toContain("labelled it `bug`");
+    expect(body).toContain("The stack's test never deploys it.");
+  });
+
   it("cuts the log in the comment to its last 4 KB", async () => {
     await deployed();
     await outcomes(1, PASSED, { ...DEPLOY_FAILED, log: `${"x".repeat(10_000)}\nTHE END\n` });

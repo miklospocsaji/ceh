@@ -183,3 +183,26 @@ M4.5 closes when this change is archived, and M6 is next.
 ## Open Questions
 
 1. **Should the red gate also refuse a slow test that does not time out?** Not answered yet. The default is not now, and the tasks are written for it: it would need a limit per target, and the route already handles the case.
+
+## Proof run
+
+Task 7.2, on 23 December 2026: `vocab` issue #58, change `add-translate-a-word-with-its-meanings`, task 1.3. A real defect came first, so nothing was seeded.
+
+**The defect.** The test's `browse` helper called `handleBrowse` through `Reflect.apply(…) as Promise<BrowseResult>`, so that it compiled before the task added a fourth argument. With the argument in place, lint refuses the cast as unnecessary (`translation-handler.test.ts`, line 30). The red gate could not see this: the test is clean until the code is right.
+
+**Before the deploy,** the old code sent the failure to an implementer three times, for an estimated $0.77. Each one's notes named the line and asked for the test author. The task escalated.
+
+**After the deploy,** the owner commented `/resume` with no guidance, and corrected nothing (execution `issue-58-resume-7995848162`):
+
+| Build | What ran | Result | Estimated cost |
+| --- | --- | --- | --- |
+| `implementer/4` | a session | lint failed on the same line; labelled `test-defect` | $0.28 |
+| `test-author/2` | a session with `returned`, 7 turns | red gate passed; commit `9afce60c` | $0.14 |
+| `implementer/5` | gates only, the patch of attempt 4 | lint passed; one unrelated test failed | none |
+| `implementer/6` | gates only, the same patch | all five green gates passed; commit `1d143af3` | none |
+
+- **The corrected test** changes only the helper, now a typed constant assigned from `handleBrowse`, which compiles with three or four arguments. No scenario's test changed.
+- **The task's commit** holds the source of attempt 4's patch unchanged, and the tick. No source was written to satisfy the wrong test.
+- **The unrelated failure** was `App.test.tsx`, "Signed-out visitor sees no trajectories", which passed on the same patch in attempts 4 and 6. That the same patch ran again with no session shows the label `flaky`; the ledger, which holds the label, was not read. The test is `vocab`'s to mend.
+- **Time and cost:** 45 minutes from `/resume` to the task's commit, about $0.42 for the two sessions. The classifier's sessions are not in the bucket and are not counted.
+- **Not shown:** a second return, the limit of two, and a `/resume` after a third `test-defect`. Only the unit tests cover them.

@@ -502,6 +502,51 @@ describe("factory-build", () => {
     expect(await store.get(`${rerun}/messages.jsonl`)).toBe("");
   });
 
+  it("Scenario: Patch that no longer applies goes to the implementer", async () => {
+    // factory-build's part: a failed outcome instead of a crash. The rest is in factory/orchestrator/test/test-defect.test.ts.
+    // The patch creates a file that the commit holds already, and changes another one that would apply.
+    const conflicting = [
+      `diff --git a/${SOURCE} b/${SOURCE}`,
+      `--- a/${SOURCE}`,
+      `+++ b/${SOURCE}`,
+      "@@ -1 +1 @@",
+      "-export const words = 0;",
+      "+export const words = 5;",
+      "diff --git a/app/domain/src/old.ts b/app/domain/src/old.ts",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/app/domain/src/old.ts",
+      "@@ -0,0 +1 @@",
+      "+export const old = false;",
+      "",
+    ].join("\n");
+    const prefix = PREFIX("implementer");
+    await store.put(INPUT_KEY("implementer"), JSON.stringify(input()));
+    await store.put(`${prefix}/earlier.diff`, conflicting);
+    const f = fake();
+
+    const code = await runBuild(["implementer", "--input", INPUT_KEY("implementer"), "--patch", `${prefix}/earlier.diff`], f.deps);
+
+    expect(code).toBe(BUILD_EXIT.ok);
+    expect(f.gates).toEqual([]);
+    expect(f.runners).toEqual([]);
+    const written = await outcome("implementer");
+    expect(written).toMatchObject({ outcome: "failed", reason: "patch-conflict", diffCheck: { passed: true, outside: [] } });
+    expect(written.gates).toBeUndefined();
+    expect(await store.get(written.patch)).toBe("");
+    // Nothing of the patch is in the clone, not even the part that would apply.
+    expect(git(join(home, "work"), "status", "--porcelain")).toBe("");
+    expect(f.out.join("")).toContain("patch-conflict");
+  });
+
+  it("still crashes on a patch git cannot read", async () => {
+    await store.put(INPUT_KEY("implementer"), JSON.stringify(input()));
+    await store.put(`${PREFIX("implementer")}/earlier.diff`, "not a patch\n");
+    const f = fake();
+    expect(await runBuild(["implementer", "--input", INPUT_KEY("implementer"), "--patch", `${PREFIX("implementer")}/earlier.diff`], f.deps)).toBe(BUILD_EXIT.error);
+    expect(await store.exists(`${PREFIX("implementer")}/outcome.json`)).toBe(false);
+  });
+
   it("refuses --patch for the test author with exit 2, before cloning", async () => {
     await store.put(INPUT_KEY("test-author"), JSON.stringify(input()));
     await store.put(`${PREFIX("implementer")}/patch.diff`, "");
@@ -776,3 +821,66 @@ describe("factory-build: a task built already (add-contract-tasks)", () => {
   });
 });
 
+describe("factory-build: a returned task (add-test-defect-route)", () => {
+  const RETURNED = { evidence: "Check `unit` failed (exit 1).", notes: "word.test.ts: the mock has no base URL.", patch: `diff --git a/${SOURCE} b/${SOURCE}\n+export const words = 1;\n` };
+  const act = (worktree: string) => {
+    write(worktree, TEST, "// corrected\n");
+  };
+
+  it("puts what the task came back with in the test author's prompt, fenced", async () => {
+    const result = await build("test-author", { act }, input({ returned: RETURNED, evidence: { reason: "red", evidence: "Passes already." } }));
+
+    expect(result.err.join("")).toBe("");
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    const prompt = result.sessions[0]?.item.prompt ?? "";
+    expect(prompt).toMatch(/^## Your tests came back$/m);
+    for (const text of Object.values(RETURNED)) expect(prompt).toContain(text.trimEnd());
+    expect(prompt).toMatch(/^## Retry evidence$/m);
+  });
+
+  it("Scenario: Weakened test is refused", async () => {
+    // The gates are not asked to accept a task built already: factory/gates/test/run.test.ts has their refusal.
+    const result = await build("test-author", { act }, input({ returned: RETURNED }));
+    expect(result.gates[0]).toMatchObject({ mode: "red" });
+    expect(result.gates[0]).not.toHaveProperty("acceptBuilt");
+    expect(result.gates[0]).not.toHaveProperty("fixRound");
+  });
+
+  it("Scenario: Returned task with an empty patch may be built already", async () => {
+    const result = await build("test-author", { act }, input({ returned: { ...RETURNED, patch: "" } }));
+    expect(result.gates[0]).toMatchObject({ mode: "red", acceptBuilt: true });
+  });
+
+  it("keeps the fix-round form of the red gate in a fix round", async () => {
+    const result = await build("test-author", { act }, input({ returned: RETURNED, fixRound: true }));
+    expect(result.gates[0]).toMatchObject({ mode: "red", fixRound: true });
+    expect(result.gates[0]).not.toHaveProperty("acceptBuilt");
+  });
+
+  it("refuses a returned part with a key it does not know, or without one it needs", () => {
+    expect(BuildInput.safeParse({ ...input(), returned: RETURNED }).success).toBe(true);
+    expect(BuildInput.safeParse({ ...input(), returned: { ...RETURNED, messages: "" } }).success).toBe(false);
+    expect(BuildInput.safeParse({ ...input(), returned: { evidence: "x", notes: "" } }).success).toBe(false);
+  });
+});
+
+describe("factory-build: what a role returns is redacted (add-test-defect-route)", () => {
+  it("Scenario: Notes never hold the model credential", async () => {
+    const result = await build("implementer", {
+      gatesPass: false,
+      act: (worktree) => {
+        write(worktree, SOURCE, "export const words = 1;\n");
+      },
+      outcome: { summary: `Used ${TOKEN}.`, notes: `The key is ${TOKEN}, twice: ${TOKEN}` },
+    });
+
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    expect((await outcome("implementer")).roleResult).toEqual({ summary: "Used [redacted].", notes: "The key is [redacted], twice: [redacted]" });
+    expect(await store.get(`${PREFIX("implementer")}/outcome.json`)).not.toContain(TOKEN);
+  });
+
+  it("redacts nested values too", async () => {
+    await build("test-author", { outcome: { tests: [{ file: TEST, scenario: TOKEN }], stubs: [`${TOKEN}.ts`], notes: "" } });
+    expect((await outcome("test-author")).roleResult).toEqual({ tests: [{ file: TEST, scenario: "[redacted]" }], stubs: ["[redacted].ts"], notes: "" });
+  });
+});

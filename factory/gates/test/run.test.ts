@@ -45,6 +45,30 @@ function checkOf(result: GatesResult, name: GatesResult["checks"][number]["name"
   return found;
 }
 
+/** The `red` worktree with the first scenario's test replaced; the second still fails on the stub's error. */
+async function redWith(first: string, imports = "describe, expect, it"): Promise<string> {
+  const dir = await worktree("red");
+  const test = [
+    `import { ${imports} } from "vitest";`,
+    'import { subtract } from "../src/subtract.ts";',
+    "",
+    "const LIMIT = 100;",
+    "const never = () => new Promise<void>(() => undefined);",
+    "",
+    first,
+    "",
+    'describe("subtract", () => {',
+    '  it("Scenario: Refuses non-finite numbers", () => {',
+    "    expect(() => subtract(1, Infinity)).toThrow(/finite/);",
+    "  });",
+    "});",
+    "",
+  ].join("\n");
+  await writeFile(join(dir, "app/demo/test/subtract.test.ts"), test);
+  return dir;
+}
+const SLOW = 'it("Scenario: Subtracts two numbers", never, LIMIT);';
+
 describe("runGates", { timeout: 120_000 }, () => {
   it("Scenario: Green gates pass on a finished task", async () => {
     const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "green", ...TARGET_GATES });
@@ -165,6 +189,14 @@ describe("runGates", { timeout: 120_000 }, () => {
     ]);
   });
 
+  it("Scenario: Weakened test is refused", async () => {
+    // factory-build asks for no `acceptBuilt` when a task came back with a patch (factory/worker/test/build.test.ts):
+    // corrected tests that all pass without that patch are then refused, by name.
+    const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "red", ...TARGET_GATES });
+    expect(result).toMatchObject({ mode: "red", passed: false });
+    for (const scenario of task.scenarios) expect(checkOf(result, "red").output).toContain(`Passes already, but must fail until the task is built: app/demo/test/subtract.test.ts > subtract Scenario: ${scenario}`);
+  });
+
   it("Scenario: Task built by an earlier task passes on the green gates", async () => {
     // The green overlay: every test of the task passes against code that is already there.
     const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "red", acceptBuilt: true, ...TARGET_GATES });
@@ -226,6 +258,44 @@ describe("runGates", { timeout: 120_000 }, () => {
     expect(checkOf(broken, "red").tests).toEqual([{ file: "app/demo/test/add.test.ts", name: "add Scenario: Adds two numbers", problem: "failed" }]);
     // A run outside a fix round carries no fixRound field.
     expect(await runGates({ worktree: await worktree("red"), changeId, task, mode: "red", ...TARGET_GATES })).not.toHaveProperty("fixRound");
+  });
+
+  it("Scenario: A test that only times out fails the red gate", async () => {
+    const result = await runGates({ worktree: await redWith(SLOW), changeId, task, mode: "red", acceptBuilt: true, ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result).toMatchObject({ mode: "red", passed: false });
+    expect(result.checks.filter((entry) => !entry.passed).map((entry) => entry.name)).toEqual(["red"]);
+    const red = checkOf(result, "red");
+    expect(red.tests).toEqual([{ file: "app/demo/test/subtract.test.ts", name: "Scenario: Subtracts two numbers", problem: "timeout" }]);
+    expect(red.output).toContain("app/demo/test/subtract.test.ts > Scenario: Subtracts two numbers");
+    expect(red.output).toContain("a timeout is not a failure of what the test checks");
+    expect(red.output).toContain("Test timed out in 100ms");
+  });
+
+  it("Scenario: A hook that times out fails the red gate", async () => {
+    const hook = 'describe("slow", () => {\n  beforeEach(never, LIMIT);\n  it("Scenario: Subtracts two numbers", () => {\n    expect(subtract(3, 1)).toBe(2);\n  });\n});';
+    const result = await runGates({ worktree: await redWith(hook, "beforeEach, describe, expect, it"), changeId, task, mode: "red", ...TARGET_GATES });
+    expect(result.passed).toBe(false);
+    const red = checkOf(result, "red");
+    expect(red.tests).toEqual([{ file: "app/demo/test/subtract.test.ts", name: "slow Scenario: Subtracts two numbers", problem: "timeout" }]);
+    expect(red.output).toContain("slow Scenario: Subtracts two numbers");
+    expect(red.output).toContain("Hook timed out in 100ms");
+  });
+
+  it("Scenario: A timeout beside a real failure passes the red gate", async () => {
+    const both = 'describe("slow", () => {\n  afterEach(never, LIMIT);\n  it("Scenario: Subtracts two numbers", () => {\n    expect(1 + 1).toBe(3);\n  });\n});';
+    const result = await runGates({ worktree: await redWith(both, "afterEach, describe, expect, it"), changeId, task, mode: "red", ...TARGET_GATES });
+    expect(result.checks.filter((entry) => !entry.passed)).toEqual([]);
+    expect(result).toMatchObject({ mode: "red", passed: true });
+  });
+
+  it("Scenario: Fix-round test that only times out fails the red gate", async () => {
+    const result = await runGates({ worktree: await redWith(SLOW), changeId, task, mode: "red", fixRound: true, ...TARGET_GATES });
+    expect(result).toMatchObject({ mode: "red", fixRound: true, passed: false });
+    const red = checkOf(result, "red");
+    expect(red.tests).toEqual([{ file: "app/demo/test/subtract.test.ts", name: "Scenario: Subtracts two numbers", problem: "timeout" }]);
+    expect(red.output).toContain("Scenario: Subtracts two numbers");
+    expect(red.output).toContain("timeout");
   });
 
   it("names the scenarios no test names in the red check", async () => {

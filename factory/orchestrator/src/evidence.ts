@@ -51,6 +51,27 @@ function validationIssues(evidence: string): ValidationIssue[] | undefined {
   return issues;
 }
 
+/** The most of a role's notes that another role's input or a comment holds, in UTF-8 bytes (add-test-defect-route, decision 13). */
+export const NOTES_LIMIT = 4 * 1024;
+/** The most of an implementer's patch that a prompt holds. */
+export const PATCH_LIMIT = 64 * 1024;
+
+/**
+ * The start of `text`, at most `limit` UTF-8 bytes, cut at a line end where that keeps at least half
+ * of them, with a last line that says it was cut. A text within the limit comes back as it is.
+ */
+export function cutStart(text: string, limit: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= limit) return text;
+  let end = limit;
+  const newline = bytes.lastIndexOf(0x0a, limit - 1);
+  if (newline + 1 >= limit / 2) end = newline + 1;
+  // Never end inside a multi-byte character.
+  else while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  const start = bytes.subarray(0, end).toString("utf8");
+  return `${start}${start.endsWith("\n") ? "" : "\n"}[cut: the first ${String(end)} of ${String(bytes.length)} bytes]`;
+}
+
 /** A backtick fence longer than any backtick run in the content, so the content cannot close it. */
 export function fence(content: string): string {
   const longest = Math.max(0, ...Array.from(content.matchAll(/`+/g), (match) => match[0].length));

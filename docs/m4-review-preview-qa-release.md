@@ -277,7 +277,7 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 
 Each change is archived when M4 exits, as in M3.5. Changes 2 and 3 can be built in either order after 1. Change 4 needs both.
 
-**M4.5** (proposed on 27 November 2026, settled on 14 December 2026 as one change, `add-release-checks`; since 21 December 2026 it has four and closes when all have shipped):
+**M4.5** (proposed on 27 November 2026, settled on 14 December 2026 as one change, `add-release-checks`; since 21 December 2026 it has four; **done on 23 December 2026**, when the last had shipped):
 - the e2e gate (Playwright tests in the build container against the local Vite build, and `app/e2e/` in the coverage gate): **after M5**, since its tests would cover a UI that is about to change
 - a deterministic template check before every deploy: **done in `add-release-checks`** (ADR 0018, amendment of 14 December 2026). It narrows the risk `vocab` accepted in its ADR 0006
 - auto-merge for `small` changes on an approving review and a clean QA report (brief section 8): **postponed** until QA's verdict has proved itself over several real features
@@ -288,9 +288,9 @@ Added from the exit run's findings, in the same change: a QA report names why it
 Added on 21 December 2026, after `vocab` #53 stopped in Build and in QA:
 - `add-qa-skip-check`: the worker plans the QA run, gives it out in batches, keeps what is settled and derives the verdict, and QA runs Opus 5.5 with $5.00 a session (section 5; ADR 0019, amendment of 21 December 2026)
 - `fix-qa-run-gaps`, after it, from what #53's QA run showed: the sign-in checks what it typed, only two failed sign-ins in a row escalate, the explorer is told what to do with a state too brief to see and with a word its data lacks, and its turn cap is 150 (section 5; ADR 0019, second amendment of 21 December 2026)
-- `add-test-defect-route`, last: a failed green gate caused by the task's own test goes back to its test author
+- `add-test-defect-route`, last: a failed green gate caused by the task's own test goes back to its test author, at most twice per task, and the last patch is then checked on the corrected tests with no new session (ADR 0017, amendment of 21 December 2026)
 
-M6 comes after M4.5, before M5.
+All four are deployed and archived; the last was proven on `vocab` #58 (its `design.md`, "Proof run"). M6 is next, before M5.
 
 Not M4.5: a stage environment (owner, 27 November 2026: not now).
 

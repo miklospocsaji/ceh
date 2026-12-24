@@ -1,6 +1,6 @@
 # 0016 Resuming work items
 
-Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume); amended 2026-11-28 (resuming in and after Review) 2026-12-06 (resuming at and after the test deploy) and 2026-12-07 (resuming in and after QA)
+Status: accepted (2026-11-26; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 7, 9 and 12, and of 2026-11-22 after the stop spike; add-work-item-resume); amended 2026-11-28 (resuming in and after Review), 2026-12-06 (resuming at and after the test deploy), 2026-12-07 (resuming in and after QA), 2026-12-12 (at acceptance and in Release) and 2026-12-21 (a task sent back to its test author)
 
 ## Context
 
@@ -86,3 +86,7 @@ Consequences:
 - **An owner push in Release is reviewed first.** For a work item stopped in `releasing` whose pull request is open, Adopt reads the head (`pushedAfterAcceptance`, from a fresh clone). If it is neither the accepted commit nor that commit's archive commit, the work item enters Review instead.
 - **A merged pull request enters Release from any state** (decision 5 of `add-acceptance-release`), ahead of the review and QA fix-round exceptions. The `command` task starts the execution for a merge by hand, named `issue-<n>-release-<pr>`. `/resume` starts one too for a work item stopped after its merge, even on a closed issue, since a merge closes it.
 - **`released` and `rejected` are final.** Adopt ends with exit 4, and `/resume`, `/revise`, `/approve` and `/question` answer that the work item is done and that a new issue starts new work. `/abort` answers that nothing runs. A pull request closed unmerged makes the work item `rejected` from any state but `released`, and `stopped_in` records where it was.
+
+## Amendment 2026-12-21: a task sent back to its test author (add-test-defect-route)
+
+- A task that was back with its test author (ADR 0017, amendment of 2026-12-21) goes on where it stopped: with the test author, or with the check of the last patch if the corrected tests are committed. An escalated resume starts the count of returns again. A gates-only run takes no guidance: the `/resume` text waits for the next session of either role.

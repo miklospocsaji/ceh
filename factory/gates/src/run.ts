@@ -76,7 +76,8 @@ function namesScenario(name: string, scenarios: readonly string[]): boolean {
 /**
  * The red check: the task's tests exist and fail while they run, and nothing else fails. In its
  * fix-round form a test of the task may pass or fail; no test may fail to load and every other
- * test must still pass.
+ * test must still pass. In both forms a test of the task whose only failure is a timeout is
+ * refused: it says nothing about what the test checks (add-test-defect-route, decision 12).
  */
 function redCheck(files: VitestFile[] | null, scenarios: readonly string[], fixRound: boolean): GateCheck {
   const started = performance.now();
@@ -89,12 +90,15 @@ function redCheck(files: VitestFile[] | null, scenarios: readonly string[], fixR
   const passedNew: GateTest[] = fixRound ? [] : files.flatMap((file) =>
     file.tests.filter((test) => test.status === "passed" && isNew(test.name)).map((test) => ({ file: file.file, name: test.name, problem: "passed" as const })),
   );
-  const tests = [...loadErrors(files), ...passedNew, ...failedTests(files, isNew)];
+  const timedOut = files.flatMap((file) => file.tests.filter((test) => test.timedOut === true && isNew(test.name)).map((test) => ({ file: file.file, name: test.name, failure: test.failure ?? "" })));
+  const timeouts: GateTest[] = timedOut.map(({ file, name }) => ({ file, name, problem: "timeout" }));
+  const tests = [...loadErrors(files), ...passedNew, ...timeouts, ...failedTests(files, isNew)];
 
   const lines: string[] = [];
   for (const title of missing) lines.push(`No test names the scenario: ${title}`);
   for (const file of files) if (file.loadError !== undefined) lines.push(`Failed to load: ${file.file}\n${file.loadError}`);
   for (const test of passedNew) lines.push(`Passes already, but must fail until the task is built: ${test.file} > ${test.name}`);
+  for (const test of timedOut) lines.push(`Fails only by its timeout, and a timeout is not a failure of what the test checks: ${test.file} > ${test.name}\n${test.failure}`);
   for (const file of files) {
     for (const test of file.tests) {
       if (test.status === "failed" && !isNew(test.name)) lines.push(`Fails, but is not a test of this task: ${file.file} > ${test.name}\n${test.failure ?? ""}`);
@@ -138,10 +142,10 @@ export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
     // The unit run itself only has to produce a report: the red check judges its failures.
     results.push(commandCheck("unit", run, files !== null));
     const red = redCheck(files, task.scenarios, options.fixRound === true);
-    // Built already: the red check refused only because the task's tests pass. It refuses for four
+    // Built already: the red check refused only because the task's tests pass. It refuses for five
     // reasons: a scenario with no test, a file that does not load, a failing test outside the task,
-    // or a passing test of the task. Its `tests` list the passing tests of the task but never the
-    // failing ones, which red wants, so "no test of the task fails" comes from the run's exit code.
+    // a test of the task that only timed out, or a passing test of the task. Its `tests` list the
+    // passing and the timed-out tests of the task but never the others that fail, which red wants, so "no test of the task fails" comes from the run's exit code.
     // Once the red check refused, the run passed and no scenario misses a test, only the last
     // reason is left. Some conditions below follow from others; each is kept, and marked, so the
     // rule reads whole.
@@ -161,7 +165,7 @@ export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
       (red.tests ?? []).length > 0 &&
       // Redundant: follows from the refusal above with nothing missing.
       (red.tests ?? []).every((test) => test.problem === "passed");
-    // Redundant: with exit code 0 no flag can be a failed test or a load error.
+    // Redundant: with exit code 0 no flag can be a failed test, a timeout or a load error.
     if (builtAlready) {
       gateMode = "green";
       results.push({ ...red, passed: true, output: `Built already: every test of the task passes, and no test fails, so the green checks ran.\n${red.output ?? ""}`, tests: [] });
