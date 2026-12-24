@@ -116,10 +116,24 @@ export function localRunReply(command: Command, workItem: WorkItemRow): string {
   return `${quote(command)}\n\nThe work item \`${workItem.changeId}\` is a local run's: it has no execution to stop or start, so nothing was done. Local runs stop and go on with \`pnpm factory run --issue ${String(workItem.issueNumber)}\`.`;
 }
 
-/** `/resume` that started a new execution. */
-export function resumingReply(workItem: WorkItemRow, guided: boolean): string {
+/** Who approves a design, which the change's complexity decides. */
+const APPROVER = "the owner's approval for a `large` change, the design reviewer's for a `medium` one.";
+
+/**
+ * `/resume` that started a new execution. `design` is set when it enters Design for a design that was
+ * never checked (add-interim-contracts, decision 10): `unchecked`, or `flawed` when the build found a
+ * flaw in it, which skips its check.
+ */
+export function resumingReply(workItem: WorkItemRow, guided: boolean, design?: "unchecked" | "flawed"): string {
   const from = workItem.stoppedIn ?? workItem.state;
   const guidance = guided ? " The next role gets your text as guidance." : "";
+  if (design !== undefined) {
+    const why =
+      design === "flawed"
+        ? `the build found a flaw in its design, so the architect gets the flaw and revises the design. The new design's contracts are checked, and it needs a new approval: ${APPROVER}`
+        : `its design's contracts were never checked, so the factory checks them first. If the check fails, the architect revises the design, and the new one needs a new approval: ${APPROVER}`;
+    return `The work item \`${workItem.changeId}\` goes back to Design in a new execution: ${why}${guidance}`;
+  }
   return `The work item \`${workItem.changeId}\` resumes from \`${from}\` in a new execution.${guidance} Nothing already approved is asked for again, and no finished task is built again.`;
 }
 

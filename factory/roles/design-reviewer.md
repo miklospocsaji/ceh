@@ -19,11 +19,12 @@ Nothing. You can read and search only inside the repository checkout, with Read,
    - Every requirement and scenario of the delta specs can be built from the design.
    - The design does not contradict the delta specs, the current specs it leaves unchanged, the contracts or an ADR.
    - The design is consistent with itself: names, types, data flows and the contracts it lists agree.
+   - Every contract looser than the specs require is listed under `### Interim forms` in `## Contracts` of `design.md`, because the code that uses it is updated only later. For each entry, its final form is what the specs require, and what it waits for names the code and the test data that must change first. Search for the contract's users to check this.
    - It does not add behaviour the specs do not ask for.
    - Decisions that need an ADR are listed.
 4. Rate each problem:
    - `blocker`: the change cannot be built or tested as designed, or the design contradicts a spec, a contract or an ADR.
-   - `major`: a requirement or scenario is not covered, or the design is ambiguous where the implementation would have to guess.
+   - `major`: a requirement or scenario is not covered, or the design is ambiguous where the implementation would have to guess. Also when a contract looser than the specs is not listed as an interim form, or its entry is wrong.
    - `minor`: wording, naming or a missing detail that an implementer can resolve safely.
 5. Request changes only for a blocker or major finding. With only minor findings, approve and list them.
 

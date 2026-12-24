@@ -44,7 +44,7 @@ Terms: an **interim form** is a contract as the design leaves it, looser than th
    | `final` | `WordEntry.translated` is `z.boolean()` |
    | `waitsFor` | `listWords` returns it, and the `WordEntry` data in `app/web/test/Trajectory*.test.tsx` holds it |
 
-   `design.md` has the same five columns as a table under `### Interim forms`. The handler compares the ids in the table's first column with the result's, and each `file` with the contract files the session changed or an earlier design commit of this change did. Results stored before this change have no `interimForms`, which reads as an empty list.
+   `design.md` has the same five columns as a table under `### Interim forms`. The handler compares the ids in the table's first column with the result's, and each `file` with the contract files the session changed or an earlier design commit of this change did. The changed files are read from git, and the stored result's `contracts` is set to them, since Adopt and the check rely on it. Results stored before this change have no `interimForms`, which reads as an empty list.
 
 3. **The plan names what each task finishes.** `PlanTask` gains `finishes`, a list of ids. `validatePlan` gets the latest accepted design's forms and applies the rules in "Plans finish every interim form". Ticked tasks are left out of the count, so a re-plan after a design flaw needs only the current design's forms. A finishing task is an ordinary task with scenarios of its own, so its red gate has something to fail on.
 
@@ -53,36 +53,49 @@ Terms: an **interim form** is a contract as the design leaves it, looser than th
    2. The implementer writes the task's code and makes the field required, in the same patch.
    3. The green gate proves that every producer and all test data now fit.
 
+   Tests corrected after a `test-defect` may also pass at once in such a task, unlike in others (`acceptBuilt` stays on). Refusing them would escalate the task.
+
    If the test author's tests all pass at once, its tests are committed without the tick and the implementer runs. Otherwise the form would stay interim.
 
 5. **The write permission is per task, and the worker decides it.** `writableFor` gets the task's contract files beside its stubs, and returns the globs and a list of literal extra paths. The path guard and `diffCheck` allow a path that matches either, so the `!` exclusion stays as it is and the target schema's rule too.
    - Step computes the list from the ledger: the task's `finishes` in its plan attempt's result, joined with the forms in the design it was planned from. It writes them into `input.json` as `finishes`.
    - The build container uses that input for the guard and its own diff check. The worker's re-check computes the list again from the ledger, so a forged input or outcome opens nothing.
    - A form's `file` must be under the target's contracts path, be a plain relative path, and exist at the base commit.
+   - A patch that turns the contract file into a symlink is refused, by both diff checks: a later task could then change the contract through the file it points to.
 
 6. **The check runs in the build container as a new state, `CheckDesign`.**
-   - When an accepted design's session changed contracts, Design commits, pushes, writes the check's input, opens a check attempt and ends with a new exit code, `checkDesign: 25`. The state machine runs the build task with `build --change <id> --design`, then Design again.
+   - The check is needed when a succeeded architect attempt that changed contracts is newer than the last passed `design-check`. So a design that follows a failed check is checked even if it edits only `design.md`. After a passed check, a design whose contracts are the ones that check ran on needs none: the ledger holds the contracts' git tree of each design and check. Adopt uses the same rule.
+   - When the check is needed, Design commits, pushes, writes the check's input, opens a check attempt and ends with a new exit code, `checkDesign: 25`. The state machine runs the build task with `build --issue <n> --design`, then Design again. `$changeId` is not set before Plan in a new execution, so Design writes a pointer to the check's input, `work-items/design-checks/<issue>/next.json`, which the build task's role may read already.
+   - Rejected: Design as a token task like Plan, which could answer the change id. It would lose the retries after a crash.
+   - The architect's attempt is closed as succeeded only after the push, so a crash never leaves an accepted design that is not on the branch.
    - Design finds the open check attempt and records it. Passed: it goes on to the reviewer or the owner's approval. Failed: the gate output is the evidence for the architect's next attempt.
    - The check attempt has state `design`, role `design-check` and a store prefix `work-items/<change-id>/design/check/<n>`. The code that counts architect attempts by state today counts them by role instead. A failed check counts its architect attempt as used, which the count does already.
-   - `CheckDesign` exits 0 whenever it wrote an outcome, as `Build` does. A missing outcome runs the same check once more, then escalates.
+   - `CheckDesign` exits 0 whenever it wrote an outcome, as `Build` does. A crashed task is retried twice by the state machine, as `Build`'s is. If there is still no outcome, Design runs the same check once more, then escalates.
    - Rejected: a first step in `BuildTasks`. It needs no new state, but the owner would already have approved the design, and the planner would have planned from it.
    - Rejected: running it in the worker. The worker holds the App's key and the ledger, and must not run code an agent wrote (ADR 0011).
 
-7. **A third gate mode, `base`.** It runs typecheck, lint and the unit command, and wants all of them clean. `GatesResult` allows a missing `taskId` in this mode only. The worker keeps the same redaction and output limits.
+7. **A third gate mode, `base`.** It runs typecheck, lint and the unit command, and wants all of them clean, with one exception: a failing test named with exactly the scenario title of an unfinished task whose tests the factory has committed is tolerated, and named in the output. After a design flaw or a `/resume` with no task done, the branch can hold a task's committed tests without its code, which the architect can't fix. Design writes those titles into the check's input: none on a first design. Rejected: every scenario that no finished task covers. A MODIFIED requirement repeats scenarios that existing tests name, so a first design could break those tests and still pass. A failed check has the reason `base`, in `BuildOutcome` and in the ledger's type. `GatesResult` allows a missing `taskId` in this mode only. The worker keeps the same redaction and output limits.
 
 8. **A failure on the default branch itself looks the same.** If the target's own default branch is broken, the check fails for a reason the architect can't fix. The prompt tells it to say so in `openQuestions`, and the escalation quotes the output. Merges wait for the target's own check, so this is rare, and a second check of the base commit isn't worth its minutes on every design.
 
 9. **Test-author notes in the escalation.** `replay` already keeps the last failed test-author attempt. `escalateTask` reads its notes from `outcome.json`, as it does the implementer's, with the same limit. They come before the gate output, because that output can be long: #60's filled the comment.
 
-10. **`/resume` into Design.** Adopt picks `design` in place of `build` when all three hold: no task is done, the latest accepted architect result names contract files, and no passed `design-check` is newer than it. Design then sees an accepted design with contracts and no check, which is the same situation as after a commit, and runs the check.
+10. **`/resume` into Design.** Adopt picks `design` in place of `build` when all three hold: no task is done, an accepted architect result names contract files, and no passed `design-check` is newer than the latest such result. Design then sees an accepted design with contracts and no check, which is the same situation as after a commit, and runs the check.
+    - `resumeGuidance` skips `design-check` attempts, so the `/resume` text still reaches the next role.
     - This is what continues #60. Afterwards it also catches a crash between the design's commit and its check.
     - The alternative for #60 is a hand-made commit, or a new issue that pays for the proposal, design and plan again.
     - When the check passes, no approval opens, since that design was approved already. The planner runs again, which costs one session.
     - After a new design, the old plan's rows are replaced by the re-plan, as after a design flaw.
+    - A work item that stopped on a design flaw skips the check of its old design, which is known to be wrong: the architect gets the flaw, and the new design is checked.
+    - The `/resume` reply says that the design is checked first, and that a design that fails needs a new approval. Otherwise it would name `build` and promise that nothing approved is asked for again.
 
 11. **Prompts.** Five change: architect, design reviewer, planner, reviewer, and the task prompt of the two build roles. `implementer.md` and `test-author.md` say today that contracts are never theirs. They now say "except the contract file your task finishes, if your prompt names one". The architect's line "Keep existing exports working unless the specs require a breaking change" becomes the interim-form rule.
 
 12. **Local runs.** `run.ts` runs the check with the same Docker runner as a build, for `--until design` too.
+
+13. **A failed check keeps a revision open.** Design ends for the check and starts again, and today a succeeded architect attempt after the `/revise` ends the revision. A failed check would then drop the owner's feedback and `whatChanged`, and count attempts from before the `/revise`. So `revisionRun` treats a `/revise` as answered only by an architect attempt whose design passed its check, or needed none.
+
+14. **Readers of design attempts select by role.** `approval.ts` takes the last succeeded attempt in state `design` for the summary, which would now be the check.
 
 ## Decisions that need an ADR
 

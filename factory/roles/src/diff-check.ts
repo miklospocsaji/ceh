@@ -6,6 +6,10 @@
  * Git-ignored files never appear, so caches under `node_modules/` pass. In the build container
  * this is fast feedback; the worker's re-check of the patch is the boundary (add-build-loop).
  *
+ * No role may leave anything but a regular file where it changed a path (add-interim-contracts,
+ * decision 5): through a symlink in place of a contract, a later task could change the contract by
+ * writing the file it points to. The check names such a path as outside.
+ *
  * No role may leave a file over MAX_FILE_BYTES, wherever it is: the check names it as outside and
  * the patch leaves it out (add-build-loop, "Oversized files are never writable"). A process that
  * aborts in the build container could leave a core dump of gigabytes, and `git diff --binary`
@@ -15,6 +19,7 @@ import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { WritablePaths } from "./config.ts";
 import { isWritable } from "./guard.ts";
 
 const run = promisify(execFile);
@@ -22,9 +27,12 @@ const MAX_BUFFER = 256 * 1024 * 1024;
 /** The largest file a role may leave in the worktree: 10 MB. */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
+/** Git's modes of a regular file, and of a deleted one. */
+const REGULAR_MODES: readonly string[] = ["100644", "100755", "000000"];
+
 export interface DiffCheckResult {
   passed: boolean;
-  /** Worktree-relative paths outside the role's globs, sorted. */
+  /** Worktree-relative paths outside the role's writable paths, oversized or not regular files, sorted. */
   outside: string[];
 }
 
@@ -32,21 +40,23 @@ interface Change {
   /** `A`, `M`, `D` or `T` (`--no-renames`), or `?` for an untracked file. */
   status: string;
   path: string;
+  /** Whether the path is a regular file now, or deleted: no symlink or git repository. */
+  regular: boolean;
 }
 
 /**
- * Checks the worktree against `baseCommit`. `writable` are the role's globs from `writableFor`.
+ * Checks the worktree against `baseCommit`. `writable` is what the role may write, from `writableFor`.
  * `newOnly` are the task's stubs: they are writable only as new files, so one that existed at
  * `baseCommit` and changed fails the check.
  */
-export async function diffCheck(worktree: string, baseCommit: string, writable: readonly string[], newOnly: readonly string[] = []): Promise<DiffCheckResult> {
+export async function diffCheck(worktree: string, baseCommit: string, writable: WritablePaths, newOnly: readonly string[] = []): Promise<DiffCheckResult> {
   const stubs = new Set(newOnly);
   const outside = new Set<string>();
   const found = await changes(worktree, baseCommit);
   const oversized = await oversizedPaths(worktree, found.map((change) => change.path));
-  for (const { status, path } of found) {
+  for (const { status, path, regular } of found) {
     const added = status === "A" || status === "?";
-    if (!isWritable(path, writable) || (stubs.has(path) && !added) || oversized.has(path)) outside.add(path);
+    if (!isWritable(path, writable) || !regular || (stubs.has(path) && !added) || oversized.has(path)) outside.add(path);
   }
   const sorted = [...outside].sort();
   return { passed: sorted.length === 0, outside: sorted };
@@ -79,11 +89,16 @@ async function oversizedPaths(worktree: string, paths: readonly string[]): Promi
 
 async function changes(worktree: string, baseCommit: string): Promise<Change[]> {
   await verifyCommit(worktree, baseCommit);
-  const diff = await git(worktree, ["diff", "--name-status", "-z", "--no-renames", baseCommit, "--"]);
+  const diff = await git(worktree, ["diff", "--raw", "-z", "--no-renames", baseCommit, "--"]);
   const fields = diff.split("\0").filter((field) => field !== "");
   const found: Change[] = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) found.push({ status: fields[i] ?? "", path: fields[i + 1] ?? "" });
-  for (const path of await untrackedFiles(worktree)) found.push({ status: "?", path });
+  // Entries are `:<old mode> <new mode> <old id> <new id> <status>`, then the path.
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode = "", , , status = ""] = (fields[i] ?? "").split(" ");
+    found.push({ status, path: fields[i + 1] ?? "", regular: REGULAR_MODES.includes(mode) });
+  }
+  // Git has no mode for an untracked file.
+  for (const path of await untrackedFiles(worktree)) found.push({ status: "?", path, regular: (await lstat(join(worktree, path))).isFile() });
   return found;
 }
 

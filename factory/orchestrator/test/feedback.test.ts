@@ -111,7 +111,7 @@ function proposalContext(runRole: RunRole): ProposalContext {
 }
 
 function designContext(runRole: RunRole): DesignContext {
-  return { ...base(), runRole, architect, designReviewer, repo: f.repo, home: f.home, committer: BOT };
+  return { ...base(), runRole, architect, designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT };
 }
 
 const replies = (): string[] => f.forge.comments.filter((c) => c.issueNumber === ISSUE.number).map((c) => c.body);

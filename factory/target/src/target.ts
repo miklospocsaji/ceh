@@ -306,7 +306,7 @@ export const TargetSchema = z
     unitTestPath: z.array(path).min(1),
     /** Where scenario coverage looks for tests when there is no Vitest report: every one of them. */
     coverageTestsDir: z.array(path).min(1),
-    /** The architect's path, which no build role may write. */
+    /** The architect's path, which no build role's globs may match; the implementer of a task that finishes an interim form may write that form's file (add-interim-contracts). */
     contracts: path,
     /** The writable globs per role name; a `!` glob excludes what it matches. */
     writable: z.record(z.string().regex(NAME, "must be a role name"), z.array(path).min(1)),

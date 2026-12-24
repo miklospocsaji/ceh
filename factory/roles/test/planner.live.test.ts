@@ -47,7 +47,7 @@ describe("live planner", () => {
     const problems = await validatePlan(plan, join(repo.root, CHANGE), tasksMd ?? "", undefined, {
       implementer: implementer.writable,
       testAuthor: testAuthor.writable,
-    });
+    }, { contracts: TARGET.contracts, forms: [] });
     expect(problems).toEqual([]);
     // validatePlan already requires every scenario; this names the fixture's two for the reader.
     expect(plan.tasks.flatMap((task) => task.scenarios).sort()).toEqual([...SCENARIOS].sort());

@@ -1,7 +1,7 @@
 /**
  * The `PreToolUse` guards on a role's file tools. The path guard, for Edit, Write and
  * NotebookEdit, denies any target that, resolved against the worktree with symlinks followed,
- * falls outside the role's writable globs (`isWritable`, shared with the diff check) or outside
+ * falls outside the role's writable paths (`isWritable`, shared with the diff check) or outside
  * the worktree. The read guard does the
  * same for Read, Grep and Glob against the worktree alone. Allowed calls are left to the SDK
  * permission rules.
@@ -10,19 +10,21 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { HookCallback, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import { minimatch } from "minimatch";
+import type { WritablePaths } from "./config.ts";
 
 export interface PathGuardOptions {
   /** The role name, used in the deny reason. */
   role: string;
   /** The work item's worktree; targets resolve against it. */
   worktree: string;
-  /** Globs relative to the worktree, from `writableFor`; a `!` glob excludes what it matches. */
-  writable: string[];
+  /** From `writableFor`. */
+  writable: WritablePaths;
 }
 
 export function createPathGuard(options: PathGuardOptions): HookCallback {
   const { role, worktree, writable } = options;
-  const allowed = writable.length > 0 ? writable.join(", ") : "none (read-only role)";
+  const paths = [...writable.globs, ...writable.files];
+  const allowed = paths.length > 0 ? paths.join(", ") : "none (read-only role)";
   const deny = (why: string): HookJSONOutput => denial(`role ${role}: ${why}. Writable paths: ${allowed}`);
 
   return async (input) => {
@@ -152,11 +154,12 @@ async function realTarget(path: string): Promise<string | undefined> {
 }
 
 /**
- * The one matcher for a role's writable globs, used by the path guard and the diff check: a
- * worktree-relative path is writable when it matches some glob and no `!` exclusion, whatever
- * their order.
+ * The one matcher for a role's writable paths, used by the path guard and the diff check: a
+ * worktree-relative path is writable when it is one of the literal files, or matches some glob and
+ * no `!` exclusion, whatever their order.
  */
-export function isWritable(path: string, globs: readonly string[]): boolean {
+export function isWritable(path: string, { globs, files }: WritablePaths): boolean {
+  if (files.includes(path)) return true;
   const matches = (glob: string): boolean => minimatch(path, glob, { dot: true });
   const excluded = globs.some((glob) => glob.startsWith("!") && matches(glob.slice(1)));
   return !excluded && globs.some((glob) => !glob.startsWith("!") && matches(glob));

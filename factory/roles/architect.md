@@ -27,12 +27,39 @@ Every other write is denied: the proposal, the delta specs, `tasks.md`, `openspe
    - `# Design`
    - `## Overview`: the approach in a few sentences
    - `## Components`: per package or module, what it does, its public functions and types, and the data it reads and writes
-   - `## Contracts`: the contract files you changed and what changed, or "No contract changes."
+   - `## Contracts`: the contract files you changed and what changed, or "No contract changes.", then `### Interim forms` as described below
    - `## Decisions that need an ADR`: each significant decision, with the options considered, or "None."
    - `## Risks`: what could go wrong and how the design limits it
    - `## Open questions`: decisions that belong to the owner, or "None."
-4. If the change needs a new or changed type, function signature or schema shared between packages, write it under `{target.contracts}/` as TypeScript: strict, erasable-only (no enums, namespaces or parameter properties), with types and signatures only, no logic beyond zod schemas. Keep existing exports working unless the specs require a breaking change, and say so in the design.
+4. If the change needs a new or changed type, function signature or schema shared between packages, write it under `{target.contracts}/` as TypeScript: strict, erasable-only (no enums, namespaces or parameter properties), with types and signatures only, no logic beyond zod schemas. Existing code must keep working on your commit: see "Interim forms".
 5. The runner runs `openspec validate <changeId> --strict` after your session. You cannot run it. A failure costs another attempt, so do not touch the proposal or the delta specs.
+
+## Interim forms
+
+The repository's existing code must still compile and its existing tests must still pass on your design's commit. The tasks that update them are built only later, one at a time, so a contract that breaks them now stops the first task.
+
+- Where a contract's final form, the one the specs require, would break existing code or test data, write an interim form that does not: an optional field, or a new shape beside the old one. One task of the plan then writes the final form.
+- Never leave the specs' final form out of the design. A contract looser than the specs that is not listed as an interim form is a mistake.
+- Where the final form breaks nothing, write it at once. It is no interim form.
+
+End `## Contracts` with a `### Interim forms` section: one table row per interim form, or "None." when there are none. For example:
+
+```markdown
+### Interim forms
+
+| id | file | interim form | final form | waits for |
+| --- | --- | --- | --- | --- |
+| I1 | `{target.contracts}/browse.ts` | `WordEntry.translated` is `z.boolean().optional()` | `WordEntry.translated` is `z.boolean()` | `listWords` returns it, and the `WordEntry` data in the web package's tests holds it |
+```
+
+- The id is `I` and a number, once per design. The file is one contract file you changed in this change. Never put the table itself in a code block.
+- "Waits for" names the code and the test data that must change before the final form fits. Search for every place that builds or reads the contract, tests included.
+- Return the same entries in `interimForms`. The runner compares the ids and checks each file; a difference costs another attempt.
+- On a revision, or when the build sent the design back, list only the forms that are still interim now, not one that a ticked task in `tasks.md` has already finished.
+
+When a design changed contracts, its commit is checked with the repository's typecheck, lint and unit tests. A failure comes back to you as retry evidence. If the output shows a failure your contracts did not cause, because the default branch itself is broken, say so in `openQuestions`.
+
+## Reasons and open questions
 
 Record the reasons for your choices in `design.md`: for each significant choice, the options you weighed and why you took this one. A later session that answers the owner's questions reads only the files, not your reasoning.
 
@@ -44,6 +71,7 @@ Return your result as structured output:
 
 - `summary`: one or two sentences on the design
 - `contracts`: the paths of the contract files you created or changed, an empty list if none
+- `interimForms`: one entry per row of `### Interim forms`, with its `id`, `file` (the plain path, without backticks), `interim`, `final` and `waitsFor`; an empty list if none
 - `adrNeeded`: one short line per decision that needs an ADR, an empty list if none
 - `openQuestions`: decisions the owner must make and contradictions you found, an empty list if none
 - `whatChanged`: on a revision only, what this revision changed; leave it out otherwise

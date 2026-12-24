@@ -153,7 +153,7 @@ describe("a test defect", { timeout: 120_000 }, () => {
       { result: { verdict: "approve", findings: [] } },
       planStep(),
     ]);
-    expect((await design({ ...ctx, runRole: roles.runRole, architect: await loadRole("architect", TARGET), designReviewer: await loadRole("design-reviewer", TARGET) }, await currentWorkItem(f))).kind).toBe("advance");
+    expect((await design({ ...ctx, store: f.store, cloneUrl: f.remote, runRole: roles.runRole, architect: await loadRole("architect", TARGET), designReviewer: await loadRole("design-reviewer", TARGET) }, await currentWorkItem(f))).kind).toBe("advance");
     expect((await plan({ ...ctx, runRole: roles.runRole, planner: await loadRole("planner", TARGET), planPaths: await planPaths() }, await currentWorkItem(f))).kind).toBe("advance");
 
     const again = builds.create([corrected("planned again"), CODE]);

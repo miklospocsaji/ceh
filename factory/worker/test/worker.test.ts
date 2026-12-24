@@ -946,6 +946,23 @@ describe("factory-worker design", { timeout: 60_000 }, () => {
     expect(w.calls.at(-1)?.item.worktree.startsWith(`${home}/`)).toBe(true);
   });
 
+  it("exits 25 for a design that changed contracts, then goes on once its check passed", async () => {
+    const w = worker();
+    await approvedItem(w, "medium");
+
+    const { code } = await w.run(design(), [{ ...ARCHITECT, files: { ...ARCHITECT.files, "../../../app/contracts/src/lookup.ts": "export type Lookup = string;\n" } }]);
+
+    expect(code).toBe(WORKER_EXIT.checkDesign);
+    expect(await stateOf()).toBe("design");
+    // The check's input is in the worker's store, and names the remote with no token.
+    const builds = fakeBuilds([{}]);
+    await builds.runBuild({ design: true, issueNumber: ISSUE.number });
+    expect(builds.checks[0]).toMatchObject({ cloneUrl: remote, baseCommit: git(remote, "rev-parse", `refs/heads/${CHANGE_ID}`) });
+
+    expect((await w.run(design(), [REVIEW_APPROVE])).code).toBe(WORKER_EXIT.ok);
+    expect(await stateOf()).toBe("plan");
+  });
+
   it("exits 3 when three designs are answered with changes-requested", async () => {
     const w = worker();
     await approvedItem(w, "medium");

@@ -4,6 +4,7 @@ import { loadRole, type PlanPaths, type Role } from "@ceh/factory-roles";
 import { beforeAll, describe, expect, it } from "vitest";
 import { approved, awaitApproval } from "../src/approval.ts";
 import { design } from "../src/design.ts";
+import { designWithChecks } from "./build-harness.ts";
 import { changeFileReader } from "../src/git.ts";
 import { MAX_PLAN_ATTEMPTS, plan, type PlanContext } from "../src/plan.ts";
 import { createFakeRoleRunner, type FakeStep } from "./fake-role-runner.ts";
@@ -149,7 +150,7 @@ describe("plan", { timeout: 30_000 }, () => {
     const designFake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [
       { files: { "design.md": "# Design\n\n## Overview\n\nRead vocab.db.\n" }, result: { summary: "Read vocab.db.", contracts: [], adrNeeded: [], openQuestions: [] } },
     ]);
-    const designed = await design({ db: f.db.pool, forge: f.forge, target: TARGET, runRole: designFake.runRole, architect, designReviewer, repo: f.repo, home: f.home, committer: BOT }, workItem);
+    const designed = await design({ db: f.db.pool, forge: f.forge, target: TARGET, runRole: designFake.runRole, architect, designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT }, workItem);
     if (designed.kind !== "advance") throw new Error("design did not advance");
     await awaitApproval({ db: f.db.pool, forge: f.forge, target: TARGET }, designed.workItem, "token", "design");
 
@@ -160,6 +161,38 @@ describe("plan", { timeout: 30_000 }, () => {
     const transition = await plan(planContext([PLAN_STEP]).ctx, (await findWorkItemByIssue(f.db.pool, REPOSITORY, ISSUE.number)) as WorkItemRow);
 
     expect(transition).toMatchObject({ kind: "advance", workItem: { state: "build" }, tasks: ["1.1", "1.2"] });
+  });
+
+  it("checks the plan against the interim forms of the latest design", async () => {
+    const workItem = await approvedWorkItem("medium");
+    const contract = "app/contracts/src/lookup.ts";
+    const form = (id: string) => ({ id, file: contract, interim: "`book` is optional", final: "`book` is required", waitsFor: "the importer returns it" });
+    const designed = (id: string): FakeStep => ({
+      files: {
+        "design.md": `# Design\n\n## Contracts\n\n### Interim forms\n\n| id | file | interim form | final form | waits for |\n| --- | --- | --- | --- | --- |\n| ${id} | ${contract} | a | b | c |\n`,
+        [`../../../${contract}`]: "export interface Lookup {\n  book?: string;\n}\n",
+      },
+      result: { summary: "Read vocab.db.", contracts: [contract], adrNeeded: [], openQuestions: [], interimForms: [form(id)] },
+    });
+    const designFake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [
+      designed("I1"),
+      { result: { verdict: "changes-requested", findings: [{ severity: "major", location: "design.md", summary: "Name it I2." }] } },
+      designed("I2"),
+      { result: { verdict: "approve", findings: [] } },
+    ]);
+    const [architect, designReviewer] = [await loadRole("architect", TARGET), await loadRole("design-reviewer", TARGET)];
+    const { transition: ready } = await designWithChecks(f, { db: f.db.pool, forge: f.forge, target: TARGET, runRole: designFake.runRole, architect, designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT }, workItem, [{}, {}]);
+    if (ready.kind !== "advance") throw new Error("design did not advance");
+
+    const [first, second] = PLAN.tasks;
+    const finishing = { tasks: [first, { ...second, files: ["app/domain/src/books.ts", contract], finishes: ["I2"] }] };
+    const { ctx, calls } = planContext([PLAN_STEP, { files: { "tasks.md": TASKS_MD }, result: finishing }]);
+    const transition = await plan(ctx, ready.workItem);
+
+    expect(transition).toMatchObject({ kind: "advance", tasks: ["1.1", "1.2"] });
+    expect(calls[1]?.evidence?.reason).toBe("invalid-result");
+    expect(calls[1]?.evidence?.evidence).toContain("I2");
+    expect(calls[1]?.evidence?.evidence).not.toContain("I1");
   });
 
   it("refuses a medium change that has not been through Design", async () => {

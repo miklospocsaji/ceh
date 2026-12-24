@@ -214,7 +214,8 @@ describe("the repository's roles", () => {
 });
 
 describe("writable globs", () => {
-  const IMPLEMENTER = ["app/*/src/**", "!app/contracts/**", "infra/app-stack.ts"];
+  const paths = (globs: string[], files: string[] = []) => ({ globs, files });
+  const IMPLEMENTER = paths(["app/*/src/**", "!app/contracts/**", "infra/app-stack.ts"]);
 
   it("a ! exclusion makes a path unwritable", () => {
     expect(isWritable("app/domain/src/import.ts", IMPLEMENTER)).toBe(true);
@@ -222,9 +223,9 @@ describe("writable globs", () => {
     expect(isWritable("app/contracts/src/index.ts", IMPLEMENTER)).toBe(false);
     expect(isWritable("app/domain/test/import.test.ts", IMPLEMENTER)).toBe(false);
     // Order does not matter: an exclusion listed first still excludes.
-    expect(isWritable("app/contracts/src/index.ts", ["!app/contracts/**", "app/*/src/**"])).toBe(false);
+    expect(isWritable("app/contracts/src/index.ts", paths(["!app/contracts/**", "app/*/src/**"]))).toBe(false);
     // Exclusions alone allow nothing.
-    expect(isWritable("app/domain/src/import.ts", ["!app/contracts/**"])).toBe(false);
+    expect(isWritable("app/domain/src/import.ts", paths(["!app/contracts/**"]))).toBe(false);
   });
 
   it("the path guard applies a ! exclusion", async () => {
@@ -256,18 +257,28 @@ describe("writable globs", () => {
     const testAuthor = { writable: ["app/*/test/**", "app/e2e/**", "{taskStubs}"] };
     const stubs = ["app/domain/src/import.ts", "app/domain/src/parse.ts"];
 
-    expect(writableFor(testAuthor, "add-sample", stubs)).toEqual(["app/*/test/**", "app/e2e/**", ...stubs]);
+    expect(writableFor(testAuthor, "add-sample", stubs)).toEqual(paths(["app/*/test/**", "app/e2e/**", ...stubs]));
     // No stubs: the placeholder is dropped, not left as a glob.
-    expect(writableFor(testAuthor, "add-sample", [])).toEqual(["app/*/test/**", "app/e2e/**"]);
-    expect(writableFor(testAuthor, "add-sample")).toEqual(["app/*/test/**", "app/e2e/**"]);
+    expect(writableFor(testAuthor, "add-sample", [])).toEqual(paths(["app/*/test/**", "app/e2e/**"]));
+    expect(writableFor(testAuthor, "add-sample")).toEqual(paths(["app/*/test/**", "app/e2e/**"]));
 
-    const globs = writableFor(testAuthor, "add-sample", stubs);
-    expect(isWritable("app/domain/src/import.ts", globs)).toBe(true);
-    expect(isWritable("app/domain/src/other.ts", globs)).toBe(false);
+    const writable = writableFor(testAuthor, "add-sample", stubs);
+    expect(isWritable("app/domain/src/import.ts", writable)).toBe(true);
+    expect(isWritable("app/domain/src/other.ts", writable)).toBe(false);
   });
 
   it("fills in {changeId} as before", () => {
-    expect(writableFor({ writable: ["openspec/changes/{changeId}/tasks.md"] }, "add-sample")).toEqual(["openspec/changes/add-sample/tasks.md"]);
+    expect(writableFor({ writable: ["openspec/changes/{changeId}/tasks.md"] }, "add-sample")).toEqual(paths(["openspec/changes/add-sample/tasks.md"]));
+  });
+
+  it("matches a task's contract files literally, whatever a ! glob excludes (add-interim-contracts)", () => {
+    const file = "app/contracts/src/[a]*.ts";
+    const writable = writableFor({ writable: IMPLEMENTER.globs }, "add-sample", [], [file]);
+    expect(writable).toEqual(paths(IMPLEMENTER.globs, [file]));
+    expect(isWritable(file, writable)).toBe(true);
+    for (const other of ["app/contracts/src/a.ts", "app/contracts/src/[a]b.ts", `${file}/x.ts`]) expect(isWritable(other, writable), other).toBe(false);
+    // The globs still count.
+    expect(isWritable("app/domain/src/import.ts", writable)).toBe(true);
   });
 });
 

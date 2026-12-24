@@ -11,6 +11,8 @@ import { loadRole, type Role } from "@ceh/factory-roles";
 import { afterEach, beforeAll, beforeEach } from "vitest";
 import { FsStore } from "../../worker/src/store.ts";
 import type { ArtifactStore } from "../src/build-io.ts";
+import { design, type DesignContext } from "../src/design.ts";
+import type { Transition } from "../src/handler.ts";
 import type { ReviewContext } from "../src/review.ts";
 import { step, type StepContext, type StepResult } from "../src/step.ts";
 import { createFakeBuildRunner, type FakeBuildRunner, type FakeBuildStep } from "./fake-build-runner.ts";
@@ -141,4 +143,15 @@ export async function buildTask(f: Fixture, h: Harness, taskId: string, limit = 
     await h.build.runBuild({ changeId: CHANGE_ID, taskId });
   }
   throw new Error(`task ${taskId} took more than ${String(limit)} steps`);
+}
+
+/** Design, with each check it asks for played on a fake build runner, until it moves the work item on; `runner` keeps the checks. */
+export async function designWithChecks(f: Fixture, ctx: DesignContext, item: WorkItemRow, checks: FakeBuildStep[]): Promise<{ transition: Transition; runner: FakeBuildRunner }> {
+  const runner = createFakeBuildRunner(ctx.store, checks);
+  let transition = await design(ctx, item);
+  while (transition.kind === "advance" && transition.route === "check-design") {
+    await runner.runBuild({ design: true, issueNumber: item.issueNumber });
+    transition = await design(ctx, await currentWorkItem(f));
+  }
+  return { transition, runner };
 }

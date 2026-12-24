@@ -11,14 +11,26 @@ export { changeFileReader, ensureWorktree, FACTORY_GIT_IDENTITY, factoryHome, wo
 export type { ChangeFileReaderOptions, GitIdentity } from "./git.ts";
 export { approveLocally, isRunUntil, localApprover, localReviser, RUN_UNTIL, runWorkItem } from "./run.ts";
 export type { LocalApproveContext, LocalApproveOutcome, RunContext, RunOutcome, RunRequest, RunUntil } from "./run.ts";
-export { BUILD_ROLES, buildGateMode, isContractTask, nextBuildKey, parseNextBuild, taskPrefix } from "./build-io.ts";
-export type { ArtifactStore, NextBuild, RunBuild } from "./build-io.ts";
+export {
+  BUILD_ROLES,
+  buildGateMode,
+  DESIGN_CHECK_ROLE,
+  designCheckPrefix,
+  isContractTask,
+  nextBuildKey,
+  nextDesignCheckKey,
+  parseNextBuild,
+  parseNextDesignCheck,
+  taskPrefix,
+} from "./build-io.ts";
+export type { ArtifactStore, BuildRequest, NextBuild, NextDesignCheck, RunBuild } from "./build-io.ts";
 export { assemblyKey, deployInputKey, deployNextKey, deployNumberOf, deployOutcomeKey, deployPrefix, deploysPrefix, synthOutcomeKey } from "./deploy-io.ts";
 export { qaAttemptPrefix, qaCheckKey, qaEvidenceKey, qaInputKey, qaLoginScreenshotKey, qaMessagesKey, qaNextKey, qaOutcomeKey, qaOutputPrefix, qaPrefix, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";
 export { checkQa, MAX_SCREENSHOT_BYTES, QA_TRAILER, qaEscalation, qaReopener, type CheckQaContext, type CheckQaOutcome } from "./check-qa.ts";
 export { MAX_QA_ATTEMPTS, MAX_QA_LOGINS, MAX_QA_ROUNDS, QA, QA_BATCH_SCENARIOS, QA_EXTRA_SESSIONS, QA_PROGRESS_EVENT, QA_ROLE, lastQaRun, recordQaHandover, startQa, type QaProgressEvent, type QaRun, type QaStore } from "./qa-run.ts";
 export { batchOf, packBatches, parseScenarios, planQa, type QaPlanOptions } from "./qa-plan.ts";
 export { advance, failedInARow, openChecks, qaRunReport, sessionLimit, type QaAdvance, type QaEscalationReason, type QaScreenshotProblem, type QaSession } from "./qa-progress.ts";
+export { grantedContractFiles } from "./interim-forms.ts";
 export { MAX_DESIGN_FLAWS, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, step } from "./step.ts";
 export type { StepContext, StepResult } from "./step.ts";
 export { openPr, type OpenPrContext } from "./open-pr.ts";
@@ -73,6 +85,7 @@ export type { Command, KnownVerb } from "./commands/parse.ts";
 export { commandFailedReply } from "./commands/replies.ts";
 export { design, MAX_DESIGN_ATTEMPTS } from "./design.ts";
 export type { DesignContext } from "./design.ts";
+export { designCheckDue } from "./design-check.ts";
 export { MAX_PLAN_ATTEMPTS, plan } from "./plan.ts";
 export type { PlanContext } from "./plan.ts";
 export { acquireTest, ACQUIRED_OUTPUT, freeTest, freeTestLocked, TEST_ENVIRONMENT } from "./test-environment.ts";

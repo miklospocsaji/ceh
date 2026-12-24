@@ -59,6 +59,7 @@ describe("readVitestReport", () => {
       expect(Array.isArray(result["assertionResults"])).toBe(true);
       for (const test of result["assertionResults"] as Record<string, unknown>[]) {
         expect(typeof test["fullName"]).toBe("string");
+        expect(typeof test["title"]).toBe("string");
         expect(typeof test["status"]).toBe("string");
         expect(Array.isArray(test["failureMessages"])).toBe(true);
       }
@@ -81,10 +82,10 @@ describe("readVitestReport", () => {
     ]);
   });
 
-  it("reads a passing test by its full name, describe titles included", () => {
+  it("reads a passing test by its full name, describe titles included, and its own title", () => {
     expect(file("passing.test.ts")).toEqual({
       file: "app/demo/test/passing.test.ts",
-      tests: [{ name: "report Scenario: Passes", status: "passed" }],
+      tests: [{ name: "report Scenario: Passes", title: "Scenario: Passes", status: "passed" }],
     });
   });
 
@@ -134,10 +135,10 @@ describe("readVitestReport", () => {
 
   it("reads a timeout that names what the test waited for", () => {
     const message = "Error: Test timed out in 5000ms while waiting for expect.poll().\nIf this is a long-running test, pass a timeout value as the last argument.\n    at a.test.ts:1:1";
-    const report = { testResults: [{ name: "/w/a.test.ts", status: "failed", assertionResults: [{ fullName: "a", status: "failed", failureMessages: [message] }] }] };
+    const report = { testResults: [{ name: "/w/a.test.ts", status: "failed", assertionResults: [{ fullName: "a", title: "a", status: "failed", failureMessages: [message] }] }] };
     expect(readVitestReport(report, "/w")[0]?.tests[0]?.timedOut).toBe(true);
     // A failed test with no message says nothing about a timeout.
-    const silent = { testResults: [{ name: "/w/a.test.ts", status: "failed", assertionResults: [{ fullName: "a", status: "failed", failureMessages: [] }] }] };
+    const silent = { testResults: [{ name: "/w/a.test.ts", status: "failed", assertionResults: [{ fullName: "a", title: "a", status: "failed", failureMessages: [] }] }] };
     expect(readVitestReport(silent, "/w")[0]?.tests[0]?.timedOut).toBeUndefined();
   });
 });

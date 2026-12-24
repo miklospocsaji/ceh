@@ -208,6 +208,57 @@ describe("the M3 session roles", () => {
     expect(prompt).toMatch(/its tests must pass at once/);
   });
 
+  it("Scenario: Architect is told to keep the branch green", async () => {
+    const { prompt } = await loadRole("architect", TARGET);
+    expect(prompt).toMatch(/existing code must still compile and its existing tests must still pass on your design's commit/);
+    expect(prompt).toMatch(/an optional field, or a new shape beside the old one/);
+    expect(prompt).toMatch(/[Nn]ever leave the specs' final form out of the design/);
+    expect(prompt).not.toContain("Keep existing exports working");
+    // The table in design.md and the same entries in the result.
+    expect(prompt).toContain("### Interim forms");
+    expect(prompt).toContain("| id | file | interim form | final form | waits for |");
+    expect(prompt).toContain("`interimForms`");
+    expect(prompt).toMatch(/only the forms that are still interim/);
+    // A failure it did not cause goes to the owner.
+    expect(prompt).toMatch(/typecheck, lint and unit tests/);
+    expect(prompt).toMatch(/your contracts did not cause.*`openQuestions`/);
+  });
+
+  it("Scenario: Reviewer is told to check the final forms", async () => {
+    const { prompt } = await loadRole("reviewer", TARGET);
+    expect(prompt).toMatch(/every interim form in `design\.md`.*has its final form at the head/);
+    expect(prompt).toMatch(/still in its interim form, or changed beyond its final form, is a finding.*for the task that finishes/);
+    // Such a file is no path the build roles may not write.
+    expect(prompt).toMatch(/the implementer: .*the contract file of an interim form/);
+  });
+
+  it("the build roles' prompts give a contract file to the implementer that finishes it only", async () => {
+    const implementer = (await loadRole("implementer", TARGET)).prompt;
+    expect(implementer).toContain("except the contract file your task finishes, if your prompt names one");
+    const testAuthor = (await loadRole("test-author", TARGET)).prompt;
+    expect(testAuthor).toContain("## If your task finishes an interim form");
+    expect(testAuthor).toMatch(/its file is never yours/);
+  });
+
+  it("Scenario: Design reviewer is told to check interim forms", async () => {
+    const { prompt } = await loadRole("design-reviewer", TARGET);
+    expect(prompt).toMatch(/contract looser than the specs require is listed under `### Interim forms`/);
+    expect(prompt).toMatch(/its final form is what the specs require/);
+    expect(prompt).toMatch(/names the code and the test data that must change first/);
+    const major = prompt.split("\n").find((line) => line.trim().startsWith("- `major`:")) ?? "";
+    expect(major).toMatch(/a contract looser than the specs is not listed as an interim form, or its entry is wrong/);
+  });
+
+  it("Scenario: Planner is told to finish interim forms", async () => {
+    const { prompt } = await loadRole("planner", TARGET);
+    expect(prompt).toMatch(/Every interim form in `design.md`.*is finished by exactly one unticked task/);
+    expect(prompt).toMatch(/the first task by which everything the form waits for is in place/);
+    expect(prompt).toMatch(/Under that task in `tasks.md`, name the form's id and its final form/);
+    expect(prompt).toMatch(/existing test files whose data must change first/);
+    expect(prompt).toContain("- `finishes`:");
+    expect(prompt).not.toContain("contracts are the architect's, and");
+  });
+
   it("Scenario: Implementer is told to leave later tasks' scenarios alone", async () => {
     const { prompt } = await loadRole("implementer", TARGET);
     expect(prompt).toContain("Build only this task's scenarios");

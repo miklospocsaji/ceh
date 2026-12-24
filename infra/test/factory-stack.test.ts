@@ -795,6 +795,14 @@ describe("factory stack: state machine", () => {
     expect(definition).toContain(`\\"TimeoutSeconds\\":${String(REVIEW_TIMEOUT_SECONDS)}`);
   });
 
+  it("runs a design's check on the build task definition, by the issue number (add-interim-contracts)", () => {
+    const [, machine] = only("AWS::StepFunctions::StateMachine");
+    const text = JSON.stringify(machine["DefinitionString"]);
+    const check = text.slice(text.indexOf('\\"CheckDesign\\":{'), text.indexOf('\\"CheckDesignExit\\":{'));
+    expect(check).toContain("['build', '--issue', $string($issueNumber), '--design']");
+    expect(check).toContain(`\\"TaskDefinition\\":\\"${buildFamily()}\\"`);
+  });
+
   it("names the worker's task definition family, never a revision, so a paused execution survives a deploy", () => {
     // Exit run 2: an execution keeps the definition it started with, and a deploy that changes
     // the image deregisters the old revision, so a revision in the definition breaks Approved.

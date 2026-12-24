@@ -256,15 +256,24 @@ function fill(role: string, field: string, text: string, values: ReadonlyMap<str
   });
 }
 
+/** What a role may write in one work item, worktree-relative. A path that matches either is writable (`isWritable`). */
+export interface WritablePaths {
+  /** Globs; a `!` glob excludes what it matches from the others. */
+  globs: readonly string[];
+  /** Files compared literally, which no `!` glob excludes: the contracts a task finishes (add-interim-contracts, decision 5). */
+  files: readonly string[];
+}
+
 /**
- * The role's writable globs for one work item: `{changeId}` filled in, and the entry
+ * The role's writable paths for one work item: its globs with `{changeId}` filled in, and the entry
  * `{taskStubs}` replaced by the given files, each matched literally. With no stubs, the entry is
- * dropped.
+ * dropped. `contractFiles` are the contract files the task may write, for the implementer only.
  */
-export function writableFor(role: Pick<RoleConfig, "writable">, changeId: string, taskStubs: readonly string[] = []): string[] {
-  return role.writable.flatMap((glob) =>
+export function writableFor(role: Pick<RoleConfig, "writable">, changeId: string, taskStubs: readonly string[] = [], contractFiles: readonly string[] = []): WritablePaths {
+  const globs = role.writable.flatMap((glob) =>
     glob === TASK_STUBS ? taskStubs.map((file) => escape(file)) : [glob.replaceAll(CHANGE_ID, changeId)],
   );
+  return { globs, files: [...contractFiles] };
 }
 
 export function stripFrontmatter(text: string): string {

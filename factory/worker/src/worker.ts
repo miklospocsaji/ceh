@@ -22,6 +22,8 @@
  * - The states after Proposal (add-build-loop): `design`, `plan` (a waitForTaskToken task that
  *   resumes the execution with the change id and the unfinished task ids), `step --task <id>`,
  *   which prepares the task's next build in the artifact store, and `open-pr`. Each clones afresh.
+ *   `design` ends with exit 25 when the design's commit has to be checked in the build container
+ *   first (add-interim-contracts), and then runs again.
  * - Review (add-reviewer): `review`, a waitForTaskToken task like Plan, runs the reviewer on the
  *   change as built and resumes the execution with `{ exitCode, tasks }`: 0 to open the pull
  *   request, 14 with the reopened tasks for a fix round, 13 back to Design, 3 escalated. Adopt
@@ -30,7 +32,9 @@
  *   Functions and ECS clients, and `command --closed` stops a running work item whose issue was
  *   closed (exit 0 either way; a failed StopTask is logged). `intake --resume --execution <arn>` is
  *   Adopt, a waitForTaskToken task that resumes the execution with `{ exitCode, entry, changeId,
- *   tasks }`: exit 0 and the entry state, or exit 4 with nothing to resume.
+ *   tasks }`: exit 0 and the entry state, or exit 4 with nothing to resume. A work item stopped in
+ *   the build enters `design` when no task was done and its design was never checked
+ *   (add-interim-contracts).
  * - The test deploy (add-test-deploy): `acquire-test`, a waitForTaskToken task answered through
  *   the lock of the target's `test` environment; `prepare-test`, which force-pushes the reviewed
  *   change merged into the default branch to `test`; and `check-test`, which reads the synth and
@@ -269,8 +273,9 @@ async function runState(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | u
     case "design": {
       const workItem = await requireWorkItem(deps, issueNumber);
       const repo = await freshClone(deps);
-      const transition = await design({ db, forge, target, runRole: deps.runRole, ...deps.roles, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) }, workItem);
+      const transition = await design({ db, forge, target, runRole: deps.runRole, ...deps.roles, store: deps.store, cloneUrl: deps.cloneUrl, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) }, workItem);
       const code = report(state, issueNumber, transition, deps);
+      if (transition.kind === "advance" && transition.route === "check-design") return WORKER_EXIT.checkDesign;
       return transition.kind === "advance" && transition.route === "owner-review" ? WORKER_EXIT.ownerDesignReview : code;
     }
     case "plan":

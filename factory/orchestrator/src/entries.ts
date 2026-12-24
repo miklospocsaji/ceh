@@ -1,7 +1,8 @@
 /**
  * The states a resumed execution enters (add-work-item-resume design, "Adopt"): Adopt answers one
  * of these words, and the state machine's entry Choice routes on it. A module of its own, so the
- * state machine definition stays free of the ledger.
+ * state machine definition stays free of the ledger. A work item stopped in the build enters `design`
+ * when no task was done and its design was never checked (add-interim-contracts).
  */
 export type Entry = "proposal" | "await-approval" | "approved" | "design" | "await-design" | "plan" | "build" | "review" | "acceptance" | "release";
 /**

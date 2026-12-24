@@ -2,9 +2,11 @@
  * add-work-item-resume tasks 1.6, 1.8 and 1.10: Adopt (`intake --resume`) and the entry states,
  * retry counts after an abort or a resume, and the `/resume` guidance reaching the next role. On
  * the work-item fixture (a temp remote, a FakeForge, the real ledger), with the command handler's
- * `/abort` and `/resume` against fake Step Functions and ECS clients.
+ * `/abort` and `/resume` against fake Step Functions and ECS clients. Then the resume of a design
+ * from before the design check (add-interim-contracts, decision 10).
  */
-import { createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, listComments, markTaskDone, openAttempt, setWorkItemState, type WorkItemRow } from "@ceh/factory-ledger";
+import { rmSync } from "node:fs";
+import { closeApproval, closeAttempt, createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, listComments, listTasks, markTaskDone, openAttempt, reopenTask, setAttemptClassification, setWorkItemState, type WorkItemRow } from "@ceh/factory-ledger";
 import { AttemptFailed, loadRole, type Role } from "@ceh/factory-roles";
 import { testTarget } from "@ceh/factory-target/testing";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -19,9 +21,9 @@ import { step } from "../src/step.ts";
 import { COMMANDS_INSTRUCTION } from "../src/summary.ts";
 import { buildTask, classified, CODE, codeFor, currentWorkItem, TEST_FILE, TESTS, testsFor, useBuildHarness } from "./build-harness.ts";
 import { EXECUTION, FakeEcsTasks, FakeExecutions, NEW_EXECUTION } from "./fake-executions.ts";
-import type { FakeBuildStep } from "./fake-build-runner.ts";
+import { createFakeBuildRunner, type FakeBuildStep } from "./fake-build-runner.ts";
 import { CHANGE_FILES, createFakeRoleRunner, type FakeStep } from "./fake-role-runner.ts";
-import { BOT, ISSUE, plannedWorkItem, planPaths, planStep, proposedWorkItem, useWorkItemFixture } from "./work-item-fixture.ts";
+import { BOT, CONTRACT, FINAL_CONTRACT, finishingWorkItem, ISSUE, NINE_TASKS, NINE_TASKS_MD, plannedWorkItem, planPaths, planStep, proposedWorkItem, uncheckedDesignWorkItem, useWorkItemFixture } from "./work-item-fixture.ts";
 
 const TARGET = testTarget();
 const f = useWorkItemFixture("resume");
@@ -151,7 +153,7 @@ describe("Adopt and the entry states", { timeout: 60_000 }, () => {
     const adoption = entered(await resume());
     expect(adoption).toMatchObject({ entry: "design", workItem: { state: "design" } });
     const fake = roleContext([DESIGN_STEP, APPROVE_REVIEW]);
-    const transition = await design({ ...base(), ...fake, architect: roles.architect, designReviewer: roles.designReviewer, repo: f.repo, home: f.home, committer: BOT }, adoption.workItem);
+    const transition = await design({ ...base(), ...fake, architect: roles.architect, designReviewer: roles.designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT }, adoption.workItem);
 
     expect(transition).toMatchObject({ kind: "advance", route: "plan", workItem: { state: "plan" } });
     expect(fake.calls.map((call) => call.role)).toEqual(["architect", "design-reviewer"]);
@@ -194,7 +196,7 @@ describe("Adopt and the entry states", { timeout: 60_000 }, () => {
     const workItem = await inTheCloud(await approvedWorkItem("medium"));
     // The owner aborts while the design reviewer's session runs.
     const first = roleContext([DESIGN_STEP, { ...APPROVE_REVIEW, during: abortNow }]);
-    const designCtx = { ...base(), architect: roles.architect, designReviewer: roles.designReviewer, repo: f.repo, home: f.home, committer: BOT };
+    const designCtx = { ...base(), architect: roles.architect, designReviewer: roles.designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT };
     await expect(design({ ...designCtx, ...first }, workItem)).rejects.toThrow();
     expect(await currentWorkItem(f)).toMatchObject({ state: "aborted", stoppedIn: "design-review" });
 
@@ -429,5 +431,191 @@ describe("resuming a return to the test author (add-test-defect-route)", { timeo
     const after = builds.create([PASSES]);
     expect((await run(after)).at(-1)?.kind).toBe("done");
     expect(runs(after)).toEqual(["implementer gates-only"]);
+  });
+});
+
+describe("resuming a built task that finishes a contract (add-interim-contracts)", { timeout: 120_000 }, () => {
+  it("goes on with the implementer, whose tests are committed already", async () => {
+    await inTheCloud(await finishingWorkItem(f));
+    const before = builds.create([{ files: { [TEST_FILE]: "// passes at once\n" }, built: true }]);
+    await step(before.ctx, await currentWorkItem(f), "1.1");
+    await before.build.runBuild({ changeId: (await currentWorkItem(f)).changeId, taskId: "1.1" });
+    await step(before.ctx, await currentWorkItem(f), "1.1");
+    await abortNow();
+
+    const adoption = entered(await resume("Keep it short"));
+    expect(adoption.workItem.state).toBe("build");
+    const after = builds.create([{ files: { ...CODE.files, [CONTRACT]: FINAL_CONTRACT } }]);
+    expect((await buildTask(f, after, "1.1")).at(-1)?.kind).toBe("done");
+    expect(after.build.calls.map((call) => call.next.role)).toEqual(["implementer"]);
+    expect(after.build.calls[0]?.input.ownerGuidance).toBe("Keep it short");
+  });
+});
+
+describe("resuming a design that was never checked (add-interim-contracts, decision 10)", { timeout: 120_000 }, () => {
+  const TYPE_ERROR = "app/web/test/Browse.test.tsx(3,7): error TS2741: Property 'translated' is missing.";
+  const IDS = NINE_TASKS.tasks.map((task) => task?.id);
+  const INTERIM = "export type Translated = boolean | undefined;\n";
+  const REVISED: FakeStep = {
+    files: { "design.md": "# Design\n\n## Contracts\n\n`Translated` may be undefined.\n", [`../../../${CONTRACT}`]: INTERIM },
+    result: { summary: "Browse words, step by step.", contracts: [], adrNeeded: [], openQuestions: [] },
+  };
+  const attemptsOf = async (role: string) => (await listAttempts(f.db.pool, (await currentWorkItem(f)).id)).filter((attempt) => attempt.role === role);
+  const adoptAgain = () => adopt(base(), { issueNumber: ISSUE.number, executionArn: NEW_EXECUTION });
+
+  /** Escalates the work item as its first task's test author fails its three attempts. */
+  async function escalateInBuild(): Promise<void> {
+    const red: FakeBuildStep = { ...TESTS, outcome: "failed", reason: "red", output: TYPE_ERROR };
+    expect((await buildTask(f, builds.create([red, red, red]), "1.1")).at(-1)).toMatchObject({ kind: "escalate", workItem: { state: "escalated", stoppedIn: "build" } });
+  }
+
+  /** One Design task of the cloud, with a home of its own. */
+  async function designOnce(steps: FakeStep[] = []) {
+    rmSync(f.home, { recursive: true, force: true });
+    const fake = roleContext(steps);
+    const transition = await design({ ...base(), ...fake, architect: roles.architect, designReviewer: roles.designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT }, await currentWorkItem(f));
+    return { transition, calls: fake.calls };
+  }
+  async function planOnce(steps: FakeStep[]) {
+    rmSync(f.home, { recursive: true, force: true });
+    const fake = roleContext(steps);
+    const transition = await plan({ ...base(), ...fake, planner: roles.planner, planPaths: await planPaths(), repo: f.repo, home: f.home, committer: BOT }, await currentWorkItem(f));
+    return { transition, calls: fake.calls };
+  }
+  const runCheck = (check: FakeBuildStep = {}) => createFakeBuildRunner(f.store, [check]).runBuild({ design: true, issueNumber: ISSUE.number });
+  const CHECK = { kind: "advance", route: "check-design", workItem: { state: "design" } };
+
+  it("Scenario: Resume sends an unchecked broken design to the architect", async () => {
+    await inTheCloud(await uncheckedDesignWorkItem(f));
+    await escalateInBuild();
+
+    const adoption = entered(await resume(GUIDANCE));
+
+    expect(adoption).toMatchObject({ entry: "design", tasks: [], workItem: { state: "design", executionArn: NEW_EXECUTION, stoppedIn: null } });
+    const first = await designOnce();
+    expect(first.transition).toMatchObject(CHECK);
+    expect(first.calls).toEqual([]);
+    await runCheck({ outcome: "failed", output: TYPE_ERROR });
+    const revised = await designOnce([REVISED]);
+    expect(revised.calls.map((call) => call.role)).toEqual(["architect"]);
+    expect(revised.calls[0]?.evidence?.evidence).toContain(TYPE_ERROR);
+    expect(revised.calls[0]?.item.ownerGuidance).toEqual({ text: GUIDANCE });
+    // Only the three attempts from before the resume.
+    expect(await attemptsOf("test-author")).toHaveLength(3);
+  });
+
+  it("Scenario: Resume with a sound unchecked design goes on", async () => {
+    const workItem = await inTheCloud(await uncheckedDesignWorkItem(f));
+    const oldPlan = (await listTasks(f.db.pool, workItem.id))[0]?.planAttemptId;
+    await escalateInBuild();
+    entered(await resume(GUIDANCE));
+
+    expect((await designOnce()).transition).toMatchObject(CHECK);
+    await runCheck();
+    const checked = await designOnce();
+
+    expect(checked.transition).toMatchObject({ kind: "advance", route: "plan", workItem: { state: "plan" } });
+    expect(checked.calls).toEqual([]);
+    expect(await attemptsOf("architect")).toHaveLength(1);
+    expect((await f.db.pool.query("SELECT outcome FROM approvals WHERE kind = 'design'")).rows).toEqual([{ outcome: "approved" }]);
+
+    // The planner gets the text, and its plan replaces the old one's rows.
+    const planned = await planOnce([planStep(NINE_TASKS_MD, NINE_TASKS)]);
+    expect(planned.calls[0]?.item.ownerGuidance).toEqual({ text: GUIDANCE });
+    expect(planned.transition).toMatchObject({ kind: "advance", workItem: { state: "build" }, tasks: IDS });
+    const { rows } = await f.db.pool.query<{ status: string; old: boolean; n: number }>("SELECT status, plan_attempt_id = $2 AS old, count(*)::int AS n FROM tasks WHERE work_item_id = $1 GROUP BY 1, 2 ORDER BY 1", [workItem.id, oldPlan]);
+    expect(rows).toEqual([
+      { status: "pending", old: false, n: 9 },
+      { status: "superseded", old: true, n: 9 },
+    ]);
+  });
+
+  it("Scenario: Revised design asks for approval again", async () => {
+    const workItem = await inTheCloud(await uncheckedDesignWorkItem(f));
+    await escalateInBuild();
+    entered(await resume(GUIDANCE));
+    await designOnce();
+    await runCheck({ outcome: "failed", output: TYPE_ERROR });
+    expect((await designOnce([REVISED])).transition).toMatchObject(CHECK);
+    await runCheck();
+
+    const { transition } = await designOnce();
+
+    expect(transition).toMatchObject({ kind: "advance", route: "owner-review", workItem: { state: "awaiting-design-approval" } });
+    await awaitApproval(base(), await currentWorkItem(f), "token-2", "design");
+    expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ kind: "design" });
+    await expect(planOnce([])).rejects.toThrow("still has an open design approval");
+    await closeApproval(f.db.pool, workItem.id, TARGET.owner, "approved");
+    expect((await planOnce([planStep(NINE_TASKS_MD, NINE_TASKS)])).transition).toMatchObject({ kind: "advance", workItem: { state: "build" }, tasks: IDS });
+  });
+
+  it("sends an unchecked design with a pending design flaw to the architect, and checks only the new one", async () => {
+    const workItem = await inTheCloud(await uncheckedDesignWorkItem(f));
+    const FLAW = "The contract has no field for the book.";
+    const failed = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "build", role: "implementer", taskId: "1.1" });
+    await setAttemptClassification(f.db.pool, failed.id, { kind: "design-flaw", evidence: FLAW });
+    await closeAttempt(f.db.pool, failed.id, { outcome: "failed", failureReason: "green" });
+    await setWorkItemState(f.db.pool, workItem.id, "escalated", { from: "build" });
+
+    expect(entered(await resume(GUIDANCE))).toMatchObject({ entry: "design", workItem: { state: "design" } });
+    const revised = await designOnce([REVISED]);
+
+    expect(revised.calls.map((call) => call.role)).toEqual(["architect"]);
+    expect(revised.calls[0]?.evidence).toMatchObject({ reason: "design-flaw" });
+    expect(revised.calls[0]?.evidence?.evidence).toContain(FLAW);
+    expect(revised.calls[0]?.item.ownerGuidance).toEqual({ text: GUIDANCE });
+    // The one check is of the new design.
+    expect(revised.transition).toMatchObject(CHECK);
+    const checks = await attemptsOf("design-check");
+    expect(checks).toHaveLength(1);
+    expect(BigInt(checks[0]?.id ?? 0)).toBeGreaterThan(BigInt((await attemptsOf("architect")).at(-1)?.id ?? 0));
+    await runCheck();
+    expect((await designOnce()).transition).toMatchObject({ route: "owner-review", workItem: { state: "awaiting-design-approval" } });
+  });
+
+  it("Scenario: Resume with a finished task keeps building", async () => {
+    const workItem = await inTheCloud(await uncheckedDesignWorkItem(f));
+    await markTaskDone(f.db.pool, workItem.id, "1.1", "1".repeat(40));
+    await setWorkItemState(f.db.pool, workItem.id, "escalated", { from: "build" });
+
+    expect(entered(await resume())).toMatchObject({ entry: "build", tasks: IDS.slice(1), workItem: { state: "build" } });
+    expect(await attemptsOf("design-check")).toEqual([]);
+  });
+
+  it("keeps building when the only finished task was reopened by a review", async () => {
+    const workItem = await inTheCloud(await uncheckedDesignWorkItem(f));
+    await markTaskDone(f.db.pool, workItem.id, "1.1", "1".repeat(40));
+    const review = await openAttempt(f.db.pool, { workItemId: workItem.id, state: "review", role: "reviewer" });
+    await reopenTask(f.db.pool, workItem.id, "1.1", review.id);
+    await abortNow();
+
+    expect(entered(await resume())).toMatchObject({ entry: "build", tasks: IDS });
+  });
+
+  it("enters Design for one that was aborted in the build, too, and answers the same when Adopt repeats", async () => {
+    await inTheCloud(await uncheckedDesignWorkItem(f));
+    await abortNow();
+    const first = entered(await resume());
+
+    const again = entered(await adoptAgain());
+
+    expect(first).toMatchObject({ entry: "design", tasks: [], workItem: { state: "design" } });
+    expect(again).toEqual(first);
+  });
+
+  it("answers the same after an Adopt that crashed before it stored the work item", async () => {
+    await inTheCloud(await uncheckedDesignWorkItem(f));
+    await escalateInBuild();
+    executions.statuses.set(EXECUTION, "FAILED");
+    await owner("/resume");
+    await f.db.pool.query("ALTER TABLE work_items ADD CONSTRAINT crash CHECK (state <> 'design') NOT VALID");
+    try {
+      await expect(adoptAgain()).rejects.toThrow("crash");
+    } finally {
+      await f.db.pool.query("ALTER TABLE work_items DROP CONSTRAINT crash");
+    }
+    expect(await currentWorkItem(f)).toMatchObject({ state: "escalated", stoppedIn: "build", executionArn: EXECUTION });
+
+    expect(entered(await adoptAgain())).toMatchObject({ entry: "design", tasks: [], workItem: { state: "design" } });
   });
 });

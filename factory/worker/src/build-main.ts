@@ -1,5 +1,5 @@
 /**
- * `factory-build <role> --input <key>`: the build container's entry point in a target's build image, built on
+ * `factory-build <role> --input <key>`, and the other forms of build.ts: the build container's entry point in a target's build image, built on
  * the worker image (ADR 0010, ADR 0011), with its real dependencies.
  * - The store is the directory `FACTORY_STORE_DIR` (local runs mount it at `/store`), otherwise
  *   the bucket `FACTORY_STORE_BUCKET`, reached with the task role's credentials (`storeFromEnv`).

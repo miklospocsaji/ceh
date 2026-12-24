@@ -45,7 +45,7 @@ describe("live architect", () => {
     execFileSync(OPENSPEC, ["validate", CHANGE_ID, "--strict", "--no-interactive"], { cwd: repo.root, env: { ...process.env, OPENSPEC_TELEMETRY: "0" } });
 
     // Only design.md and contracts changed, and the result lists the contracts it touched.
-    const writable = [`${CHANGE}/design.md`, "app/contracts/src/**"];
+    const writable = { globs: [`${CHANGE}/design.md`, "app/contracts/src/**"], files: [] };
     const changed = repo.changedPaths();
     expect(changed.filter((path) => !isWritable(path, writable))).toEqual([]);
     const contracts = changed.filter((path) => path.startsWith("app/contracts/src/"));

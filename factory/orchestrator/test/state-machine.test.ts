@@ -142,6 +142,7 @@ const crashes: [string, TaskOutcome][] = [
 const INTAKE = ["intake", ...issue, "--execution", EXECUTION];
 const step = (task: string) => ["step", ...issue, "--task", task];
 const build = (task: string) => ["build", "--change", CHANGE_ID, "--task", task];
+const CHECK_DESIGN = ["build", ...issue, "--design"];
 /** Up to Approved, as every route after Proposal starts. */
 const UP_TO_APPROVED = [INTAKE, ["proposal", ...issue], ["await-approval", ...issue], ["approved", ...issue]];
 
@@ -423,6 +424,40 @@ describe("state machine definition", () => {
     expect(kinds(simulation).slice(4, 7)).toEqual(["design", "await-design-approval", "plan"]);
     const path = simulation.path;
     expect(path.slice(path.indexOf("AwaitDesignApproval"), path.indexOf("Plan") + 1)).toEqual(["AwaitDesignApproval", "DesignApprovalDecision", "Plan"]);
+  });
+
+  it("Scenario: Design check starts in a new execution", async () => {
+    // Plan has not run, so the execution knows the issue only.
+    const simulation = await run({ design: [{ exit: 25 }, { exit: 0 }] });
+
+    expect(simulation.status).toBe("SUCCEEDED");
+    expect(commands(simulation).slice(4, 8)).toEqual([["design", ...issue], CHECK_DESIGN, ["design", ...issue], ["plan", ...issue]]);
+    const check = simulation.tasks[5];
+    expect(check).toMatchObject({ state: "CheckDesign", resource: RUN_TASK_SYNC });
+    expect(check?.arguments["TaskDefinition"]).toBe("FactoryBuild");
+    expect(check?.arguments["Overrides"]).toEqual({ ContainerOverrides: [{ Name: "build", Command: CHECK_DESIGN }] });
+    expect(simulation.records.find((record) => record.state === "CheckDesign")?.variables).not.toHaveProperty("changeId");
+  });
+
+  it("checks each design again, before the owner is asked", async () => {
+    const simulation = await run({ design: [{ exit: 25 }, { exit: 25 }, { exit: 11 }] });
+
+    expect(kinds(simulation).slice(4, 10)).toEqual(["design", "build", "design", "build", "design", "await-design-approval"]);
+  });
+
+  it("retries a crashed design check twice, then goes back to Design, which records the missing outcome", async () => {
+    for (const [label, crash] of crashes) {
+      const simulation = await run({ design: [{ exit: 25 }, { exit: 1 }, { exit: 0 }], build: [crash, crash, crash] });
+
+      expect(simulation.status, label).toBe("SUCCEEDED");
+      expect(kinds(simulation).slice(4, 11), label).toEqual(["design", "build", "build", "build", "design", "design", "plan"]);
+      // Design's own retry starts from zero.
+      expect(simulation.waits, label).toEqual([30, 90, 30]);
+    }
+    const refused = await run({ design: [{ exit: 25 }, { exit: 3 }], build: [{ exit: 2 }] });
+    expect(kinds(refused).slice(4)).toEqual(["design", "build", "design"]);
+    expect(refused.waits).toEqual([]);
+    expect(refused.path.at(-1)).toBe("Escalated");
   });
 
   it("Scenario: Escalated proposal ends the execution", async () => {

@@ -29,6 +29,8 @@
  *     v                                                                  |
  *   Design <---------------------------------------------------+         |
  *     |  \                                                     |         |
+ *     |   +-- 25: contracts changed --> CheckDesign (the build |         |
+ *     |   |       task, on the design's commit) --> Design     |         |
  *     |   +-- 11: large --> AwaitDesignApproval                |         |
  *     |                       |                                |         |
  *     |                       v                                |         |
@@ -108,8 +110,12 @@
  * WaitInfra's 60 s have passed; 22 CheckTest or CheckQA: deploy again from PrepareTest after an
  * infrastructure failure, once WaitDeploy's 60 s have passed (add-test-deploy); 23 CheckQA: run the
  * QA task again on the next attempt's input (add-qa-explorer); 24 Merge: merge again once
- * WaitMerge's 60 s have passed (add-acceptance-release). CheckQA and Triage also answer 14, a fix
+ * WaitMerge's 60 s have passed (add-acceptance-release); 25 Design: check the design's commit, then
+ * Design again (add-interim-contracts). CheckQA and Triage also answer 14, a fix
  * round, as Review does.
+ *
+ * CheckDesign exits 0 whenever it wrote an outcome, passed or failed, as Build does: a crash is
+ * retried twice, then Design records the missing outcome, checks once more, and escalates on the next.
  *
  * SynthTest and DeployTest exit 0 whenever they wrote an outcome, as a build does: a crash or a
  * timeout (30 and 90 minutes) is retried twice, then CheckTest records the missing outcome as
@@ -130,7 +136,7 @@
  *                                       +-- proposal --------> Proposal
  *                                       +-- await-approval --> AwaitApproval
  *                                       +-- approved --------> Approved
- *                                       +-- design ----------> Design
+ *                                       +-- design ----------> Design (also from the build, for a design that was never checked)
  *                                       +-- await-design ----> AwaitDesignApproval
  *                                       +-- plan ------------> Plan
  *                                       +-- build -----------> BuildTasks, on Adopt's change id and tasks
@@ -143,8 +149,8 @@
  * `issue-<n>-release-<pr>`, whose Adopt answers `release`. A pull request closed unmerged has no
  * route: the `command` task stops the execution, as `/abort` does.
  *
- * Every state but Build, SynthTest, DeployTest, SynthProd, DeployProd and QA is a `factory-worker`
- * task; Build runs the build task definition, SynthTest and SynthProd the synth one, DeployTest and
+ * Every state but Build, CheckDesign, SynthTest, DeployTest, SynthProd, DeployProd and QA is a `factory-worker`
+ * task; Build and CheckDesign run the build task definition, SynthTest and SynthProd the synth one, DeployTest and
  * DeployProd the deployer's and QA the QA task's. States
  * pass only pointers: the issue number, the change id, task ids, exit codes and task tokens.
  * AwaitApproval, AwaitDesignApproval, Plan, Review, Adopt, AcquireTest, CheckQA, AwaitAcceptance,
@@ -492,8 +498,29 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
       ...workerState("Design", [quote("design"), quote("--issue"), ISSUE], [
         { exit: WORKER_EXIT.ok, next: "Plan" },
         { exit: WORKER_EXIT.ownerDesignReview, next: "AwaitDesignApproval" },
+        { exit: WORKER_EXIT.checkDesign, next: "CheckDesign" },
         { exit: WORKER_EXIT.escalated, next: "Escalated" },
       ]),
+      // By the issue number: a new execution has no change id before Plan (add-interim-contracts, decision 6).
+      CheckDesign: {
+        Type: "Task",
+        Resource: RUN_TASK_SYNC,
+        Arguments: runTask([quote("build"), quote("--issue"), ISSUE, quote("--design")], { task: build }),
+        Output: expr(`{ 'exitCode': $states.result.Containers[0].ExitCode }`),
+        Catch: [{ ErrorEquals: ["States.ALL"], Output: expr(`{ 'exitCode': ${FAILED_EXIT_CODE} }`), Next: "CheckDesignExit" }],
+        Next: "CheckDesignExit",
+      },
+      // As BuildExit: whatever the outcome, or with none after the retries, Design records it.
+      CheckDesignExit: {
+        Type: "Choice",
+        Choices: [
+          { Condition: expr(`${EXIT_CODE} = ${String(WORKER_EXIT.ok)} or ${EXIT_CODE} = ${String(WORKER_EXIT.invalid)}`), Assign: { tries: 0 }, Next: "Design" },
+          { Condition: expr(`$tries < ${String(RETRY_WAITS_SECONDS.length)}`), Assign: { tries: expr("$tries + 1") }, Next: "CheckDesignRetry" },
+        ],
+        Assign: { tries: 0 },
+        Default: "Design",
+      },
+      CheckDesignRetry: retryWait("tries", "CheckDesign"),
       AwaitDesignApproval: tokenState([quote("await-approval"), quote("--issue"), ISSUE, quote("--kind"), quote("design")], { Output: DECISION_OUTPUT, Next: "DesignApprovalDecision" }),
       DesignApprovalDecision: decisionChoice("Design", "Plan"),
       // Plan hands back the change id and the unfinished task ids, which an inline Map needs in its state.

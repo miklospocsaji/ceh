@@ -2,6 +2,8 @@
  * The local build runner (add-build-loop design, "Local runs"): `docker run --rm` of the target's
  * locally built build image, with the store directory mounted at `/store`. The build reads its role,
  * input and, for a gates-only run, patch from the task's `next.json`, passed as arguments.
+ * A design's check (add-interim-contracts) is started by its issue, as in the cloud, and gets no
+ * model credential, since it has no session.
  * `docker` gets only the variables it needs to run, and the model credential, which it passes on
  * by name: the token never appears on the command line, and nothing else of the factory's
  * (the ledger URL, GitHub tokens) reaches the container.
@@ -14,7 +16,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdir } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { promisify } from "node:util";
-import { nextBuildKey, parseNextBuild, type RunBuild } from "@ceh/factory-orchestrator";
+import { nextBuildKey, nextDesignCheckKey, parseNextBuild, parseNextDesignCheck, type RunBuild } from "@ceh/factory-orchestrator";
 import { checkKey, FsStore } from "@ceh/factory-worker/store";
 
 /** Runs a command and resolves when it exits 0; rejects otherwise. */
@@ -48,36 +50,35 @@ const defaultExec: Exec = async (file, args, options) => {
 export function dockerBuildRunner(options: DockerBuildOptions): RunBuild {
   const { storeDir, image, env, exec = defaultExec } = options;
   const store = new FsStore(storeDir);
-  return async ({ changeId, taskId }) => {
+  /** Runs the image on the attempt that `inputKey` belongs to; `credential` goes in by name. */
+  const runImage = async (inputKey: string, argv: readonly string[], credential: Record<string, string>): Promise<void> => {
+    checkKey(inputKey);
+    const attemptDir = join(storeDir, posix.dirname(inputKey));
+    await mkdir(attemptDir, { recursive: true });
+    await chmod(attemptDir, 0o777);
+
+    const dockerEnv: Record<string, string | undefined> = { ...credential };
+    for (const name of DOCKER_ENV) if (env[name] !== undefined) dockerEnv[name] = env[name];
+    const passed = Object.keys(credential).flatMap((name) => ["--env", name]);
+    await exec("docker", ["run", "--rm", "--volume", `${storeDir}:/store`, "--env", "FACTORY_STORE_DIR=/store", ...passed, image, ...argv], { env: dockerEnv });
+  };
+
+  return async (request) => {
+    if ("design" in request) {
+      const issue = String(request.issueNumber);
+      const key = nextDesignCheckKey(request.issueNumber);
+      if (!(await store.exists(key))) throw new Error(`issue #${issue} has no next design check (${key})`);
+      return runImage(parseNextDesignCheck(await store.get(key)).input, ["build", "--issue", issue, "--design"], {});
+    }
+    const { changeId, taskId } = request;
     const key = nextBuildKey(changeId, taskId);
     if (!(await store.exists(key))) throw new Error(`task ${taskId} of ${changeId} has no next build (${key})`);
     const next = parseNextBuild(await store.get(key));
     const token = env[MODEL_CREDENTIAL];
     if (token === undefined || token === "") throw new Error(`${MODEL_CREDENTIAL} is not set; add it to .env.local (ADR 0006)`);
 
-    checkKey(next.input);
     if (next.patch !== undefined) checkKey(next.patch);
-    const attemptDir = join(storeDir, posix.dirname(next.input));
-    await mkdir(attemptDir, { recursive: true });
-    await chmod(attemptDir, 0o777);
-
-    const dockerEnv: Record<string, string | undefined> = { [MODEL_CREDENTIAL]: token };
-    for (const name of DOCKER_ENV) if (env[name] !== undefined) dockerEnv[name] = env[name];
-    const args = [
-      "run",
-      "--rm",
-      "--volume",
-      `${storeDir}:/store`,
-      "--env",
-      "FACTORY_STORE_DIR=/store",
-      "--env",
-      MODEL_CREDENTIAL,
-      image,
-      next.role,
-      "--input",
-      next.input,
-      ...(next.mode === "gates-only" && next.patch !== undefined ? ["--patch", next.patch] : []),
-    ];
-    await exec("docker", args, { env: dockerEnv });
+    const argv = [next.role, "--input", next.input, ...(next.mode === "gates-only" && next.patch !== undefined ? ["--patch", next.patch] : [])];
+    await runImage(next.input, argv, { [MODEL_CREDENTIAL]: token });
   };
 }

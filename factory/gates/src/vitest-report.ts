@@ -2,9 +2,11 @@ import { relative, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 
-/** One test of a Vitest JSON report: its full name (with the `describe` titles) and how it ended. */
+/** One test of a Vitest JSON report: its full name (with the `describe` titles, joined by spaces) and how it ended. */
 export type VitestTest = {
   name: string;
+  /** Its own title, without the `describe` titles: the full name can't be split into them. */
+  title: string;
   status: "passed" | "failed" | "skipped";
   failure?: string;
   /** Set when it failed, and only because it or its hooks ran past their timeout. */
@@ -31,6 +33,7 @@ const Report = z.object({
       assertionResults: z.array(
         z.object({
           fullName: z.string(),
+          title: z.string(),
           status: z.string(),
           failureMessages: z.array(z.string()).nullish(),
         }),
@@ -59,7 +62,7 @@ function testStatus(status: string): VitestTest["status"] {
 export function readVitestReport(report: unknown, root: string): VitestFile[] {
   return Report.parse(report).testResults.map((result) => {
     const tests = result.assertionResults.map((assertion): VitestTest => {
-      const test: VitestTest = { name: assertion.fullName, status: testStatus(assertion.status) };
+      const test: VitestTest = { name: assertion.fullName, title: assertion.title, status: testStatus(assertion.status) };
       const messages = (assertion.failureMessages ?? []).map((message) => stripVTControlCharacters(message));
       const failure = messages.join("\n");
       if (test.status === "failed" && failure) test.failure = failure;

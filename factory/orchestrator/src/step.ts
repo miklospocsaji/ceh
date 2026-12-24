@@ -16,6 +16,10 @@
  * contracts', so only the test author builds it, its gates are green, and its passed attempt
  * commits the tests with the tick and finishes the task. Reopened, it starts with the test author.
  *
+ * A task that finishes an interim form of a contract (add-interim-contracts): its implementer may
+ * write that contract file, by the plan and the design in the ledger, and every build of it gets the
+ * forms. An implementer runs for it even when its tests all passed at once.
+ *
  * A return (add-test-defect-route): a green gate the classifier labels `test-defect` sends the task
  * back to its test author, from the branch head, with what failed, the implementer's notes and its
  * patch. Once its corrected tests pass the red gate and are committed, the gates run on the last
@@ -24,7 +28,8 @@
  * implementer. At most MAX_TEST_RETURNS per task; each starts both roles' attempts again, but not
  * the `infra` count or the one re-run. When the re-run after `flaky` fails in what failed before,
  * the classifier is told so, and a second `flaky` is recorded as `bug`. An escalation quotes the
- * last session's notes and says how often the task went back. `build-history.ts` has the counts.
+ * last session's notes and says how often the task went back; one on the test author's failed
+ * attempts quotes its last session's notes first. `build-history.ts` has the counts.
  *
  * Limits per task: MAX_TEST_AUTHOR_ATTEMPTS failed test author attempts, MAX_IMPLEMENTER_ATTEMPTS
  * implementer sessions and MAX_INFRA_FAILURES `infra` labels. Builds after `infra` and the
@@ -64,7 +69,7 @@ import {
   type WorkItemRow,
 } from "@ceh/factory-ledger";
 import { CodeReviewResult, QaRunReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
-import { AttemptFailed, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RanAgain, type RetryEvidence, type ReturnedTask, type Role, type RunRole } from "@ceh/factory-roles";
+import { AttemptFailed, isContractFile, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RanAgain, type RetryEvidence, type ReturnedTask, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { evidenceOf, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, MAX_TEST_RETURNS, repeatedFailures, replay, type History } from "./build-history.ts";
 import { isContractTask, nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
@@ -73,6 +78,7 @@ import { escalateWith } from "./escalation.ts";
 import { cutStart, fence, NOTES_LIMIT, PATCH_LIMIT } from "./evidence.ts";
 import { commitPaths, ensureWorktree, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
+import { grantedContractFiles, taskInterimForms } from "./interim-forms.ts";
 import { QA_ROLE, qaFindingsFor } from "./qa-run.ts";
 import { resumeGuidance, retriesSince, revisionGuidance } from "./resume.ts";
 
@@ -86,6 +92,9 @@ export const MAX_DESIGN_FLAWS = 2;
 
 /** How many repeated failures a label or a prompt lists. */
 const MAX_REPEATED = 20;
+
+/** Git's modes of a regular file, and of a deleted one. */
+const REGULAR_MODES: readonly string[] = ["100644", "100755", "000000"];
 
 const BUILD = "build";
 /** The trailer that ties a task commit to the build attempt it came from, so a repeated step finds it. */
@@ -216,25 +225,31 @@ async function record(ctx: StepContext, item: WorkItemRow, task: TaskRow, attemp
   const base = (await readInput(store, prefix)).baseCommit;
 
   // The worker's re-check of the patch is the boundary: the outcome's own diff check is not trusted.
-  const paths = await patchPaths(worktree, patch);
-  const stubs = role.writable.includes("{taskStubs}") ? await newFiles(worktree, base, task.files) : [];
-  const globs = writableFor(role, item.changeId, stubs);
+  const { paths, moved } = await patchPaths(worktree, patch);
+  const stubs = role.writable.includes("{taskStubs}") ? await newFiles(worktree, base, task.files.filter((file) => !isContractFile(file, ctx.target.contracts))) : [];
+  const forms = await taskInterimForms(db, task);
+  const contractFiles = await grantedContractFiles(role.name, forms, ctx.target.contracts, (file) => existsAt(worktree, base, file));
+  const writable = writableFor(role, item.changeId, stubs, contractFiles);
   const outside = [];
-  for (const path of paths) if (!isWritable(path, globs) || (stubs.includes(path) && (await existsAt(worktree, base, path)))) outside.push(path);
+  for (const path of paths) if (!isWritable(path, writable) || (stubs.includes(path) && (await existsAt(worktree, base, path)))) outside.push(path);
   const withGates = gates === undefined ? {} : { gates };
 
-  if (outside.length > 0) {
-    await setAttemptClassification(db, attempt.id, {
-      kind: "bug",
-      evidence: `The patch changes paths outside the ${role.name}'s writable paths, so nothing of it was committed: ${outside.sort().join(", ")}.`,
-    });
+  const irregular = outside.length > 0 || moved.length > 0 ? [] : await irregularPaths(worktree, base, patch, result.outcome === "passed");
+  if (outside.length > 0 || moved.length > 0 || irregular.length > 0) {
+    const problems = [
+      ...(outside.length === 0 ? [] : [`The patch changes paths outside the ${role.name}'s writable paths, so nothing of it was committed: ${outside.sort().join(", ")}.`]),
+      ...(moved.length === 0 ? [] : [`The patch renames or copies files, which the build container's patches never do, so nothing of it was committed: ${moved.join(", ")}.`]),
+      ...(irregular.length === 0 ? [] : [`The patch leaves a symlink or a git repository in place of a file, not a regular file, so nothing of it was committed: ${irregular.join(", ")}.`]),
+    ];
+    await setAttemptClassification(db, attempt.id, { kind: "bug", evidence: problems.join(" ") });
     await closeAttempt(db, attempt.id, { outcome: "failed", failureReason: "diff-check", ...withGates });
     return;
   }
 
   if (result.outcome === "passed") {
     // A contract task, or one an earlier task built (its test author's gates ran green), is done with its tests (add-contract-tasks).
-    const finishing = role === ctx.implementer || isContractTask(task) || gates?.mode === "green";
+    // Not one that finishes an interim form: only its implementer can write the contract (add-interim-contracts, decision 4).
+    const finishing = role === ctx.implementer || isContractTask(task) || (gates?.mode === "green" && forms.length === 0);
     const commit = await commitBuild(ctx, item, task, attempt, worktree, patch, paths, base, finishing);
     if (finishing) await markTaskDone(db, item.id, task.taskId, commit);
     await closeAttempt(db, attempt.id, { outcome: "succeeded", ...(result.roleResult === undefined ? {} : { result: result.roleResult }), ...withGates });
@@ -365,7 +380,7 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
   const contract = isContractTask(task);
   const h = await historyOf(ctx, item, task, fix);
   const label = h.last;
-  const escalate = (summary: string, evidence: string, reason: string) => escalateTask(ctx, item, h, summary, evidence, reason);
+  const escalate = (summary: string, evidence: string, reason: string, testFailure?: AttemptRow) => escalateTask(ctx, item, h, summary, evidence, reason, testFailure);
 
   if (label?.kind === "design-flaw") {
     if (item.designFlaws >= MAX_DESIGN_FLAWS) {
@@ -393,7 +408,7 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
   if (!h.tested || contract) {
     if (h.testFailures >= MAX_TEST_AUTHOR_ATTEMPTS) {
       const limit = limitMessage(ctx.testAuthor, h.testFailure?.failureReason ?? undefined);
-      return escalate(`Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`} Evidence from the last one:`, h.evidence?.evidence ?? "", "test-author attempts");
+      return escalate(`Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`}`, h.evidence?.evidence ?? "", "test-author attempts", h.testFailure);
     }
     const returned = h.returned === undefined ? undefined : await returnedTask(ctx.store, h.returned);
     return writeBuild(ctx, item, task, worktree, { role: ctx.testAuthor.name, mode: "session", evidence: h.evidence, afterWait, fix, ...(returned === undefined ? {} : { returned }) });
@@ -428,16 +443,19 @@ async function returnedTask(store: ArtifactStore, returned: NonNullable<History[
   };
 }
 
-/** The notes of an implementer session, from its `outcome.json`: the ledger keeps no result of a failed attempt. "" when it left none. */
-async function sessionNotes(store: ArtifactStore, session: AttemptRow): Promise<string> {
+/** The notes of a session, the implementer's by default, from its `outcome.json`: the ledger keeps no result of a failed attempt. "" when it left none. */
+async function sessionNotes(store: ArtifactStore, session: AttemptRow, schema: NotesSchema = ImplementationResult): Promise<string> {
   const key = `${session.storePrefix ?? ""}/outcome.json`;
   if (!(await store.exists(key))) return "";
   const outcome = BuildOutcome.safeParse(parseJson(await store.get(key)));
-  return outcome.success ? notesOf(outcome.data) : "";
+  return outcome.success ? notesOf(outcome.data, schema) : "";
 }
 
-function notesOf(outcome: BuildOutcome): string {
-  const result = ImplementationResult.safeParse(outcome.roleResult);
+/** The result schema of a build role. */
+type NotesSchema = typeof ImplementationResult | typeof TestResult;
+
+function notesOf(outcome: BuildOutcome, schema: NotesSchema = ImplementationResult): string {
+  const result = schema.safeParse(outcome.roleResult);
   return result.success ? result.data.notes : "";
 }
 
@@ -466,6 +484,7 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
   // A `/resume`'s text, or, for the first build of a task an acceptance revision reopened, the owner's `/revise` text.
   // A gates-only run has no session to read it: it waits for the next one (add-test-defect-route, decision 9).
   const guidance = request.mode === "gates-only" ? undefined : ((await resumeGuidance(db, item.id)) ?? (await revisionGuidance(db, item.id, task)));
+  const forms = await taskInterimForms(db, task);
   const covered = (await listTasks(db, item.id)).filter((row) => row.status === "done" || row.taskId === task.taskId).flatMap((row) => row.scenarios);
 
   const input = {
@@ -477,6 +496,7 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
     task: { id: task.taskId, title: task.title, dependsOn: task.dependsOn, files: task.files, scenarios: task.scenarios, tests: task.tests },
     ...(request.evidence === undefined ? {} : { evidence: request.evidence }),
     ...(request.returned === undefined ? {} : { returned: request.returned }),
+    ...(forms.length === 0 ? {} : { finishes: forms }),
     coveredSoFar: covered,
     ...(guidance === undefined ? {} : { ownerGuidance: guidance.text }),
     ...(request.fix === undefined
@@ -493,13 +513,18 @@ async function writeBuild(ctx: StepContext, item: WorkItemRow, task: TaskRow, wo
 /**
  * Escalates on a task: the summary and evidence, how often the task went back to its test author,
  * and the last implementer session's notes, so the owner sees the cause it named
- * (add-test-defect-route, decision 15). Without the notes when they can't be read.
+ * (add-test-defect-route, decision 15). With `testFailure`, the last of the test author's failed
+ * attempts that escalate the task, its notes come before the evidence, which can be long
+ * (add-interim-contracts, decision 9). Without the notes when they can't be read.
  */
-async function escalateTask(ctx: StepContext, item: WorkItemRow, h: History, summary: string, evidence: string, reason: string): Promise<StepResult> {
+async function escalateTask(ctx: StepContext, item: WorkItemRow, h: History, summary: string, evidence: string, reason: string, testFailure?: AttemptRow): Promise<StepResult> {
   const returns = Math.min(h.returns, MAX_TEST_RETURNS);
   const notes = h.lastSession === undefined ? "" : await sessionNotes(ctx.store, h.lastSession).catch(() => "");
+  const testNotes = testFailure === undefined ? "" : await sessionNotes(ctx.store, testFailure, TestResult).catch(() => "");
   const body = [
     `The factory escalated \`${item.changeId}\` to the owner. ${summary}`,
+    ...(testNotes.trim() === "" ? [] : ["The test author's notes, from its last session:", fence(cutStart(testNotes, NOTES_LIMIT))]),
+    ...(testFailure === undefined || evidence === "" ? [] : ["Evidence from its last attempt:"]),
     ...(evidence === "" ? [] : [fence(evidence)]),
     ...(returns === 0 ? [] : [`The task went back to its test author ${returns === 1 ? "once" : "twice"}, because its tests were found wrong.`]),
     ...(notes.trim() === "" ? [] : ["The implementer's notes, from its last session:", fence(cutStart(notes, NOTES_LIMIT))]),
@@ -527,16 +552,50 @@ async function syncWorktree(worktree: string, branch: string): Promise<void> {
   if (head !== remote) await git(worktree, "merge", "--quiet", "--ff-only", `refs/remotes/origin/${branch}`);
 }
 
-/** The paths a patch touches, read by git without applying it. */
-async function patchPaths(worktree: string, patch: string): Promise<string[]> {
+/**
+ * The paths a patch touches, read by git without applying it. Git lists only the new path of a
+ * rename or copy, so the reversed patch is listed too: it names the old one. `moved` holds the paths
+ * only one of the two names. The build container's patches have none (`--no-renames`), and git can
+ * also rename with no `rename from` header, so the patch's own lines are not searched for one.
+ */
+async function patchPaths(worktree: string, patch: string): Promise<{ paths: string[]; moved: string[] }> {
+  if (patch.trim() === "") return { paths: [], moved: [] };
+  return withPatchFile(patch, async (file) => {
+    const list = async (...options: string[]): Promise<string[]> => {
+      const { stdout } = await run("git", ["apply", ...options, "--numstat", "-z", file], { cwd: worktree, encoding: "utf8", maxBuffer: MAX_BUFFER });
+      // Entries are `added\tdeleted\tpath`, NUL-terminated and unquoted, one path each.
+      return stdout
+        .split("\0")
+        .filter((entry) => entry !== "")
+        .map((entry) => entry.split("\t").slice(2).join("\t"));
+    };
+    const after = await list();
+    const before = await list("--reverse");
+    const paths = [...new Set([...after, ...before])];
+    return { paths, moved: paths.filter((path) => !after.includes(path) || !before.includes(path)).sort() };
+  });
+}
+
+/**
+ * The paths a patch leaves as anything but a regular file, such as a symlink, sorted: git applies it
+ * to an index of its own, at its base commit, and says each mode. The worktree stays as it is. A
+ * failed build's patch that does not apply there has none; a passed one's throws.
+ */
+async function irregularPaths(worktree: string, base: string, patch: string, passed: boolean): Promise<string[]> {
   if (patch.trim() === "") return [];
   return withPatchFile(patch, async (file) => {
-    const listed = await run("git", ["apply", "--numstat", "-z", file], { cwd: worktree, encoding: "utf8", maxBuffer: MAX_BUFFER });
-    // Entries are `added\tdeleted\tpath`, NUL-terminated (`--no-renames`, so one path each).
-    return listed.stdout
-      .split("\0")
-      .filter((entry) => entry !== "")
-      .map((entry) => entry.split("\t").slice(2).join("\t"));
+    const options = { cwd: worktree, encoding: "utf8", maxBuffer: MAX_BUFFER, env: { ...process.env, GIT_INDEX_FILE: `${file}.index` } } as const;
+    await run("git", ["read-tree", base], options);
+    try {
+      await run("git", ["apply", "--cached", "--binary", file], options);
+    } catch (error) {
+      if (passed) throw error;
+      return [];
+    }
+    // Entries are `:<old mode> <new mode> <old id> <new id> <status>`, then the path, each NUL-terminated.
+    const { stdout } = await run("git", ["diff-index", "--cached", "--raw", "--no-renames", "-z", base], options);
+    const fields = stdout.split("\0");
+    return fields.filter((_, i) => i % 2 === 1 && !REGULAR_MODES.includes((fields[i - 1] ?? "").split(" ")[1] ?? "")).sort();
   });
 }
 

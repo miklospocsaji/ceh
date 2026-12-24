@@ -31,6 +31,8 @@ export const WORKER_EXIT = {
   qaRetry: 23,
   /** Merge: a check the target names is pending or missing; WaitMerge, then Merge again (add-acceptance-release). */
   mergeAfterWait: 24,
+  /** Design: the design changed contracts, and its check's input is written; run it, then Design again (add-interim-contracts). */
+  checkDesign: 25,
 } as const;
 
 /** Fixed codes, never environment values or an ECS message (design, "Worker states"). */

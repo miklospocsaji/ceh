@@ -1,6 +1,6 @@
 # 0014 Target configs
 
-Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files), 2026-12-14 (template lists) and 2026-12-21 (browser tests, time zone and fixtures)
+Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files), 2026-12-14 (template lists), 2026-12-21 (browser tests, time zone and fixtures) and 2026-12-24 (contracts a task finishes)
 
 ## Context
 
@@ -208,3 +208,13 @@ qa:
 - **`fixture` is optional:** the path of the fixture in the target's repository that a QA file is a copy of. The specs use the fixtures' names, so the prompt gives it beside the file. It is the plain path of one file, with no wildcard.
 - **`vocab` gets two files for rare lookups:** `kindle-rare-lookups.db`, made up, and `kindle-one-more-lookup.db`, which is `kindle-older.db` with one more lookup. `targets/vocab/qa-files/make.ts` writes both, and a test compares the committed files with what it writes.
 - **That script is the one piece of code in a target's folder.** Nothing in the factory runs it but the test, and the images leave it out, so they still hold no code of a target.
+
+## Amendment, 2026-12-24: contracts a task finishes
+
+A design may leave a contract in an interim form, which one task of the plan makes final (add-interim-contracts; ADR 0011, amendment of the same day). `target.yaml` does not change for it:
+
+- **The contracts path stays outside every build role's globs.** The loader still refuses a target whose globs match it, and `vocab`'s `!app/contracts/**` stays.
+- **The one exception comes per task, from the accepted plan,** never from `target.yaml`: the implementer of a task that finishes an interim form may write that form's contract file. The path is compared literally, beside the globs, so a `!` glob does not exclude it and no other contract opens with it.
+- A plan may list a contract file only in a task that finishes a form in it.
+
+An exception in `target.yaml` would hold for every task of every change, which is what the loader's rule prevents.

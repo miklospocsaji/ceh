@@ -15,7 +15,7 @@
 import { join } from "node:path";
 import { PlanResult } from "@ceh/factory-artifacts";
 import { closeAttempt, findOpenApproval, listAttempts, listTasks, openAttempt, setWorkItemState, storePlan, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
-import { AttemptFailed, limitMessage, validatePlan, type PlanPaths, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, validatePlan, type PlanDesign, type PlanPaths, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { changeFiles, changeFolder, currentSpecs, readComplexity, readIfExists } from "./change-files.ts";
 import { lastDesignFlawId } from "./design-flaw.ts";
@@ -23,6 +23,7 @@ import { escalateWith } from "./escalation.ts";
 import { renderEvidence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, type GitIdentity } from "./git.ts";
 import type { HandlerContext, Transition, WorkItemState } from "./handler.ts";
+import { latestInterimForms } from "./interim-forms.ts";
 import { counts, resumeGuidance, retriesSince } from "./resume.ts";
 
 /** Planner attempts per Plan, in total, before the work item escalates. */
@@ -65,6 +66,7 @@ export async function plan(ctx: PlanContext, item: WorkItemRow): Promise<Transit
 
   // tasks.md as it was before any session, so a re-plan keeps its ticked lines.
   const previous = await readIfExists(join(folder, "tasks.md"));
+  const design: PlanDesign = { contracts: ctx.target.contracts, forms: await latestInterimForms(db, item.id) };
   let used = previousAttempts.length;
   let evidence: RetryEvidence | undefined;
   while (used < MAX_PLAN_ATTEMPTS) {
@@ -96,7 +98,7 @@ export async function plan(ctx: PlanContext, item: WorkItemRow): Promise<Transit
       continue;
     }
 
-    const problems = await checkPlan(ctx, result, folder, previous);
+    const problems = await checkPlan(ctx, result, folder, previous, design);
     if (problems.length > 0) {
       await closeAttempt(db, attempt.id, { outcome: "failed", failureReason: "invalid-result" });
       evidence = { reason: "invalid-result", evidence: problems.join("\n") };
@@ -139,13 +141,13 @@ async function requireReady(ctx: PlanContext, item: WorkItemRow, folder: string)
   }
 }
 
-/** The plan's problems: its schema, then `validatePlan` against the change and the planner's tasks.md. */
-async function checkPlan(ctx: PlanContext, result: unknown, folder: string, previous: string | undefined): Promise<string[]> {
+/** The plan's problems: its schema, then `validatePlan` against the change, its design's interim forms and the planner's tasks.md. */
+async function checkPlan(ctx: PlanContext, result: unknown, folder: string, previous: string | undefined, design: PlanDesign): Promise<string[]> {
   const parsed = PlanResult.safeParse(result);
   if (!parsed.success) return parsed.error.issues.map((issue) => `tasks.json: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
   const tasksMd = await readIfExists(join(folder, "tasks.md"));
   if (tasksMd === undefined) return ["tasks.md is missing from the change folder"];
-  return validatePlan(parsed.data, folder, tasksMd, previous, ctx.planPaths);
+  return validatePlan(parsed.data, folder, tasksMd, previous, ctx.planPaths, design);
 }
 
 /** The work item's pending task ids, in plan order. */

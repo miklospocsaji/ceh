@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { nextBuildKey } from "@ceh/factory-orchestrator";
+import { nextBuildKey, nextDesignCheckKey } from "@ceh/factory-orchestrator";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FsStore } from "../../worker/src/store.ts";
 import { dockerBuildRunner, type Exec } from "../src/docker-build.ts";
@@ -103,6 +103,27 @@ describe("dockerBuildRunner", () => {
     const { exec, calls } = recordingExec();
 
     await expect(dockerBuildRunner({ storeDir: root, image: IMAGE, env: { CLAUDE_CODE_OAUTH_TOKEN: TOKEN }, exec })({ changeId: CHANGE_ID, taskId: "1.1" })).rejects.toThrow(/next/);
+    expect(calls).toEqual([]);
+  });
+
+  it("runs a design check by its issue, with no model credential, since it has no session (add-interim-contracts)", async () => {
+    const input = `work-items/${CHANGE_ID}/design/check/1/input.json`;
+    await store.put(input, "{}");
+    await store.put(nextDesignCheckKey(60), JSON.stringify({ input }));
+    const { exec, calls } = recordingExec();
+
+    await dockerBuildRunner({ storeDir: root, image: IMAGE, env: { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: TOKEN }, exec })({ design: true, issueNumber: 60 });
+
+    expect(calls).toEqual([
+      { file: "docker", args: ["run", "--rm", "--volume", `${root}:/store`, "--env", "FACTORY_STORE_DIR=/store", IMAGE, "build", "--issue", "60", "--design"], env: { PATH: "/usr/bin" } },
+    ]);
+    expect(statSync(join(root, dirname(input))).mode & 0o777).toBe(0o777);
+  });
+
+  it("refuses a design check that Design did not ask for", async () => {
+    const { exec, calls } = recordingExec();
+
+    await expect(dockerBuildRunner({ storeDir: root, image: IMAGE, env: {}, exec })({ design: true, issueNumber: 60 })).rejects.toThrow(/next/);
     expect(calls).toEqual([]);
   });
 

@@ -21,7 +21,7 @@ const FIXTURE = join(import.meta.dirname, "fixtures/add-lookup-counts");
  * What the roles read of `vocab`, copied from its `master` at eebbe67 (after the split, M3.25):
  * the target's files are no longer in this repository.
  */
-const VOCAB = join(import.meta.dirname, "fixtures/vocab");
+export const VOCAB = join(import.meta.dirname, "fixtures/vocab");
 export const OPENSPEC = join(REPO, "node_modules/.bin/openspec");
 
 export const CHANGE_ID = "add-lookup-counts";
@@ -62,7 +62,7 @@ export interface ChangeRepo {
   root: string;
   /** The files in the change folder, as a handler passes them to the role. */
   changeFiles(): PromptArtifact[];
-  /** The current `vocab-import` spec. */
+  /** The current specs of the affected capabilities. */
   specs(): PromptArtifact[];
   /** Paths changed since the fixture commit, committed or not, untracked included. */
   changedPaths(): string[];
@@ -91,6 +91,11 @@ export function makeChangeRepo(design: DesignFixture): ChangeRepo {
     writeFile(root, "app/contracts/src/index.ts", 'export type { Lookup } from "./lookup.ts";\n');
   }
 
+  return commitChangeRepo(root, CHANGE, ["openspec/specs/vocab-import/spec.md"]);
+}
+
+/** Commits everything in `root` to a new git repo, and reads the change folder `change` and the `specs` from it. */
+export function commitChangeRepo(root: string, change: string, specs: readonly string[]): ChangeRepo {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
   git("init", "--quiet", "--initial-branch=main");
   git("add", "--all");
@@ -101,14 +106,14 @@ export function makeChangeRepo(design: DesignFixture): ChangeRepo {
   return {
     root,
     changeFiles: () => {
-      const folder = join(root, CHANGE);
+      const folder = join(root, change);
       return readdirSync(folder, { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile())
         .map((entry) => relative(root, join(entry.parentPath, entry.name)))
         .sort()
         .map(read);
     },
-    specs: () => [read("openspec/specs/vocab-import/spec.md")],
+    specs: () => specs.map(read),
     changedPaths: () => {
       const tracked = git("diff", "--name-only", "-z", base).split("\0");
       const untracked = git("ls-files", "--others", "--exclude-standard", "-z").split("\0");

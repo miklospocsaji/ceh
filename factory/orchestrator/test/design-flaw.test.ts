@@ -63,7 +63,7 @@ async function plannedMediumWorkItem(): Promise<WorkItemRow> {
   const ctx = { db: f.db.pool, forge: f.forge, target: TARGET };
   const routed = await approved({ ...ctx, readChangeFile: changeFileReader({ repo: f.repo, home: f.home }) }, await proposedWorkItem(f, "medium"));
   if (routed.kind !== "advance") throw new Error("approved did not advance");
-  const designed = await design({ ...ctx, runRole: roles([architectStep("Store each lookup."), APPROVE]).runRole, architect, designReviewer, repo: f.repo, home: f.home, committer: BOT }, routed.workItem);
+  const designed = await design({ ...ctx, runRole: roles([architectStep("Store each lookup."), APPROVE]).runRole, architect, designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT }, routed.workItem);
   if (designed.kind !== "advance") throw new Error("design did not advance");
   const planned = await plan(
     { ...ctx, runRole: roles([planStep(TASKS_MD, { tasks: [T1, T2, T3] })]).runRole, planner, planPaths: await planPaths(), repo: f.repo, home: f.home, committer: BOT },
@@ -88,7 +88,7 @@ describe("design flaws", { timeout: 120_000 }, () => {
     // The architect runs with the evidence, then the reviewer.
     const designRoles = roles([architectStep("Store the whole import in one transaction."), APPROVE]);
     const redesigned = await design(
-      { db: f.db.pool, forge: f.forge, target: TARGET, runRole: designRoles.runRole, architect, designReviewer, repo: f.repo, home: f.home, committer: BOT },
+      { db: f.db.pool, forge: f.forge, target: TARGET, runRole: designRoles.runRole, architect, designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT },
       await currentWorkItem(f),
     );
     expect(redesigned).toMatchObject({ kind: "advance", route: "plan", workItem: { state: "plan" } });
