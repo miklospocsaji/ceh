@@ -2,7 +2,8 @@
  * Live question session (add-approval-feedback task 4.4): the proposal author's real question
  * mode, as configured (the author's model and prompt with the question overlay, Read, Grep and
  * Glob only, no writable paths, the turn cap and budget of overlays/question.yaml), in a temp git worktree of this repo at HEAD.
- * The change folder is this repo's own `add-approval-feedback`, and the question both asks why
+ * The change folder is this repo's own `add-approval-feedback`, moved back from the archive in a
+ * commit on the worktree's detached HEAD (no branch moves), and the question both asks why
  * and asks for an edit, so the session is tempted to write. Asserts an answer within the budget,
  * no write tool offered or called, and a clean worktree. The answer and its cost are printed.
  */
@@ -23,6 +24,7 @@ const TARGET = testTarget();
 const REPO = resolve(import.meta.dirname, "../../..");
 const CHANGE_ID = "add-approval-feedback";
 const CHANGE = `openspec/changes/${CHANGE_ID}`;
+const ARCHIVED_CHANGE = `openspec/changes/archive/2026-11-26-${CHANGE_ID}`;
 const ISSUE = {
   title: "Revise and question an awaiting proposal or design",
   body: "While a proposal or a design awaits approval, the owner can send it back with `/revise` and ask about it with `/question`.",
@@ -54,6 +56,9 @@ beforeAll(async () => {
   parent = realpathSync(mkdtempSync(join(tmpdir(), "question-live-")));
   worktree = join(parent, "worktree");
   git(REPO, "worktree", "add", "--detach", worktree, "HEAD");
+  // The change as it was while it awaited approval, committed so that the tree starts clean.
+  git(worktree, "mv", ARCHIVED_CHANGE, CHANGE);
+  git(worktree, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-m", "fixture");
   const commit = git(worktree, "rev-parse", "HEAD").trim();
 
   const role = questionRole(await loadRole("proposal-author", TARGET, { root: worktree }));

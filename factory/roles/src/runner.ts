@@ -143,6 +143,7 @@ export function createRunner(options: RunnerOptions): RunRole {
       options: {
         cwd: item.worktree,
         model: role.model,
+        effort: role.effort,
         systemPrompt: role.prompt,
         tools: role.tools.filter((tool) => !isAgentTool(tool)),
         allowedTools: role.allow.filter((rule) => !isAgentTool(rule)),
@@ -164,10 +165,13 @@ export function createRunner(options: RunnerOptions): RunRole {
           PreToolUse: [
             {
               matcher: "Edit|Write|NotebookEdit",
+              // A guard that throws or answers invalidly blocks the call; the SDK's default lets it go ahead.
+              onFailure: "block",
               hooks: [createPathGuard({ role: role.name, worktree: item.worktree, writable: writableFor(role, item.changeId, item.taskStubs) })],
             },
             {
               matcher: "Read|Grep|Glob",
+              onFailure: "block",
               hooks: [createReadGuard({ role: role.name, worktree: item.worktree, inputDir: item.inputDir })],
             },
           ],

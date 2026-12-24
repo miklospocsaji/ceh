@@ -33,6 +33,7 @@ function role(name: string, overrides: Partial<Role> = {}): Role {
   return {
     name,
     model: "claude-sonnet-5-5",
+    effort: "low",
     runsIn: "build",
     tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
     allow: ["Read", "Bash(pnpm exec vitest run:*)"],

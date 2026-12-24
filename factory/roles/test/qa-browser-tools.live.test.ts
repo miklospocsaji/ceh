@@ -6,7 +6,8 @@
  *
  * Each server is `docker run -i` of the QA image, so the browser runs in a container with no
  * added capabilities and the stdio transport is the container's stdin and stdout. The image is
- * `FACTORY_QA_IMAGE`: task 1.1's probe image until task 4.2 adds the `qa` stage. Needs Docker.
+ * `FACTORY_QA_IMAGE`, built from the worker Dockerfile's `qa` stage; its entry point is the QA
+ * task, so the servers override it with `node`. Needs Docker.
  */
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,7 +51,7 @@ let configDir: string;
 const costs = createCostLog();
 
 beforeEach(() => {
-  if (IMAGE === undefined) throw new Error("FACTORY_QA_IMAGE must name the QA image (task 1.1's probe image until task 4.2)");
+  if (IMAGE === undefined) throw new Error("FACTORY_QA_IMAGE must name the QA image (the worker Dockerfile's `qa` stage)");
   worktree = makeWorktree();
   configDir = mkdtempSync(join(tmpdir(), "qa-mcp-"));
   // The servers run as uid 10001 in their containers; mkdtemp's 0700 would hide the configs.
@@ -88,7 +89,7 @@ function mcpServers(image: string): NonNullable<Options["mcpServers"]> {
       {
         type: "stdio" as const,
         command: "docker",
-        args: ["run", "-i", "--rm", "--cap-drop", "ALL", "--user", "10001:10001", "-v", `${configDir}:/cfg:ro`, image, "node", MCP_CLI, "--config", `/cfg/${server}.json`],
+        args: ["run", "-i", "--rm", "--cap-drop", "ALL", "--user", "10001:10001", "-v", `${configDir}:/cfg:ro`, "--entrypoint", "node", image, MCP_CLI, "--config", `/cfg/${server}.json`],
         // Load the tools into the first prompt: with tool search they would hide behind a tool the role does not have.
         alwaysLoad: true,
       },

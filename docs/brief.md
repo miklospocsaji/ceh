@@ -36,7 +36,7 @@ The factory is a deterministic program that calls agents for judgement work; age
 7. **Humans approve at gates, not in loops.** The owner approves specs, chooses UX directions and accepts releases. Everything between is autonomous.
 8. **Measure the factory.** Every work item records cost, turns, attempts, wall time and interventions. A benchmark of reference tasks is re-run on every factory change.
 9. **Behaviour lives in the repo.** Role prompts, skills, agent definitions, hooks and evals are versioned files, changed through merge requests like code.
-10. **Cheapest model that passes.** Default to Haiku or Sonnet; reserve Opus for spec and architecture, and for QA (owner, 21 December 2026). Model choice per role is configuration, not code.
+10. **Most effective model first.** Every role runs the strongest model that suits its work. A cheaper one replaces it only when measurements show equal results (owner, 23 December 2026; ADR 0021). Model choice per role is configuration, not code.
 
 ## 3. Target architecture
 
@@ -122,20 +122,20 @@ Results OpenSpec has no place for are small JSON artifacts with zod schemas in `
 
 ## 4. Role catalog
 
-Ten roles, each defined by one config file in `factory/roles/<role>.yaml` plus a prompt in `factory/roles/<role>.md` with no frontmatter (ADR 0012). All run as Agent SDK sessions through the role runner; the failure classifier is a session with no tools and structured output (owner, 2026-11-09). Models are starting defaults; tune them from benchmark results. Paths outside `openspec/changes/<id>/` are the target's: each target's `targets/<project>/target.yaml` sets its writable paths per role, its contracts path and its commands.
+Ten roles, each defined by one config file in `factory/roles/<role>.yaml` plus a prompt in `factory/roles/<role>.md` with no frontmatter (ADR 0012). All run as Agent SDK sessions through the role runner; the failure classifier is a session with no tools and structured output (owner, 2026-11-09). Every role runs Opus 5.6 at the effort its config states; a cheaper model replaces it only when a benchmark or several work items show equal results (ADR 0021). Paths outside `openspec/changes/<id>/` are the target's: each target's `targets/<project>/target.yaml` sets its writable paths per role, its contracts path and its commands.
 
 | Role | Default model | Tools | May write | Output | Turn cap |
 | --- | --- | --- | --- | --- | --- |
-| Proposal author | `claude-opus-5-5` | Read, Grep, Glob, Edit, Write, WebFetch (GitHub only) | `openspec/changes/<id>/` except `design.md` and `tasks.md` | `proposal.md`, delta specs, `x-complexity` tag | 30 |
-| Architect | `claude-opus-5-5` | Read, Grep, Glob, Edit, Write | `openspec/changes/<id>/design.md`, the target's contracts path | `design.md`, contracts | 40 |
-| Design reviewer | `claude-sonnet-5-5` | Read, Grep, Glob | nothing | `review.json` | 20 |
-| Planner | `claude-sonnet-5-5` | Read, Grep, Glob, Edit, Write | `openspec/changes/<id>/tasks.md` | `tasks.md`, `tasks.json` | 25 |
-| Test author | `claude-sonnet-5-5` | Read, Grep, Glob, Edit, Write, Bash | the target's test paths, and stubs of the task's new source files | test diff for one task | 40 |
-| Implementer | `claude-sonnet-5-5` | Read, Grep, Glob, Edit, Write, Bash | the target's source paths except its contracts path, and the target's own infrastructure (never tests) | code diff for one task | 60 |
-| Reviewer | `claude-sonnet-5-5` | Read, Grep, Glob (in the worker) | nothing | `review.json`, with each finding's task and kind (`code` or `test`) | 25 |
-| QA explorer | `claude-opus-5-5` | Two Playwright MCP servers (`desktop`, `mobile`), signed in before the session and limited to the target's QA origins, with the browser tools pre-approved one by one; Read on its input folder (in the QA container) | nothing; each browser's screenshots go to an output folder the QA task uploads | `report.json` for its batch, with no verdict, + screenshots | 150 per session |
-| Failure classifier | `claude-haiku-5-5` | none: an Agent SDK session with structured output, input in prompt | nothing | `{kind, evidence}` | 3 |
-| Retro | `claude-haiku-5-5` | Read, Edit, Write | `factory/lessons/`; the runner commits and opens the PR | `retro.md` | 20 |
+| Proposal author | `claude-opus-5-6` | Read, Grep, Glob, Edit, Write, WebFetch (GitHub only) | `openspec/changes/<id>/` except `design.md` and `tasks.md` | `proposal.md`, delta specs, `x-complexity` tag | 30 |
+| Architect | `claude-opus-5-6` | Read, Grep, Glob, Edit, Write | `openspec/changes/<id>/design.md`, the target's contracts path | `design.md`, contracts | 40 |
+| Design reviewer | `claude-opus-5-6` | Read, Grep, Glob | nothing | `review.json` | 20 |
+| Planner | `claude-opus-5-6` | Read, Grep, Glob, Edit, Write | `openspec/changes/<id>/tasks.md` | `tasks.md`, `tasks.json` | 25 |
+| Test author | `claude-opus-5-6` | Read, Grep, Glob, Edit, Write, Bash | the target's test paths, and stubs of the task's new source files | test diff for one task | 40 |
+| Implementer | `claude-opus-5-6` | Read, Grep, Glob, Edit, Write, Bash | the target's source paths except its contracts path, and the target's own infrastructure (never tests) | code diff for one task | 60 |
+| Reviewer | `claude-opus-5-6` | Read, Grep, Glob (in the worker) | nothing | `review.json`, with each finding's task and kind (`code` or `test`) | 25 |
+| QA explorer | `claude-opus-5-6` | Two Playwright MCP servers (`desktop`, `mobile`), signed in before the session and limited to the target's QA origins, with the browser tools pre-approved one by one; Read on its input folder (in the QA container) | nothing; each browser's screenshots go to an output folder the QA task uploads | `report.json` for its batch, with no verdict, + screenshots | 150 per session |
+| Failure classifier | `claude-opus-5-6` | none: an Agent SDK session with structured output, input in prompt | nothing | `{kind, evidence}` | 3 |
+| Retro | `claude-opus-5-6` | Read, Edit, Write | `factory/lessons/`; the runner commits and opens the PR | `retro.md` | 20 |
 
 **Rules that apply to every role**
 
@@ -146,8 +146,10 @@ Ten roles, each defined by one config file in `factory/roles/<role>.yaml` plus a
   - `permissionMode: "dontAsk"`, so anything not pre-approved is denied. The mode is never left to default, because the default can be `auto`.
   - `settingSources: ["project"]`, so the user's `~/.claude` never leaks in.
   - `skills` to the role's skill list.
+  - `effort` from the role config, which must state it: `high` for the roles that write or judge, `medium` for the QA explorer and the failure classifier. Question sessions have their own, `medium`.
   - `maxTurns` and `maxBudgetUsd` from the role config, the one place each limit is set. A session stopped on a limit names the role, the limit and its value in the escalation.
   - A `PreToolUse` hook that denies `Edit`, `Write` and `NotebookEdit` outside the role's paths. The hook resolves paths against the worktree, following symlinks.
+  - `onFailure: "block"` on that hook and on the read guard's (ADR 0007), so a guard that fails blocks the call. By default the SDK lets it go ahead.
   - `sandbox` per place: worker roles keep the sandbox options of ADR 0007; build roles set `sandbox: { enabled: false }` explicitly.
 - The runner reads `factory/roles/<role>.md` itself and passes it as the system prompt. Roles never get the Agent tool, so they cannot start subagents. No role prompt lives in `.claude/agents/`, so Claude Code never registers a role as a subagent (ADR 0012).
 - Each config says where the role runs: `runsIn: worker | build`. The runner refuses a `build` role anywhere but the build container. In M3 the test author and implementer run in the build container; every other role runs in the worker.
@@ -158,7 +160,7 @@ Ten roles, each defined by one config file in `factory/roles/<role>.yaml` plus a
 - Every SDK message is streamed to the ledger with token usage, so cost per role, per task and per work item is always known. Cost comes from the result's `modelUsage` and `total_cost_usd`, which are estimates in both auth modes. The auth mode comes from the init message's `apiKeySource`.
 - Prompts receive only artifacts, never other roles' transcripts.
 
-**Role runner sketch** (checked against Agent SDK 0.3.310; the SDK is 0.x, so pin it exactly and re-check on every upgrade):
+**Role runner sketch** (checked against Agent SDK 0.3.357; the SDK is 0.x, so pin it exactly and re-check on every upgrade):
 
 ```ts
 import { query, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
@@ -186,6 +188,7 @@ export async function runRole(role: RoleConfig, item: WorkItem): Promise<Artifac
     options: {
       cwd: item.worktree,
       model: role.model,
+      effort: role.effort,
       systemPrompt: role.prompt, // from factory/roles/<role>.md
       tools: role.tools,
       allowedTools: role.allow,
@@ -195,7 +198,7 @@ export async function runRole(role: RoleConfig, item: WorkItem): Promise<Artifac
       maxTurns: role.maxTurns,
       maxBudgetUsd: role.maxBudgetUsd,
       outputFormat: { type: "json_schema", schema: z.toJSONSchema(role.schema, { target: "draft-07" }) }, // the CLI rejects 2020-12
-      hooks: { PreToolUse: [{ matcher: "Edit|Write|NotebookEdit", hooks: [guardPaths] }] },
+      hooks: { PreToolUse: [{ matcher: "Edit|Write|NotebookEdit", onFailure: "block", hooks: [guardPaths] }] }, // a guard that fails blocks the call
     },
   })) {
     await ledger.record(item.id, role.name, msg);
@@ -367,6 +370,7 @@ Eleven milestones, each ending in a working end-to-end path; app features enter 
      - The target's QA login provisioned by the target itself is dropped: the owner's works. A QA user of its own, so that screenshots stop showing the owner's email address, stays open.
      - The SDK reporting more QA turns than `maxTurns` (ADR 0020) was not taken up and stays open.
    - Exit: the next `vocab` issue's test and production deploys pass the template check, and its acceptance comment says how many browser scenarios QA checked and how many are covered by tests. `vocab` #53 gets through QA without the owner testing by hand.
+   - After it and before M6, a change of its own: `upgrade-role-models` (decided 23 December 2026, built 24 December 2026, not yet deployed). Every role runs Opus 5.6 at a stated effort, the budgets follow the price, and the Agent SDK is 0.3.357 (ADR 0021). The next `vocab` issue is its proof run. `add-spend-limits` comes next: it enforces a budget during a run and recognises the plan's usage limit.
 9. **M6 Enrichment, practice and the factory console (next)**
    - Workload: enrichment pipeline with the `evals/enrichment/` gate; FSRS practice flow; filters by trajectory and book.
    - Factory deliverables: console page per work item (state, task progress, attempts, cost, links); per-item token budgets and the monthly budget alarm, both pausing executions.
@@ -403,7 +407,8 @@ Decided on 26–27 October 2026. Claude Code treats these as requirements and re
 - [x] **Owner commands (M3.5, 15 November 2026):** commands are a first-line `/<verb>` by the owner on an issue; everything else is ignored, with no reply (ADR 0015). One `/revise` serves both answers and change requests, rather than a separate `/answer`. Commands that arrive while a role runs are refused with a busy reply, never queued. At most 5 revisions per stage. `/question` is answered in the `command` task by a read-only session of the awaiting stage's author, with at most 10 questions per stage and $0.30 and 10 turns per answer ($0.60 since 4 December 2026). `/abort` pauses a work item, which `/resume` continues; closing the issue is the final stop. Work items are resumed by `/resume` only, not by relabelling, and resuming an escalated one resets its retry counts. `/restart` is left out of M3.5. M3.5 ships as three OpenSpec changes, in order: `add-owner-commands`, `add-approval-feedback`, `add-work-item-resume` (`docs/m3.5-owner-commands.md`).
 - [x] **Review, test deploy, QA and release (M4, 27 November 2026):** one long-lived `test` environment per target instead of a preview per pull request, held by one work item at a time (on 3 December 2026: until its issue closes, and freed without a deploy; a failed deploy escalates, with no deploy fix rounds; the deployer checks the assembly against the target's listed stacks, ADR 0018); the target's base is built by hand in the target; each target has its own AWS account, where the factory deploys with assumed roles; synth runs with no secrets and the deploy runs only the assembly; the pull request opens after Review approves; fix rounds reopen the named tasks (at most 2 review and 2 QA rounds); QA runs in its own container; screenshots are served from the artifact bucket behind CloudFront; the QA login is the owner's, in ceh's SSM; acceptance is `/approve` and the factory merges; local runs stop at Review; role limits stay one line each in the role YAML. M4 ships as four OpenSpec changes, in order: `add-reviewer`, `add-test-deploy`, `add-qa-explorer`, `add-acceptance-release` (`docs/m4-review-preview-qa-release.md`).
 - [x] **Cloud auth mode (M4, 3 December 2026):** cloud runs use the owner's Claude subscription instead of the API key, because testing the factory cost more than expected. One deployment setting, `subscription` or `api-key`, decides it for every cloud task, and each task holds only that mode's credential, so going back is one value and a deploy (ADR 0006). Accepted risk: agent-written code in the build container can read the subscription token and, with no egress control, send it anywhere; the token has no spend limit of its own and lasts a year. Cloud runs share the plan's usage limits with the owner's own use.
-- [x] **Budgets per auth mode (M4, 4 December 2026):** the estimated model cost per work item is limited to $20 in `subscription` mode, where it is not money the owner pays, and stays $5 in `api-key` mode (ADR 0015). Every session budget doubles, in both modes; turn caps stay. Three Proposal attempts fit the subscription budget only. On 21 December 2026 the owner raised the `subscription` amount to $50, since `vocab` #53 had reached $20.16 before its QA on Opus.
+- [x] **Budgets per auth mode (M4, 4 December 2026):** the estimated model cost per work item is limited to $20 in `subscription` mode, where it is not money the owner pays, and stays $5 in `api-key` mode (ADR 0015). Every session budget doubles, in both modes; turn caps stay. Three Proposal attempts fit the subscription budget only. On 21 December 2026 the owner raised the `subscription` amount to $50, since `vocab` #53 had reached $20.16 before its QA on Opus. Note: $80 since 24 December 2026, with every role on Opus 5.6 (see "Most effective model").
 - [x] **Closing M4.5 (14 December 2026; four changes since 21 December 2026, below):** M4.5 is one change, `add-release-checks`: the deployer's template check and QA's coverage rules. The e2e gate comes after M5, auto-merge waits for more evidence of QA's verdict, and a QA login provisioned by the target is dropped. M6 is next, and M5 (UX directions) follows it. Accepted risk: the template check does not see a property other than a policy that names a production resource by a literal, such as a Lambda function's role; the review remains the check on it (ADR 0018).
-- [x] **QA before `vocab` (M4.5, 20 and 21 December 2026):** QA has to work without the owner testing by hand, so the factory is fixed before `vocab` #53 goes on. M4.5 gets two more changes, `add-qa-skip-check` and then `add-test-defect-route`, and closes when all three ship. An incomplete QA run goes on up to its limits and then escalates; it never goes to acceptance. The QA explorer runs Opus 5.5 with $5.00 per session, against principle 10, because QA should be more capable (ADR 0019, amendment of 21 December 2026). Note: on the same day `fix-qa-run-gaps` was put between the two, so M4.5 has four changes and closes when all four ship.
+- [x] **QA before `vocab` (M4.5, 20 and 21 December 2026):** QA has to work without the owner testing by hand, so the factory is fixed before `vocab` #53 goes on. M4.5 gets two more changes, `add-qa-skip-check` and then `add-test-defect-route`, and closes when all three ship. An incomplete QA run goes on up to its limits and then escalates; it never goes to acceptance. The QA explorer runs Opus 5.5 with $5.00 per session, against principle 10, because QA should be more capable (ADR 0019, amendment of 21 December 2026). Note: on the same day `fix-qa-run-gaps` was put between the two, so M4.5 has four changes and closes when all four ship. Note: "against principle 10" is overtaken since 23 December 2026, when the principle changed (see "Most effective model").
 - [x] **Wrong tests in the build loop (M4.5, 21 December 2026):** a failed green gate whose cause is the task's own test goes back to its test author, as a review finding about a test does. The failure classifier decides it, from the gates and the implementer's notes; the implementer never writes tests. At most 2 returns per task, and the third escalates (ADR 0017, amendment of 21 December 2026). Accepted risk: a classifier that believes wrong notes can have a right test weakened; the red gate and Review are the checks on it.
+- [x] **Most effective model (23 December 2026):** the owner wants an effective factory, not a cheap one, so principle 10 changes from "Cheapest model that passes" to "Most effective model first" (ADR 0021). Every role runs Opus 5.6 and states its effort: `high` for the roles that write or judge, `medium` for the QA explorer, the failure classifier and question sessions. The session budgets of the roles that come from Sonnet double, the classifier's is $0.30, and turn caps stay. `vocab`'s work-item budget is $80 in `subscription` mode and stays $5 in `api-key` mode. A cheaper model replaces it only when a benchmark or several work items show equal results. That it brings fewer failed attempts is expected, not measured. Accepted risk: the plan's usage limits are reached sooner, and nothing stops an expensive run until `add-spend-limits`, so one `vocab` issue runs at a time until then.

@@ -24,6 +24,13 @@ The runner SHALL start every session at the effort its role states, and SHALL ne
 - **WHEN** a real session of a role on `claude-opus-5-6` with the effort `high` calls a tool
 - **THEN** the effort reported to the runner's hook for that call is `high`
 
+### Requirement: A failing guard blocks the call
+The path guard and the read guard SHALL be registered so that a guard that throws, or whose answer is invalid, blocks the tool call it was checking. The runner SHALL NOT leave this to the SDK's default, which lets the call go ahead.
+
+#### Scenario: Guard that throws blocks the call
+- **WHEN** the path guard or the read guard throws while it checks a tool call
+- **THEN** the call is blocked: nothing is written, and no file content reaches the session
+
 ## MODIFIED Requirements
 
 ### Requirement: Roles are defined by validated config

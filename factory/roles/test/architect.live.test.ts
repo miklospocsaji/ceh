@@ -1,5 +1,5 @@
 /**
- * Live architect run (add-build-roles task 2.13): the real role (Opus, worker, no Bash), capped
+ * Live architect run (add-build-roles task 2.13): the real role (worker, no Bash), capped
  * at $0.50 in api-key mode, on the fixture change `add-lookup-counts` with only its proposal and
  * delta spec. One attempt, no retry. The design, the result, the turns and the cost are printed
  * for the task's record.

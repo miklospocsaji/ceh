@@ -3,9 +3,11 @@
 # reports what a user can see. It never sees the diff or the code, and writes no file: its
 # screenshots are written by the browser servers into folders the QA task gives them.
 name: qa-explorer
-# The owner's decision of 21 December 2026 (add-qa-skip-check, decision 16): Sonnet skipped scenarios
-# that a browser could check.
-model: claude-opus-5-5
+# Not Sonnet: it skipped scenarios that a browser could check (add-qa-skip-check, decision 16).
+model: claude-opus-5-6
+# Not `high`: its runs on Opus 5.5 were clean with no effort set, and more could make its sessions longer
+# (upgrade-role-models design, decision 3).
+effort: medium
 # Only in the QA container (ADR 0019): the browser runs agent-written JavaScript, without its own
 # sandbox, so it runs where there is nothing to steal but the model credential and a test login.
 runsIn: qa
@@ -55,8 +57,9 @@ skills: []
 # Raised from 100 by fix-qa-run-gaps (the owner's decision of 21 December 2026): a session on 8 upload
 # scenarios took 99 model responses, and a batch may have 10. The budget bounds a session either way.
 maxTurns: 150
-# Opus costs twice what Sonnet does per token, and earlier runs already ran short of $1.50. A session
-# that stops on its budget costs the run its batch, which is then split.
+# Raised from $1.50 on 21 December 2026 (add-qa-skip-check, decision 16): runs on Sonnet already ran
+# short of it, and Opus costs twice as much per token. A session that stops on its budget costs the
+# run its batch, which is then split.
 maxBudgetUsd: 5
 resultSchema: qa-report
 authMode: subscription

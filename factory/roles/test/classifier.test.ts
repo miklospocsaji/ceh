@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { renderClassifierPrompt, type ClassifierInput } from "../src/classifier.ts";
 import { loadRole } from "../src/config.ts";
 import { AttemptFailed, createRunner, type Recorder, type WorkItem } from "../src/runner.ts";
-import { yamlLimits } from "../src/testing.ts";
+import { yamlLimits, yamlModel } from "../src/testing.ts";
 import { fakeQuery, success } from "./fake-session.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
@@ -56,7 +56,7 @@ describe("the failure-classifier config", () => {
     const role = await loadRole("failure-classifier", TARGET);
     expect(role).toMatchObject({
       name: "failure-classifier",
-      model: "claude-haiku-5-5",
+      model: yamlModel("failure-classifier.yaml"),
       runsIn: "worker",
       tools: [],
       allow: [],

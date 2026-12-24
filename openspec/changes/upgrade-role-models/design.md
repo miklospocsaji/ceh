@@ -71,7 +71,12 @@ Checked while writing this, on 23 December 2026:
 
 8. **A live test reads the effort a session really runs at.** It starts a role with a `Read` call and compares `effort.level` in the `PreToolUse` hook with the YAML. A unit test alone would show only what the runner asks for.
 
-9. **The live tests' cap goes from $0.50 to $1.** `LIVE_CAP_USD` holds a real role's session to it, and the Sonnet roles that it covers now cost twice as much.
+9. **The live tests' cap stays at $0.50** (owner, 24 December 2026; the first plan was $1). `LIVE_CAP_USD` holds a real role's session to it. The dearest session under it cost $0.20 on Opus 5.6.
+
+10. **A guard that fails blocks the call** (owner, 24 December 2026, found while upgrading the SDK). The types of 0.3.357 document what 0.3.310's did not: when a hook throws or returns an invalid answer, the tool call goes ahead by default (`onFailure: "continue"`). Both guards can throw, for example when the worktree's real path cannot be read, and the path guard on a symlink loop.
+   - `runner.ts` sets `onFailure: "block"` on both matchers. The guards themselves do not change.
+   - A unit test shows that both matchers state it, and a live test that a real session's call is blocked when its guard throws.
+   - A control on 0.3.357 without the option showed the gap: with a guard that throws, `Write` created the file and `Read` returned its content. A guard that answers invalidly let `Write` through as well. No real guard was seen to throw. Whether 0.3.310 behaved the same is not known.
 
 ## Decision that needs an ADR
 
@@ -85,12 +90,13 @@ Checked while writing this, on 23 December 2026:
 - **The comparison with #53 is rough.** The issues differ, and `add-test-defect-route` changes the numbers too. → The proof run records attempts per task, escalations and cost per role, and claims no more than that.
 - **Sessions may take longer.** Anthropic lists Opus 5.6 as slower than the current Sonnet, and `high` thinks more. → The proof run records the time of the build sessions.
 - **Opus 5.6 can decline a request** in areas such as biology, cryptography and LLM development. `vocab` is in none of them. A refusal fails the attempt, as any result other than success does.
+- **A target's project settings can lower the effort.** Worker and build roles load them, and the SDK clamps the effort to a `maxEffortLevel` there. `vocab` sets none. → Nothing checks for it; the hook of decision 8 would show it.
 
 ## Documents to change
 
-- **The brief:** section 2, principle 10; section 4, the models in the table, "Models are starting defaults", the list of what the runner sets (add `effort`), and the runner sketch with its SDK version; section 7, a short entry for this change between M4.5 and M6; section 8, a new item "Most effective model (23 December 2026)", with notes on "Budgets per auth mode" and on "QA before `vocab`", which says "against principle 10".
-- **ADR 0021,** new. Dated notes in ADR 0015 (the $80), ADR 0006 (the budget it names), ADR 0017 (the reviewer's model) and ADR 0019 (the QA explorer's).
-- **The M4 document:** the models and budgets of the reviewer (section 3) and the QA explorer (section 5).
+- **The brief:** section 2, principle 10; section 4, the models in the table, "Models are starting defaults", the list of what the runner sets (add `effort`, and that a guard that fails blocks the call), and the runner sketch with its SDK version; section 7, a short entry for this change between M4.5 and M6; section 8, a new item "Most effective model (23 December 2026)", with notes on "Budgets per auth mode" and on "QA before `vocab`", which says "against principle 10".
+- **ADR 0021,** new. Dated notes in ADR 0007 (a guard that fails blocks the call), ADR 0015 (the $80), ADR 0006 (the budget it names), ADR 0017 (the reviewer's model) and ADR 0019 (the QA explorer's).
+- **The M4 document:** the models and budgets of the reviewer (section 3) and the QA explorer (section 5), and the budget per work item in section 9's "Cost".
 - **`CLAUDE.md`:** the budget in "Cloud runs", and `effort` beside `maxTurns` and `maxBudgetUsd` in the repo map.
 - Text that tells the past stays as it is.
 

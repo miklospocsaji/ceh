@@ -1,5 +1,5 @@
 /**
- * Live planner run (add-build-roles task 2.13): the real role (Sonnet, worker, no Bash), capped at
+ * Live planner run (add-build-roles task 2.13): the real role (worker, no Bash), capped at
  * $0.50 in api-key mode, on the fixture change `add-lookup-counts` with its proposal, delta spec
  * and a consistent design. The plan must pass `validatePlan` against the implementer's and the
  * test author's real globs. `tasks.md`, the plan, the turns and the cost are printed for the

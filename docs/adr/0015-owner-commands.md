@@ -1,6 +1,6 @@
 # 0015 Owner commands
 
-Status: accepted (2026-11-20; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 2 and 12; add-owner-commands); amended 2026-11-20 (`/revise` and `/question`, add-approval-feedback), 2026-11-26 (`/abort`, `/resume` and the closed issue, add-work-item-resume), 2026-12-04 (the budget check per auth mode, add-cloud-subscription-auth) and 2026-12-21 (a larger `subscription` budget)
+Status: accepted (2026-11-20; owner decisions of 2026-11-15, `docs/m3.5-owner-commands.md` sections 2 and 12; add-owner-commands); amended 2026-11-20 (`/revise` and `/question`, add-approval-feedback), 2026-11-26 (`/abort`, `/resume` and the closed issue, add-work-item-resume), 2026-12-04 (the budget check per auth mode, add-cloud-subscription-auth), 2026-12-21 (a larger `subscription` budget) and 2026-12-24 (larger again, upgrade-role-models)
 
 ## Context
 
@@ -101,3 +101,11 @@ Owner decision of 21 December 2026 (add-qa-skip-check). `vocab`'s `budgetUsd` ri
 - `vocab` #53 had an estimated cost of $20.16 before its new QA run, so `/revise` and `/question` would have been refused at its acceptance. A QA run on Opus adds about $5 to $6 for a change of that size.
 - The check itself does not change: only `/revise` and `/question` read the budget, and nothing stops a running work item before M6.
 - In `subscription` mode the amount is an estimate and charges nothing, but the sessions use up the plan's usage limits.
+
+## Amendment 2026-12-24: $80 in `subscription` mode
+
+Owner decision, with every role moving to Opus 5.6 (upgrade-role-models; ADR 0021). `vocab`'s `budgetUsd` rises from $50 to $80 in `subscription` mode, and stays $5 in `api-key` mode.
+
+- At the same number of tokens, `vocab` #53 would have cost an estimated $43 instead of $28. At $50, an issue somewhat larger than #53 would have its `/revise` refused at acceptance.
+- In `api-key` mode a work item of that size already passes $5. That budget needs another look if `api-key` becomes the normal mode again.
+- The check itself does not change: only `/revise` and `/question` read the budget. Nothing stops a running work item before `add-spend-limits`, the next change.

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { loadRole, writableFor } from "../src/config.ts";
 import { createPathGuard, isWritable } from "../src/guard.ts";
-import { yamlLimits } from "../src/testing.ts";
+import { yamlLimits, yamlModel } from "../src/testing.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
 const TARGET = testTarget();
@@ -18,6 +18,7 @@ const ROLES_DIR = join(REPO_ROOT, "factory/roles");
 const validConfig = {
   name: ROLE,
   model: "claude-haiku-5-5",
+  effort: "low",
   runsIn: "worker",
   tools: ["Read", "Grep", "Glob", "Write"],
   allow: ["Read", "Grep", "Glob"],
@@ -116,6 +117,24 @@ describe("loadRole", () => {
     }
   });
 
+  it("Scenario: Config without a known effort is refused", async () => {
+    const missing: Record<string, unknown> = { ...validConfig };
+    delete missing["effort"];
+    writeRole(missing);
+    await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ name: "RoleConfigError", role: ROLE, field: "effort" });
+
+    for (const effort of ["highest", "", "High", 3, null]) {
+      writeRole({ ...validConfig, effort });
+      await expect(loadRole(ROLE, TARGET, { root }), String(effort)).rejects.toMatchObject({ name: "RoleConfigError", role: ROLE, field: "effort" });
+      await expect(loadRole(ROLE, TARGET, { root }), String(effort)).rejects.toThrow(new RegExp(`${ROLE}[\\s\\S]*effort`));
+    }
+    // Control: each of the five levels loads as written.
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+      writeRole({ ...validConfig, effort });
+      expect((await loadRole(ROLE, TARGET, { root })).effort).toBe(effort);
+    }
+  });
+
   it("refuses a worker role with Bash among its tools or pre-approved calls", async () => {
     writeRole({ ...validConfig, tools: [...validConfig.tools, "Bash"] });
     await expect(loadRole(ROLE, TARGET, { root })).rejects.toMatchObject({ name: "RoleConfigError", role: ROLE, field: "tools" });
@@ -172,6 +191,14 @@ describe("the repository's roles", () => {
       expect(text, prompt).not.toMatch(/^\s*---/);
       expect(text.trim(), prompt).not.toBe("");
     }
+  });
+
+  // The one test that names the real roles' model (upgrade-role-models design, decision 1).
+  it("Scenario: Every role runs Opus 5.6", async () => {
+    const names = repoRoles();
+    // Control: an empty list would pass.
+    expect(names).not.toEqual([]);
+    for (const name of names) expect((await loadRole(name, TARGET)).model, name).toBe("claude-opus-5-6");
   });
 
   it("Scenario: Worker roles have no Bash", async () => {
@@ -264,8 +291,8 @@ describe("roles that run in the QA container (add-qa-explorer)", () => {
     expect(role.allow).toContain("mcp__mobile__browser_snapshot");
   });
 
-  it("runs the repository's qa-explorer on Opus, with room for a batch (add-qa-skip-check, decision 16)", async () => {
-    expect(await loadRole("qa-explorer", TARGET)).toMatchObject({ model: "claude-opus-5-5", ...yamlLimits("qa-explorer.yaml") });
+  it("loads the repository's qa-explorer with its YAML's model and limits", async () => {
+    expect(await loadRole("qa-explorer", TARGET)).toMatchObject({ model: yamlModel("qa-explorer.yaml"), ...yamlLimits("qa-explorer.yaml") });
   });
 
   it.each(["Write", "Edit", "NotebookEdit", "Bash", "WebFetch", "WebSearch"])("Scenario: QA explorer cannot write files (refuses %s among its tools)", async (tool) => {

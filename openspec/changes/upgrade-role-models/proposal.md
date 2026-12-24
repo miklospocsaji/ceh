@@ -38,6 +38,7 @@ Two facts make it more than a new model name:
 
 - **`vocab`'s work-item budget goes from $50 to $80** in `subscription` mode. It stays $5 in `api-key` mode. As today, only `/revise` and `/question` are checked against it.
 - **The Agent SDK goes from 0.3.310 to 0.3.357,** in the three packages that pin it. The checks on its behaviour run again (ADR 0001).
+- **A guard that fails blocks the call.** The new SDK documents that a tool call goes ahead when its hook throws. The path and read guards now state `onFailure: "block"` (owner, 24 December 2026).
 - **Principle 10 becomes "Most effective model first".** Every role runs the strongest model that suits its work. A cheaper one replaces it only when measurements show equal results. ADR 0021 records it.
 
 ## Out of scope
@@ -58,7 +59,7 @@ None.
 
 ### Modified Capabilities
 
-- `roles`: a role config states its effort and the session runs at it; every role runs Opus 5.6; the effort is set in the role's YAML only, like its limits; question sessions have an effort of their own.
+- `roles`: a role config states its effort and the session runs at it; every role runs Opus 5.6; the effort is set in the role's YAML only, like its limits; question sessions have an effort of their own; a guard that fails blocks the call.
 
 `orchestration` and `gates` do not change.
 

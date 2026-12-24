@@ -3,7 +3,9 @@
 # both auth modes and is recorded like every other role (owner decision of 2026-11-09). Its input
 # is in the prompt: the failed gates.json, the task and the changed paths, fenced as untrusted.
 name: failure-classifier
-model: claude-haiku-5-5
+model: claude-opus-5-6
+# One short decision in few turns, so it needs no more (upgrade-role-models design, decision 3).
+effort: medium
 # No tools, so it runs in the worker (ADR 0011).
 runsIn: worker
 tools: []
@@ -13,6 +15,6 @@ skills: []
 # Structured output takes a turn of its own: the live test (task 2.13, 2026-11-12) measured 2 turns,
 # so 3 leaves one turn of headroom.
 maxTurns: 3
-maxBudgetUsd: 0.1
+maxBudgetUsd: 0.3
 resultSchema: classification-result
 authMode: subscription

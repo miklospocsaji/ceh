@@ -46,7 +46,7 @@ describe("the qa-explorer role", () => {
   it("takes its limits from its YAML only, and names them when a session stops on one (D9)", async () => {
     const role = await loadRole("qa-explorer", TARGET);
     const limits = yamlLimits("qa-explorer.yaml");
-    expect({ maxTurns: role.maxTurns, maxBudgetUsd: role.maxBudgetUsd }).toEqual(limits);
+    expect({ maxTurns: role.maxTurns, maxBudgetUsd: role.maxBudgetUsd, effort: role.effort }).toEqual(limits);
     for (const text of ["qa-explorer", "`maxTurns`", String(limits.maxTurns), "`factory/roles/qa-explorer.yaml`"]) expect(limitMessage(role, "max-turns")).toContain(text);
   });
 

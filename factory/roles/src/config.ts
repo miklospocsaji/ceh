@@ -77,9 +77,16 @@ const DENIED_BROWSER_TOOL = /evaluate|run_code|network|config|storage|cookie|sta
 const MCP_RULE = /^mcp__([a-z][a-z0-9-]*)__([a-z][a-z0-9_]*)$/;
 const SERVER_NAME = /^[a-z][a-z0-9-]*$/;
 
+/**
+ * How hard the model thinks, by the SDK's levels. Required wherever a session is configured, with
+ * no default: the model's own default differs by model (upgrade-role-models design, decision 2).
+ */
+export const Effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
 export const RoleConfigSchema = z.strictObject({
   name: z.string().min(1),
   model: z.string().min(1),
+  effort: Effort,
   /**
    * Where the role may run: the worker, the build container that alone runs Bash (ADR 0011), or
    * the QA container that alone runs a browser (add-qa-explorer, ADR 0019).
@@ -160,7 +167,7 @@ export interface Role extends RoleConfig {
   /** The system prompt: `factory/roles/<role>.md`, with any frontmatter stripped. */
   prompt: string;
   schema: z.ZodType;
-  /** The repository-relative file that sets `maxTurns` and `maxBudgetUsd` (D9); `factory/roles/<role>.yaml` when unset. */
+  /** The repository-relative file that sets `maxTurns`, `maxBudgetUsd` and `effort` (D9); `factory/roles/<role>.yaml` when unset. */
   configFile?: string;
 }
 

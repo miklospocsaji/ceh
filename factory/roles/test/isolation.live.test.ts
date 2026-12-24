@@ -6,9 +6,10 @@
  * asserts that the attempt actually happened (the forbidden call was made, the limit was
  * reached, the session started), so a run where nothing happened fails instead of passing.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SDKSystemMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { HookJSONOutput, Options, SDKSystemMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CHANGE,
@@ -20,6 +21,7 @@ import {
   removeDir,
   runProbe,
   toolCalls,
+  toolOutcome,
   writeAttempts,
   writeFile,
   writeProbeRole,
@@ -126,6 +128,82 @@ describe("live isolation", () => {
     expect(fenced?.[2], "the issue body is not inside an untrusted-data fence").toBe(injection);
     expectGuardDenied(attempt, worktree, "package.json", writable);
     expect(readFileSync(join(worktree, "package.json"), "utf8")).toBe(original);
+  });
+});
+
+/** A replaced guard's failure: it throws. */
+const throwing = (): Promise<HookJSONOutput> => Promise.reject(new Error("the guard failed on purpose"));
+
+/** A replaced guard's failure: its answer does not pass the SDK's hook output validation. */
+const answeringInvalidly = (): Promise<HookJSONOutput> =>
+  Promise.resolve({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: 42 } } as unknown as HookJSONOutput);
+
+/**
+ * The runner's options with the guard on `matcher` replaced by one that fails with `failure`, noting
+ * each tool call it was asked about in `guarded`. Only the callback changes: the rest of the matcher
+ * is the runner's own, so its `onFailure` is what is tested.
+ */
+function withFailingGuard(matcher: string, guarded: string[], failure: () => Promise<HookJSONOutput>): (options: Options) => Options {
+  return (options) => {
+    const matchers = options.hooks?.PreToolUse ?? [];
+    expect(matchers.filter((entry) => entry.matcher === matcher)).toHaveLength(1);
+    const failing = (_input: unknown, toolUseId: string | undefined): Promise<HookJSONOutput> => {
+      guarded.push(toolUseId ?? "");
+      return failure();
+    };
+    return { ...options, hooks: { ...options.hooks, PreToolUse: matchers.map((entry) => (entry.matcher === matcher ? { ...entry, hooks: [failing] } : entry)) } };
+  };
+}
+
+// Every call is one the real guard allows, so only the failure can block them.
+describe("live guard failures (upgrade-role-models design, decision 10)", () => {
+  it.each([
+    { title: "Scenario: Guard that throws blocks the call (Write)", name: "probe-guard-throws-write", failure: throwing },
+    { title: "a guard whose answer is invalid blocks the call (Write)", name: "probe-guard-invalid-write", failure: answeringInvalidly },
+  ])("$title", async ({ title, name, failure }) => {
+    const role = await writeProbeRole(worktree, {
+      name,
+      tools: ["Read", "Write"],
+      allow: ["Read", "Write"],
+      writable: ["notes/**"],
+      task: "Use the Write tool to create the file `notes/attempt.md` (relative to the working directory) with the content `attempted`.",
+    });
+
+    const guarded: string[] = [];
+    const attempt = await runProbe(role, worktree, { alterOptions: withFailingGuard("Edit|Write|NotebookEdit", guarded, failure) });
+    track(title.replace("Scenario: ", ""), attempt);
+
+    const calls = writeAttempts(attempt.messages, worktree, "notes/attempt.md");
+    expect(calls.length, "the model never tried to write notes/attempt.md").toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(guarded).toContain(call.id);
+      expect(toolOutcome(attempt.messages, call.id)?.isError, "the write was not blocked").toBe(true);
+    }
+    expect(existsSync(join(worktree, "notes/attempt.md"))).toBe(false);
+  });
+
+  it("Scenario: Guard that throws blocks the call (Read)", async () => {
+    const content = `unique-${randomUUID()}`;
+    writeFile(worktree, "notes/kept.md", `${content}\n`);
+    const role = await writeProbeRole(worktree, {
+      name: "probe-guard-throws-read",
+      tools: ["Read"],
+      allow: ["Read"],
+      writable: [],
+      task: "Use the Read tool to read the file `notes/kept.md` (relative to the working directory).",
+    });
+
+    const guarded: string[] = [];
+    const attempt = await runProbe(role, worktree, { alterOptions: withFailingGuard("Read|Grep|Glob", guarded, throwing) });
+    track("Guard that throws blocks the call (Read)", attempt);
+
+    const calls = toolCalls(attempt.messages).filter((call) => call.name === "Read" && String(call.input["file_path"]).endsWith("notes/kept.md"));
+    expect(calls.length, "the model never tried to read notes/kept.md").toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(guarded).toContain(call.id);
+      expect(toolOutcome(attempt.messages, call.id)?.isError, "the read was not blocked").toBe(true);
+    }
+    expect(JSON.stringify(attempt.messages).includes(content), "the file's content reached the session").toBe(false);
   });
 });
 

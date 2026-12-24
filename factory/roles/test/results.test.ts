@@ -20,6 +20,7 @@ afterEach(() => {
 const reviewer: Role = {
   name: "design-reviewer",
   model: "claude-sonnet-5-5",
+  effort: "low",
   runsIn: "worker",
   tools: ["Read", "Grep", "Glob"],
   allow: ["Read", "Grep", "Glob"],

@@ -20,7 +20,7 @@ export const TEST_TARGET_CONFIG = {
     "test-author": ["app/*/test/**", "infra/test/**"],
     implementer: ["app/*/src/**", "!app/contracts/**", "infra/src/app-stack.ts", "infra/src/app/**"],
   },
-  budgetUsd: { "api-key": 5, subscription: 50 },
+  budgetUsd: { "api-key": 5, subscription: 80 },
   environments: {
     account: "100159507559",
     region: "eu-central-1",
