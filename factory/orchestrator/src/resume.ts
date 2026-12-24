@@ -5,7 +5,11 @@
  * - A `/resume` of an escalated work item gives its escalated state a fresh set of retries:
  *   attempts before it no longer count. A `/resume` of an aborted work item does not: its failed
  *   attempts still count, so an abort cannot be used to retry for free.
- * - The `/resume` text reaches the first role that runs after it, once.
+ * - The `/resume` text reaches the first role that runs after it, once. In Build that is the first
+ *   session of either role: a gates-only run and the failure classifier leave it for the next one
+ *   (add-test-defect-route, decision 9).
+ * - A task sent back to its test author goes on where it stopped: with the test author until its
+ *   corrected tests are committed, then with the check of the last patch (`build-history.ts`).
  */
 import { listAttempts, listComments, type AttemptRow, type CommentRow, type Db, type TaskRow } from "@ceh/factory-ledger";
 import { commandText } from "./feedback.ts";
@@ -51,15 +55,18 @@ export interface ResumeGuidance {
 
 /**
  * The latest `/resume`'s text, while no role has run since it; undefined for a `/resume` without
- * text, or once a role (not a question session) has started an attempt after it.
+ * text, or once a role (not a question session) has started an attempt after it. An attempt in
+ * Build used it only if it names the comment, as each session given it does.
  */
 export async function resumeGuidance(db: Db, workItemId: string): Promise<ResumeGuidance | undefined> {
   const resume = await latestResume(db, workItemId);
   if (resume === undefined) return undefined;
   const text = commandText(resume);
   if (text === "") return undefined;
-  const since = (await listAttempts(db, workItemId)).some((attempt) => !QUESTION_STATES.includes(attempt.state) && attempt.startedAt > resume.receivedAt);
-  return since ? undefined : { text, commentId: resume.id };
+  const used = (await listAttempts(db, workItemId))
+    .filter((attempt) => !QUESTION_STATES.includes(attempt.state) && attempt.startedAt > resume.receivedAt)
+    .some((attempt) => attempt.state !== "build" || attempt.commentIds.includes(resume.id));
+  return used ? undefined : { text, commentId: resume.id };
 }
 
 /** The state of Triage's reviewer attempts (add-acceptance-release, "Ledger"). */

@@ -6,7 +6,7 @@
  * classifier labelled `design-flaw` (add-reviewer) does the same, with the review's findings as
  * the evidence.
  */
-import { CodeReviewResult } from "@ceh/factory-artifacts";
+import { CodeReviewResult, type ClassificationResult } from "@ceh/factory-artifacts";
 import { listAttempts, type AttemptRow, type Db } from "@ceh/factory-ledger";
 import { renderFindings, type RetryEvidence } from "@ceh/factory-roles";
 import { fence } from "./evidence.ts";
@@ -23,6 +23,16 @@ export function classificationOf(attempt: AttemptRow): { kind: string; evidence:
   const value = attempt.classification as { kind?: unknown; evidence?: unknown } | null;
   if (typeof value !== "object" || value === null || typeof value.kind !== "string") return undefined;
   return { kind: value.kind, evidence: typeof value.evidence === "string" ? value.evidence : "" };
+}
+
+/**
+ * A label for something other than a failed green gate (add-test-defect-route, decision 11): one
+ * schema serves the classifier's four prompts, so `test-defect` can come back for a review, a QA
+ * report or a deploy, which it does not fit. There it counts as `bug`, and the evidence says so.
+ */
+export function gateLabelOnly(label: ClassificationResult): ClassificationResult {
+  if (label.kind !== "test-defect") return label;
+  return { kind: "bug", evidence: `Labelled \`test-defect\`, which fits only a failed green gate, so it counts as \`bug\`: ${label.evidence}` };
 }
 
 /** The failed checks of a stored gates result, each with its output, fenced; "" when none failed. */

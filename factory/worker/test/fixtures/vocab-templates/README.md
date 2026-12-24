@@ -1,5 +1,5 @@
 `vocab`'s two real templates, untouched, as `pnpm infra:synth` gives them on its `master` at
-`5f0dfab` with `aws-cdk-lib` 2.275.0 (add-release-checks task 1.2). `template.test.ts` and
+`91e6967` with `aws-cdk-lib` 2.275.0 (add-release-checks task 1.2). `template.test.ts` and
 `assembly.test.ts` check them against `targets/vocab/target.yaml`'s lists.
 
 Regenerate them when `vocab` upgrades the CDK or its templates gain a resource type or a parameter,

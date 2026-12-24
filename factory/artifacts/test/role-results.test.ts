@@ -154,8 +154,8 @@ describe("PlanResult", () => {
 });
 
 describe("ClassificationResult", () => {
-  it("accepts each of the five kinds and nothing else", () => {
-    for (const kind of ["flaky", "bug", "design-flaw", "spec-ambiguity", "infra"]) {
+  it("accepts each of the six kinds and nothing else", () => {
+    for (const kind of ["flaky", "bug", "test-defect", "design-flaw", "spec-ambiguity", "infra"]) {
       expect(ClassificationResult.safeParse({ kind, evidence: "x" }).success, kind).toBe(true);
     }
     expect(ClassificationResult.safeParse({ kind: "unknown", evidence: "x" }).success).toBe(false);
@@ -176,6 +176,10 @@ describe("BuildOutcome", () => {
   it("requires a reason when failed, and none when passed", () => {
     expect(BuildOutcome.safeParse(failed({})).success).toBe(false);
     expect(BuildOutcome.safeParse({ ...valid.outcome, reason: "green" }).success).toBe(false);
+  });
+
+  it("accepts a patch that did not apply, with no gates", () => {
+    expect(BuildOutcome.safeParse(failed({ reason: "patch-conflict", roleResult: undefined, gates: undefined })).success).toBe(true);
   });
 
   it("rejects an unknown reason", () => {

@@ -66,6 +66,11 @@ describe("GatesResult", () => {
     expect(GatesResult.safeParse({ ...valid, checks: [without(check("lint"), "passed")] }).success).toBe(false);
   });
 
+  it("accepts a test that failed only by its timeout", () => {
+    const tests = [{ file: "a.test.ts", name: "x", problem: "timeout" }];
+    expect(GatesResult.safeParse({ ...valid, checks: [{ ...check("red"), tests }] }).success).toBe(true);
+  });
+
   it("rejects an unknown mode or test problem", () => {
     expect(GatesResult.safeParse({ ...valid, mode: "blue" }).success).toBe(false);
     const tests = [{ file: "a.test.ts", name: "x", problem: "slow" }];

@@ -180,6 +180,19 @@ describe("the QA fix round (task 5.5)", { timeout: 120_000 }, () => {
     for (const text of [`${BOOKS_SCENARIO} on \`mobile\`: fail`, "`bug`", "Reopened tasks: 1.2", "The books import drops the list on small screens."]) expect(comments[0]?.body).toContain(text);
   });
 
+  it("Scenario: Test defect on a QA report counts as a bug", async () => {
+    await inQa();
+
+    const outcome = await runCheckQa([classified("test-defect", "The books test asserts the wrong list.")]);
+
+    expect(outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2"], workItem: { state: "build", qaRounds: 1 } });
+    const [qa] = await qaAttempts(f.db.pool, (await currentWorkItem(f)).id);
+    const label = qa?.classification as { kind: string; evidence: string };
+    expect(label.kind).toBe("bug");
+    expect(label.evidence).toContain("`test-defect`");
+    expect(label.evidence).toContain("The books test asserts the wrong list.");
+  });
+
   it("Scenario: QA fix round keeps test", async () => {
     const item = await inQa();
     expect((await runCheckQa([classified("bug", "Fixable in 1.2.")])).kind).toBe("fix-round");

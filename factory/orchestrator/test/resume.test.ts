@@ -17,7 +17,7 @@ import { plan } from "../src/plan.ts";
 import { proposal } from "../src/proposal.ts";
 import { step } from "../src/step.ts";
 import { COMMANDS_INSTRUCTION } from "../src/summary.ts";
-import { buildTask, classified, CODE, codeFor, currentWorkItem, TESTS, testsFor, useBuildHarness } from "./build-harness.ts";
+import { buildTask, classified, CODE, codeFor, currentWorkItem, TEST_FILE, TESTS, testsFor, useBuildHarness } from "./build-harness.ts";
 import { EXECUTION, FakeEcsTasks, FakeExecutions, NEW_EXECUTION } from "./fake-executions.ts";
 import type { FakeBuildStep } from "./fake-build-runner.ts";
 import { CHANGE_FILES, createFakeRoleRunner, type FakeStep } from "./fake-role-runner.ts";
@@ -336,5 +336,98 @@ describe("the /resume guidance", { timeout: 60_000 }, () => {
     await h.build.runBuild({ changeId: workItem.changeId, taskId: "1.1" });
 
     expect(h.build.calls[0]?.input.ownerGuidance).toBeUndefined();
+  });
+});
+
+describe("resuming a return to the test author (add-test-defect-route)", { timeout: 120_000 }, () => {
+  const NOTES = "The fetch mock has no base URL.";
+  const DEFECT = classified("test-defect", "The mock throws for any code.");
+  const defective = (): FakeBuildStep => ({ ...failedGreen(), notes: NOTES });
+  const corrected = (mark: string): FakeBuildStep => ({ files: { [TEST_FILE]: `${TESTS.files?.[TEST_FILE] ?? ""}// ${mark}\n` } });
+  const PASSES: FakeBuildStep = {};
+  const runs = (h: ReturnType<typeof builds.create>) => h.build.calls.map((call) => `${call.next.role} ${call.next.mode}`);
+  const run = (h: ReturnType<typeof builds.create>) => buildTask(f, h, "1.1", 30);
+  /** Steps and builds until the next build of the task waits to run, `count` builds in. */
+  async function runBuilds(h: ReturnType<typeof builds.create>, count: number): Promise<void> {
+    for (let i = 0; i < count; i += 1) {
+      expect((await step(h.ctx, await currentWorkItem(f), "1.1")).kind).toBe("build");
+      await h.build.runBuild({ changeId: (await currentWorkItem(f)).changeId, taskId: "1.1" });
+    }
+    expect((await step(h.ctx, await currentWorkItem(f), "1.1")).kind).toBe("build");
+  }
+
+  it("Scenario: Resume after a third test defect starts with the test author", async () => {
+    await inTheCloud(await plannedWorkItem(f));
+    const third = classified("test-defect", "The mock still counts one request too many.");
+    const before = builds.create([TESTS, defective(), corrected("one"), failedGreen(), corrected("two"), failedGreen()], [DEFECT, DEFECT, third]);
+    expect((await run(before)).at(-1)).toMatchObject({ kind: "escalate", workItem: { state: "escalated", stoppedIn: "build" } });
+
+    entered(await resume("The word count is per book"));
+    // It may go back twice more: the third defect after the resume escalates again.
+    const after = builds.create([corrected("three"), failedGreen(), corrected("four"), failedGreen(), corrected("five"), failedGreen()], [DEFECT, DEFECT, DEFECT]);
+    expect((await run(after)).at(-1)?.kind).toBe("escalate");
+
+    expect(runs(after)).toEqual(Array.from({ length: 3 }, () => ["test-author session", "implementer gates-only"]).flat());
+    const first = after.build.calls[0]?.input;
+    expect(first?.ownerGuidance).toBe("The word count is per book");
+    expect(first?.returned?.evidence).toContain("one request too many");
+    expect(first?.returned?.notes).toBe(NOTES);
+    expect(after.build.calls.slice(1).map((call) => call.input.ownerGuidance)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it("Scenario: Aborted check of the last patch runs again", async () => {
+    await inTheCloud(await plannedWorkItem(f));
+    const before = builds.create([TESTS, defective(), corrected("one")], [DEFECT]);
+    await runBuilds(before, 3);
+    await abortNow();
+
+    entered(await resume());
+    const after = builds.create([PASSES]);
+    expect((await run(after)).at(-1)?.kind).toBe("done");
+
+    expect(runs(after)).toEqual(["implementer gates-only"]);
+    const checks = (await listAttempts(f.db.pool, (await currentWorkItem(f)).id)).filter((attempt) => attempt.role === "implementer").map((attempt) => attempt.outcome);
+    expect(checks).toEqual(["failed", "aborted", "succeeded"]);
+    expect(after.build.calls[0]?.next.patch).toBe(before.build.calls[1]?.next.input.replace("input.json", "patch.diff"));
+  });
+
+  it("goes on with the test author when the abort met it", async () => {
+    await inTheCloud(await plannedWorkItem(f));
+    const before = builds.create([TESTS, defective()], [DEFECT]);
+    await runBuilds(before, 2);
+    await abortNow();
+
+    entered(await resume());
+    const after = builds.create([corrected("one"), PASSES]);
+    expect((await run(after)).at(-1)?.kind).toBe("done");
+    expect(runs(after)).toEqual(["test-author session", "implementer gates-only"]);
+    expect(after.build.calls[0]?.input.returned?.notes).toBe(NOTES);
+  });
+
+  it("Scenario: Guidance skips a gates-only run", async () => {
+    await inTheCloud(await plannedWorkItem(f));
+    const before = builds.create([TESTS, defective(), corrected("one")], [DEFECT]);
+    await runBuilds(before, 3);
+    await abortNow();
+
+    entered(await resume("keep the old column names"));
+    const after = builds.create([failedGreen(), failedGreen(), CODE], [BUG, BUG]);
+    expect((await run(after)).at(-1)?.kind).toBe("done");
+
+    expect(runs(after)).toEqual(["implementer gates-only", "implementer session", "implementer session"]);
+    expect(after.build.calls.map((call) => call.input.ownerGuidance)).toEqual([undefined, "keep the old column names", undefined]);
+  });
+
+  it("checks the last patch first after an escalation on the third infra failure", async () => {
+    await inTheCloud(await plannedWorkItem(f));
+    const infra = classified("infra", "The registry was down.");
+    const before = builds.create([TESTS, defective(), corrected("one"), failedGreen(), failedGreen(), failedGreen()], [DEFECT, infra, infra, infra]);
+    expect((await run(before)).at(-1)?.kind).toBe("escalate");
+    expect(runs(before).slice(3)).toEqual(["implementer gates-only", "implementer gates-only", "implementer gates-only"]);
+
+    entered(await resume());
+    const after = builds.create([PASSES]);
+    expect((await run(after)).at(-1)?.kind).toBe("done");
+    expect(runs(after)).toEqual(["implementer gates-only"]);
   });
 });

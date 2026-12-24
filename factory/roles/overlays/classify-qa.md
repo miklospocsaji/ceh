@@ -11,6 +11,6 @@ Give one label for the whole report, not one per scenario, with this precedence:
 3. Otherwise `infra` when the environment did not answer: pages or the API timed out, answered 5xx or did not load, the browser showed a network error, or the QA explorer was signed out without signing out. A report from an environment that did not answer cannot be trusted, so `infra` comes before `bug`. Only `infra` deploys again, once.
 4. Otherwise `bug`: the app does the wrong thing, or nothing, on one viewport or both, in a way the build roles can fix.
 
-`flaky` counts as `infra`; prefer `infra` when you mean it.
+`flaky` counts as `infra`; prefer `infra` when you mean it. `test-defect` does not fit a QA report: it is for a failed green gate, and the QA explorer runs no tests.
 
 Return the same structured output as for a failed gate: `kind` and `evidence`, where the evidence names the scenario or finding that decided the label.

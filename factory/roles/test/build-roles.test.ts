@@ -216,6 +216,37 @@ describe("the M3 session roles", () => {
     expect(prompt).toMatch(/even in a file this task also writes/);
   });
 
+  it("Scenario: Implementer is told to report a wrong test", async () => {
+    const { prompt } = await loadRole("implementer", TARGET);
+    const section = prompt.split(/^## /m).find((text) => text.startsWith("When a test is wrong")) ?? "";
+    for (const text of ["`notes`", "the file", "the test", "why it is wrong", "the fix"]) expect(section, text).toContain(text);
+    expect(section).toMatch(/Never change source code only to satisfy a wrong test/);
+    expect(section).toMatch(/Finish the rest of the task's code all the same/);
+    // What earlier changes require stays.
+    expect(prompt).toMatch(/never weaken a check, skip a test, special-case a test's input or change a contract/);
+  });
+
+  it("Scenario: Test author is told to keep tests fast", async () => {
+    const { prompt } = await loadRole("test-author", await loadTarget("vocab"));
+    expect(prompt).toMatch(/finishes well within the default timeout/);
+    expect(prompt).toMatch(/in bulk, such as database inserts inside one transaction/);
+    expect(prompt).toMatch(/Raising a test's timeout is not the fix/);
+    expect(prompt).toMatch(/fails only by its timeout fails the red gate/);
+    // No target's file, in the prompt as it is written.
+    expect(readFileSync(join(ROLES_DIR, "test-author.md"), "utf8")).not.toMatch(/[\w-]+\.test\.tsx?/);
+  });
+
+  it("the test author's prompt says what to do when its tests came back", async () => {
+    const { prompt } = await loadRole("test-author", TARGET);
+    const section = prompt.split(/^## /m).find((text) => text.startsWith("If your tests came back")) ?? "";
+    expect(section).toContain('"Your tests came back"');
+    expect(section).toMatch(/scenario decides/);
+    expect(section).toMatch(/change nothing/);
+    expect(section).toMatch(/must still fail/);
+    // A finding about a test is no longer the only reason it runs in a fix round.
+    expect(prompt).not.toContain("sent it back with at least one finding about a test");
+  });
+
   it("the implementer's prompt names the checks to run before returning", async () => {
     const { prompt } = await loadRole("implementer", TARGET);
     for (const command of ["`pnpm exec vitest run`", "`pnpm typecheck`", "`pnpm lint`"]) expect(prompt).toContain(command);

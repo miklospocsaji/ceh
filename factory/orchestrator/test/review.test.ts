@@ -185,6 +185,19 @@ describe("review", { timeout: 120_000 }, () => {
     expect(outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2"], workItem: { state: "build" } });
   });
 
+  it("Scenario: Test defect on a review counts as a bug", async () => {
+    await builtWorkItem();
+    const { outcome } = await runReview([reviewed("changes-requested", [finding("major", "1.2")]), classified("test-defect", "The test's mock is wrong.")]);
+
+    expect(outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2"], workItem: { state: "build" } });
+    const [reviewAttempt] = await attemptsOf("reviewer");
+    const label = reviewAttempt?.classification as { kind: string; evidence: string };
+    expect(label.kind).toBe("bug");
+    expect(label.evidence).toContain("`test-defect`");
+    expect(label.evidence).toContain("The test's mock is wrong.");
+    expect(f.forge.comments.at(-1)?.body).toContain("`bug`");
+  });
+
   it("counts a failed classifier as a bug", async () => {
     await builtWorkItem();
     const { outcome } = await runReview([reviewed("changes-requested", [finding("major", "1.1")]), { fail: new AttemptFailed("budget", "error_max_budget_usd") }]);

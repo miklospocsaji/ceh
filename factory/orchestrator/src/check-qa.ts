@@ -21,8 +21,8 @@
  *    pull request once.
  * 6. `clean`: the work item is `awaiting-acceptance` and keeps `test`, answer 0; AwaitAcceptance,
  *    next, asks the owner (add-acceptance-release).
- * 7. `issues`: the failure classifier labels the run once (`flaky` counts as `infra`; a failed
- *    classifier as `bug`). Then:
+ * 7. `issues`: the failure classifier labels the run once (`flaky` counts as `infra`;
+ *    `test-defect` and a failed classifier as `bug`). Then:
  *    - `bug`: a QA round. Above MAX_QA_ROUNDS it escalates; otherwise the tasks are reopened in one
  *      commit (trailer `Factory-QA`), the issue gets one comment, the work item is `build` and
  *      keeps `test`, and it answers 14 with the tasks.
@@ -57,7 +57,7 @@ import {
 } from "@ceh/factory-ledger";
 import { AttemptFailed, limitMessage, renderClassifierPrompt, replayMessages, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable, type TaskTokens } from "./approval.ts";
-import { classificationOf } from "./design-flaw.ts";
+import { classificationOf, gateLabelOnly } from "./design-flaw.ts";
 import { escalateWith } from "./escalation.ts";
 import { ensureWorktree, resetToRemoteHead, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
@@ -345,7 +345,7 @@ async function roundAttempts(ctx: CheckQaContext, item: WorkItemRow): Promise<At
   return lastBug === undefined ? attempts : attempts.filter((row) => BigInt(row.id) > BigInt(lastBug.id));
 }
 
-/** Runs the failure classifier once on the run and stores its label on the QA attempt that carries it; `flaky` is `infra`, a failed classifier `bug`. */
+/** Runs the failure classifier once on the run and stores its label on the QA attempt that carries it; `flaky` is `infra`, `test-defect` and a failed classifier `bug`. */
 async function classify(ctx: CheckQaContext, item: WorkItemRow, qaAttempt: AttemptRow, n: number, report: QaProgress): Promise<{ kind: string; evidence: string }> {
   const worktree = join(ctx.home, "classify-qa");
   await mkdir(worktree, { recursive: true });
@@ -357,7 +357,7 @@ async function classify(ctx: CheckQaContext, item: WorkItemRow, qaAttempt: Attem
       await ctx.runRole(ctx.classifier, { id: item.id, changeId: item.changeId, worktree, issue: { title: "", body: "" }, changeFiles: [], specs: [], prompt, attemptId: attempt.id }),
     );
     await closeAttempt(ctx.db, attempt.id, { outcome: "succeeded", result });
-    label = result.kind === "flaky" ? { kind: "infra", evidence: `Labelled \`flaky\`, which QA counts as \`infra\`: ${result.evidence}` } : result;
+    label = result.kind === "flaky" ? { kind: "infra", evidence: `Labelled \`flaky\`, which QA counts as \`infra\`: ${result.evidence}` } : gateLabelOnly(result);
   } catch (error) {
     const reason: FailureReason = error instanceof AttemptFailed ? error.reason : "error";
     await closeAttempt(ctx.db, attempt.id, { outcome: "failed", failureReason: reason });

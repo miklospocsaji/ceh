@@ -11,6 +11,14 @@ export function redact(text: string, secrets: readonly string[]): string {
   return long.reduce((result, secret) => result.split(secret).join("[redacted]"), text);
 }
 
+/** `redact` over every string of a JSON value, the keys of its objects included. */
+export function redactValue(value: unknown, secrets: readonly string[]): unknown {
+  if (typeof value === "string") return redact(value, secrets);
+  if (Array.isArray(value)) return value.map((entry) => redactValue(entry, secrets));
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, entry]) => [redact(key, secrets), redactValue(entry, secrets)]));
+  return value;
+}
+
 /** Keeps the end of `text`, at most `limit` UTF-8 bytes, cut at a line start where there is one. */
 export function boundOutput(text: string, limit: number = OUTPUT_LIMIT): string {
   const bytes = Buffer.from(text, "utf8");
