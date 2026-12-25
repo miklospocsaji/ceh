@@ -8,6 +8,9 @@
  * - it writes `patch.diff`, `gates.json` (unless the step failed before the gates),
  *   `messages.jsonl` (an init and a result message, none in `gates-only` mode) and `outcome.json`
  *   next to the input key; a `noOutcome` step writes nothing, as a crashed build task
+ * A design check's request (add-interim-contracts) plays the next step too: its `next.json` and
+ * `input.json` are read with the real parser and schema, and the step's outcome, checks and output
+ * become a `base` gates result.
  * Every call is kept, with the `next.json` and `input.json` it read.
  */
 import { execFileSync } from "node:child_process";
@@ -17,8 +20,8 @@ import { dirname, join, posix } from "node:path";
 import type { BuildOutcome, GatesResult } from "@ceh/factory-artifacts";
 import { diffPatch } from "@ceh/factory-roles";
 import { init, result } from "../../ledger/test/messages.ts";
-import { BuildInput } from "../../worker/src/build.ts";
-import { buildGateMode, nextBuildKey, parseNextBuild, type ArtifactStore, type NextBuild, type RunBuild } from "../src/build-io.ts";
+import { BuildInput, DesignCheckInput } from "../../worker/src/build.ts";
+import { buildGateMode, DESIGN_CHECK_ROLE, nextBuildKey, nextDesignCheckKey, parseNextBuild, parseNextDesignCheck, type ArtifactStore, type NextBuild, type RunBuild } from "../src/build-io.ts";
 
 export interface FakeBuildStep {
   /** Files to write in the clone, worktree-relative. Ignored in `gates-only` mode. */
@@ -52,6 +55,8 @@ export interface FakeBuildCall {
 export interface FakeBuildRunner {
   runBuild: RunBuild;
   calls: FakeBuildCall[];
+  /** The input of every design check, in order. */
+  checks: DesignCheckInput[];
   /** Appends steps to the script. */
   script(...steps: FakeBuildStep[]): void;
 }
@@ -77,9 +82,45 @@ function applies(clone: string, patchFile: string): boolean {
 
 export function createFakeBuildRunner(store: ArtifactStore, steps: FakeBuildStep[] = []): FakeBuildRunner {
   const calls: FakeBuildCall[] = [];
+  const checks: DesignCheckInput[] = [];
   const queue = [...steps];
 
-  const runBuild: RunBuild = async ({ changeId, taskId }) => {
+  const checkDesign = async (issueNumber: number): Promise<void> => {
+    const { input: inputKey } = parseNextDesignCheck(await store.get(nextDesignCheckKey(issueNumber)));
+    const input = DesignCheckInput.parse(JSON.parse(await store.get(inputKey)));
+    checks.push(input);
+    const scripted = queue.shift();
+    if (scripted === undefined) throw new Error(`fake build runner: design check ${String(checks.length)} has no scripted step`);
+    if (scripted.noOutcome === true) return;
+    // The commit is on the remote's branch, as the container's clone needs it.
+    git(input.cloneUrl, "merge-base", "--is-ancestor", input.baseCommit, `refs/heads/${input.branch}`);
+    const failed = scripted.outcome === "failed";
+    const key = (file: string) => `${posix.dirname(inputKey)}/${file}`;
+    const gates: GatesResult = {
+      mode: "base",
+      changeId: input.changeId,
+      passed: !failed,
+      checks: scripted.checks ?? [{ name: "typecheck", passed: !failed, exitCode: failed ? 2 : 0, durationMs: 10, ...(failed ? { output: scripted.output ?? "base gates failed" } : {}) }],
+    };
+    await store.put(key("gates.json"), JSON.stringify(gates));
+    await store.put(key("patch.diff"), "");
+    await store.put(key("messages.jsonl"), "");
+    const outcome: BuildOutcome = {
+      role: DESIGN_CHECK_ROLE,
+      outcome: failed ? "failed" : "passed",
+      ...(failed ? { reason: "base" as const } : {}),
+      diffCheck: { passed: true, outside: [] },
+      gates: key("gates.json"),
+      patch: key("patch.diff"),
+      messages: key("messages.jsonl"),
+      baseCommit: input.baseCommit,
+    };
+    await store.put(key("outcome.json"), JSON.stringify(outcome));
+  };
+
+  const runBuild: RunBuild = async (request) => {
+    if ("design" in request) return checkDesign(request.issueNumber);
+    const { changeId, taskId } = request;
     const next = parseNextBuild(await store.get(nextBuildKey(changeId, taskId)));
     const input = BuildInput.parse(JSON.parse(await store.get(next.input)));
     calls.push({ taskId, next, input });
@@ -155,5 +196,5 @@ export function createFakeBuildRunner(store: ArtifactStore, steps: FakeBuildStep
     }
   };
 
-  return { runBuild, calls, script: (...more) => queue.push(...more) };
+  return { runBuild, calls, checks, script: (...more) => queue.push(...more) };
 }

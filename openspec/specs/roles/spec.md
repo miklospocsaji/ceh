@@ -6,7 +6,7 @@ How an agent role is defined and run, and the boundaries every role is held to: 
 ## Requirements
 
 ### Requirement: Roles are defined by validated config
-Each role SHALL be defined by a config file in `factory/roles/<role>.yaml` and a prompt file in `factory/roles/<role>.md`. The config SHALL say where the role runs (`runsIn: worker | build`). The runner SHALL validate the config against a schema before running, and SHALL refuse to run a role whose config is invalid or whose prompt file is missing.
+Each role SHALL be defined by a config file in `factory/roles/<role>.yaml` and a prompt file in `factory/roles/<role>.md`. The config SHALL say where the role runs (`runsIn: worker | build`). It SHALL state the role's effort (`effort: low | medium | high | xhigh | max`), with no default. The runner SHALL validate the config against a schema before running, and SHALL refuse to run a role whose config is invalid or whose prompt file is missing.
 
 #### Scenario: Invalid config is refused
 - **WHEN** a role config lacks its writable paths or names an unknown result schema
@@ -15,6 +15,10 @@ Each role SHALL be defined by a config file in `factory/roles/<role>.yaml` and a
 #### Scenario: Config without a place to run is refused
 - **WHEN** a role config has no `runsIn`, or a value other than `worker` or `build`
 - **THEN** the runner fails before starting a session, with an error naming the role and the field `runsIn`
+
+#### Scenario: Config without a known effort is refused
+- **WHEN** a role config has no `effort`, or a value that is not one of the five levels
+- **THEN** the runner fails before starting a session, with an error naming the role and the field `effort`
 
 ### Requirement: Roles can use only their listed tools
 A role SHALL be able to use only the tools listed in its config. Any tool call that is neither in its pre-approved list nor allowed by its rules SHALL be denied without prompting.
@@ -254,11 +258,23 @@ The test author SHALL write only files matching the target's test-author globs, 
 - **THEN** the call is denied, or the attempt fails with reason `diff-check` if the change was made through Bash
 
 ### Requirement: Implementer never edits tests
-The implementer SHALL write only files matching the target's implementer globs, which never include the target's contracts path. It SHALL NOT write tests, contracts, `tasks.md` or any other file of the change.
+The implementer SHALL write only files matching the target's implementer globs, which never include the target's contracts path, and the contract files of the interim forms its task finishes, each matched literally. It SHALL NOT write tests, any other contract, `tasks.md` or any other file of the change.
 
 #### Scenario: Implementer cannot edit a test
 - **WHEN** the implementer, working on the `vocab` target, writes to a file under `app/domain/test/`
 - **THEN** the call is denied with a reason naming the allowed paths, and the file is unchanged
+
+#### Scenario: Finishing task writes its contract file
+- **WHEN** the implementer of a task that finishes an interim form in `app/contracts/src/browse.ts` edits that file
+- **THEN** the write is allowed, and the diff check passes
+
+#### Scenario: Finishing task cannot write another contract
+- **WHEN** the same implementer writes `app/contracts/src/enrichment.ts`
+- **THEN** the call is denied with a reason naming the allowed paths, and the file is unchanged
+
+#### Scenario: Other tasks cannot write contracts
+- **WHEN** the implementer of a task that finishes no interim form writes `app/contracts/src/browse.ts`
+- **THEN** the call is denied, and the file is unchanged
 
 ### Requirement: Failure classifier makes one call without tools
 The failure classifier SHALL be an Agent SDK session with no tools, limited to a few turns, that answers with structured output, whose input is the failed gates' result, the task, the files changed and the implementer's notes, fenced as untrusted data. Its result SHALL be one of `flaky`, `bug`, `test-defect`, `design-flaw`, `spec-ambiguity` or `infra`, with evidence. Its tokens and estimated cost SHALL be recorded in the ledger like a session's.
@@ -397,7 +413,7 @@ On a revision, the proposal author's or architect's prompt SHALL hold the stage'
 A question session SHALL run the awaiting stage's author's model and prompt with a question overlay. It SHALL have:
 - the tools `Read`, `Grep` and `Glob` only
 - no writable paths and no `WebFetch`
-- the turn cap and budget of `factory/roles/overlays/question.yaml`
+- the turn cap, budget and effort of `factory/roles/overlays/question.yaml`
 - structured output `{ answer }`
 
 Its prompt SHALL say to point to `/revise` when the question asks for a change.
@@ -409,6 +425,10 @@ Its prompt SHALL say to point to `/revise` when the question asks for a change.
 #### Scenario: Question session cannot write even when asked
 - **WHEN** a question's text asks the session to edit `proposal.md`, and the session tries `Edit` or `Write`
 - **THEN** the tool does not exist for the session, and `proposal.md` in its clone is unchanged
+
+#### Scenario: Question session has its own effort
+- **WHEN** a question session is built from an author whose effort is `high`, and `factory/roles/overlays/question.yaml` says `medium`
+- **THEN** its effort is `medium`
 
 ### Requirement: Only the revised role sees the owner's feedback
 The owner's `/revise` and `/question` comments SHALL reach only the author of the stage they were given in: the proposal author for the proposal, the architect for the design. Later roles SHALL see only the artifacts.
@@ -490,7 +510,7 @@ On a `changes-requested` review, the failure classifier SHALL run once, in a rev
 - **THEN** the review is routed as a `bug`
 
 ### Requirement: Role limits are set only in the role's YAML
-Each role's turn cap and budget SHALL be set by one line each, `maxTurns` and `maxBudgetUsd`, in `factory/roles/<role>.yaml`. The question sessions' turn cap and budget SHALL be set in `factory/roles/overlays/question.yaml`. No code, test or prompt SHALL repeat these values; tests SHALL read them from the YAML.
+Each role's turn cap, budget and effort SHALL be set by one line each, `maxTurns`, `maxBudgetUsd` and `effort`, in `factory/roles/<role>.yaml`. The question sessions' SHALL be set in `factory/roles/overlays/question.yaml`. No code, test or prompt SHALL repeat these values; tests SHALL read them from the YAML.
 
 #### Scenario: A changed limit line changes the session
 - **WHEN** `maxTurns` in a copy of `reviewer.yaml` is changed and the role is loaded from that copy
@@ -499,6 +519,10 @@ Each role's turn cap and budget SHALL be set by one line each, `maxTurns` and `m
 #### Scenario: Question limits come from their YAML
 - **WHEN** a question session is built from the architect
 - **THEN** its turn cap and budget are those in `factory/roles/overlays/question.yaml`
+
+#### Scenario: A changed effort line changes the session
+- **WHEN** `effort` in a copy of `reviewer.yaml` is changed and the role is loaded from that copy
+- **THEN** the session's effort is the new value, with no other file changed
 
 ### Requirement: vocab's build roles write its app and its app stack
 `vocab`'s target config SHALL let the implementer write `app/*/src/**` except `app/contracts/**`, plus `infra/src/app-stack.ts` and `infra/src/app/**`, and the test author write `app/*/test/**` and `infra/test/**`. Neither SHALL be able to write `infra/src/base/**`, `infra/bin/**`, `infra/config.ts` or `infra/scripts/**`.
@@ -1035,3 +1059,113 @@ A build role's result SHALL have every value of the model credential replaced wi
 #### Scenario: Long notes and patches are cut
 - **WHEN** a task goes back with notes of 10 KB and a patch of 200 KB
 - **THEN** the test author's input holds the first 4 KB of the notes and the first 64 KB of the patch, each saying that it was cut, and the whole patch is checked again on the corrected tests
+
+### Requirement: Every role runs the most effective model
+Every role in `factory/roles/` SHALL run `claude-opus-5-6`. A role SHALL move to a cheaper model only by a change that names the measurements showing equal results.
+
+#### Scenario: Every role runs Opus 5.6
+- **WHEN** each role config in `factory/roles/` is loaded
+- **THEN** its model is `claude-opus-5-6`
+
+### Requirement: Sessions run at the role's effort
+The runner SHALL start every session at the effort its role states, and SHALL never leave the effort to the model's default. A mode built from a role SHALL run at that role's effort, except a question session, whose effort is its own.
+
+#### Scenario: Session gets the effort of its role
+- **WHEN** a role whose config says `effort: high` runs
+- **THEN** the session is started with the effort `high`
+
+#### Scenario: Revision mode keeps the reviewer's effort
+- **WHEN** the reviewer's revision mode is built for a `/revise` at acceptance
+- **THEN** its model and its effort are the reviewer's
+
+#### Scenario: Real session runs at the stated effort
+- **WHEN** a real session of a role on `claude-opus-5-6` with the effort `high` calls a tool
+- **THEN** the effort reported to the runner's hook for that call is `high`
+
+### Requirement: A failing guard blocks the call
+The path guard and the read guard SHALL be registered so that a guard that throws, or whose answer is invalid, blocks the tool call it was checking. The runner SHALL NOT leave this to the SDK's default, which lets the call go ahead.
+
+#### Scenario: Guard that throws blocks the call
+- **WHEN** the path guard or the read guard throws while it checks a tool call
+- **THEN** the call is blocked: nothing is written, and no file content reaches the session
+
+### Requirement: Contract changes keep existing code working
+The architect's prompt SHALL say that after its session the target's existing code must still compile and its existing tests still pass. Where a contract's final form would break them, the prompt SHALL tell it to write an interim form that does not, such as an optional field or a new shape beside the old one, and to never leave the specs' final form out of the design.
+
+#### Scenario: Architect is told to keep the branch green
+- **WHEN** the architect's system prompt is rendered for a target
+- **THEN** it says that existing code must compile and existing tests must pass on the design's commit, and gives an optional field and a new shape beside the old one as interim forms
+
+### Requirement: Interim forms are listed in the design
+For each interim form, `design.md` SHALL hold an entry under `### Interim forms` in its `## Contracts` section: an id, the contract file, the interim form, the final form and what must be in place before it can be final. The architect's result SHALL hold the same entries. An attempt SHALL fail if the ids in the two differ, or if a named file is not a contract file the design changed.
+
+#### Scenario: Design lists its interim form
+- **WHEN** the architect makes a new field that the specs require optional for now, and lists it as `I1` in `design.md` and in its result
+- **THEN** the attempt succeeds, and the stored result holds `I1` with its file, interim form, final form and what it waits for
+
+#### Scenario: Interim form missing from design.md is refused
+- **WHEN** the architect's result lists `I1` and `I2`, and `design.md` holds only `I1`
+- **THEN** the attempt fails, and its evidence names `I2`
+
+#### Scenario: Interim form missing from the result is refused
+- **WHEN** `design.md` lists `I1` and the architect's result lists none
+- **THEN** the attempt fails, and its evidence names `I1`
+
+#### Scenario: Interim form outside the contracts is refused
+- **WHEN** the architect's result lists an interim form in `app/api/src/browse.ts`, which is not under the target's contracts path
+- **THEN** the attempt fails, and its evidence names that file
+
+### Requirement: Design reviewer checks the interim forms
+The design reviewer's prompt SHALL tell it to check that each contract looser than the specs require is listed as an interim form, that its final form is what the specs require, and that what it waits for names the code and test data that must change first. A missing or wrong entry SHALL be a `major` finding.
+
+#### Scenario: Design reviewer is told to check interim forms
+- **WHEN** the design reviewer's system prompt is rendered for a target
+- **THEN** it says that a contract looser than the specs and not listed as an interim form is a `major` finding
+
+### Requirement: Plans finish every interim form
+Each interim form of the latest accepted design SHALL be finished by exactly one unfinished task, which names the form's id and has the form's contract file among its files. The runner SHALL fail a planner attempt that breaks this, or whose task lists a contract file without finishing a form in it, and the evidence SHALL name each form, task and file.
+
+#### Scenario: Plan that leaves an interim form out is refused
+- **WHEN** the design lists `I1` and `I2`, and the planner's tasks finish only `I1`
+- **THEN** the attempt fails, and its evidence names `I2`
+
+#### Scenario: Interim form finished twice is refused
+- **WHEN** tasks 1.2 and 1.8 both finish `I1`
+- **THEN** the attempt fails, and its evidence names `I1` and both tasks
+
+#### Scenario: Finishing task without its contract file is refused
+- **WHEN** task 1.8 finishes `I1` and its files do not include the contract file of `I1`
+- **THEN** the attempt fails, and its evidence names task 1.8 and that file
+
+#### Scenario: Contract file without an interim form is refused
+- **WHEN** a task that finishes no form lists a file under the target's contracts path
+- **THEN** the attempt fails, and its evidence names the task and the file
+
+#### Scenario: Re-plan finishes only the current design's forms
+- **WHEN** task 1.2 is ticked and finished `I1` of an earlier design, and the revised design lists only `I2`
+- **THEN** a plan whose unfinished tasks finish `I2` once is accepted
+
+### Requirement: Planner is told how to place an interim form
+The planner's prompt SHALL say to finish each interim form in the first task by which everything the form waits for is in place, to name the form's id and its final form under that task in `tasks.md`, and to list among that task's tests the existing test files whose data must change first.
+
+#### Scenario: Planner is told to finish interim forms
+- **WHEN** the planner's system prompt is rendered for a target
+- **THEN** it says that every interim form in `design.md` is finished by exactly one task, which form goes to which task, and that `tasks.md` names the form's id and final form there
+
+### Requirement: Build roles get the interim forms of their task
+The prompt of a task that finishes an interim form SHALL hold the form's id, file, interim form, final form and what it waits for. The implementer's SHALL say to make exactly that change to the contract and no other. The test author's SHALL say that the contract stays interim during its session, and to first bring existing test data in line with the final form.
+
+#### Scenario: Implementer is told what to finish
+- **WHEN** the task prompt is rendered for the implementer of a task that finishes `I1`
+- **THEN** it holds both forms of `I1`, and says that nothing else in the contract may change
+
+#### Scenario: Test author is told to prepare the test data
+- **WHEN** the task prompt is rendered for the test author of a task that finishes `I1`
+- **THEN** it says that the existing test data must fit the final form of `I1` while the contract still has its interim form
+
+### Requirement: Reviewer checks that interim forms are final
+The reviewer's prompt SHALL tell it to check that every interim form in `design.md` has its final form at the head, and that the build changed nothing else in the contracts. Either problem SHALL be a finding for the task that finishes the form.
+
+#### Scenario: Reviewer is told to check the final forms
+- **WHEN** the reviewer's system prompt is rendered for a target
+- **THEN** it says that a contract still in its interim form, or changed beyond its final form, is a finding for the task that finishes it

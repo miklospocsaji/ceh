@@ -136,6 +136,33 @@ describe("renderTaskPrompt", () => {
     expect(renderTaskPrompt(task)).not.toContain("## A contract task");
   });
 
+  describe("a task that finishes an interim form (add-interim-contracts)", () => {
+    const forms = [
+      { id: "I1", file: "app/contracts/src/browse.ts", interim: "`translated` is `z.boolean().optional()`", final: "`translated` is `z.boolean()`", waitsFor: "`listWords` returns it" },
+    ];
+    const holdsForm = (prompt: string) => {
+      expect(prompt).toMatch(/^## Interim forms this task finishes$/m);
+      for (const text of Object.values(forms[0] ?? {})) expect(prompt).toContain(text);
+    };
+
+    it("Scenario: Implementer is told what to finish", () => {
+      const prompt = renderTaskPrompt({ ...task, finishes: { role: "implementer", forms } });
+      holdsForm(prompt);
+      expect(prompt).toContain("Make exactly that change to the contract and no other");
+      expect(prompt).not.toContain("test data");
+      expect(renderTaskPrompt(task)).not.toContain("Interim forms");
+    });
+
+    it("Scenario: Test author is told to prepare the test data", () => {
+      const prompt = renderTaskPrompt({ ...task, finishes: { role: "test-author", forms } });
+      holdsForm(prompt);
+      expect(prompt).toContain("The contract stays interim during your session");
+      expect(prompt).toMatch(/First bring the existing test data in line with the final form/);
+      expect(prompt).toMatch(/pass at once, that is fine: an implementer still runs/);
+      expect(prompt).not.toContain("Make exactly that change");
+    });
+  });
+
   it("names the change and the task, with its scenarios, files and tests, and holds the change folder", () => {
     const prompt = renderTaskPrompt(task);
     for (const text of ["add-sample", "1.2", "Count the words", "Words are counted", "app/domain/src/count.ts", "app/domain/test/count.test.ts", "openspec/changes/add-sample/design.md", "# Design"]) {

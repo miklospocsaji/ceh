@@ -329,6 +329,125 @@ describe("runGates", { timeout: 120_000 }, () => {
     expect(unit.output).not.toContain("needs the ledger");
   });
 
+  it("Scenario: Sound commit passes the base gates", async () => {
+    const result = await runGates({ worktree: await worktree("green"), changeId, mode: "base", toleratedScenarios: [], ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result).toMatchObject({ mode: "base", changeId, passed: true });
+    expect(result).not.toHaveProperty("taskId");
+    expect(result.checks.map((entry) => [entry.name, entry.passed])).toEqual([
+      ["typecheck", true],
+      ["lint", true],
+      ["unit", true],
+    ]);
+    expect(checkOf(result, "unit").tests).toEqual([]);
+  });
+
+  it("Scenario: Required contract field fails the base gates", async () => {
+    const result = await runGates({ worktree: await worktree("required-contract"), changeId, mode: "base", toleratedScenarios: task.scenarios, ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result.passed).toBe(false);
+    expect(result.checks.map((entry) => entry.name)).toEqual(["typecheck", "lint", "unit"]);
+    const typecheck = checkOf(result, "typecheck");
+    expect(typecheck.passed).toBe(false);
+    expect(typecheck.output).toContain("app/demo/src/entries.ts");
+    expect(typecheck.output).toContain("translated");
+    const unit = checkOf(result, "unit");
+    expect(unit).toMatchObject({ passed: false, tests: [{ file: "app/demo/test/entries.test.ts", name: "lists entries that fit the contract", problem: "failed" }] });
+    expect(unit.output).toContain("translated is required");
+  });
+
+  it("Scenario: Committed tests of an unbuilt task do not fail the base gates", async () => {
+    // The red overlay: task 1.2's tests are committed, its code is still a stub.
+    const result = await runGates({ worktree: await worktree("red"), changeId, mode: "base", toleratedScenarios: task.scenarios, ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result.passed).toBe(true);
+    const unit = checkOf(result, "unit");
+    expect(unit).toMatchObject({ passed: true, exitCode: 1, tests: [] });
+    for (const scenario of task.scenarios) expect(unit.output).toContain(`Tolerated, since it is a committed test of an unfinished task: app/demo/test/subtract.test.ts > subtract Scenario: ${scenario}\n`);
+  });
+
+  /** Writes `alike.test.ts` with one failing test in a `describe` block. */
+  const failingTest = (dir: string, block: string, title: string) =>
+    writeFile(join(dir, "app/demo/test/alike.test.ts"), `import { describe, expect, it } from "vitest";\n\ndescribe("${block}", () => {\n  it("${title}", () => {\n    expect(1).toBe(2);\n  });\n});\n`);
+
+  /** The base gates may tolerate "Words are listed", and fail on this test. */
+  const expectRefused = async (block: string, title: string) => {
+    const dir = await worktree("green");
+    await failingTest(dir, block, title);
+    const result = await runGates({ worktree: dir, changeId, mode: "base", toleratedScenarios: ["Words are listed"], ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result.passed).toBe(false);
+    const unit = checkOf(result, "unit");
+    expect(unit).toMatchObject({ passed: false, tests: [{ file: "app/demo/test/alike.test.ts", name: `${block} ${title}`, problem: "failed" }] });
+    expect(unit.output).not.toContain("Tolerated");
+  };
+
+  it("Scenario: Title that only begins alike is not tolerated", async () => {
+    await expectRefused("words", "Scenario: Words are listed by book");
+  });
+
+  it.each([
+    ["in a block with a tolerated title", "Scenario: Words are listed", "by book"],
+    ["that names a tolerated scenario after other words", "words", "sorted Scenario: Words are listed"],
+  ])("the base gates do not tolerate a test %s", async (_what, block, title) => {
+    await expectRefused(block, title);
+  });
+
+  it("Scenario: Failing test of a finished task fails the base gates", async () => {
+    const dir = await worktree("red", "broken-add");
+    // Another finished task's scenario, whose title begins with a tolerated one.
+    await failingTest(dir, "subtract", "Scenario: Subtracts two numbers of any size");
+    const result = await runGates({ worktree: dir, changeId, mode: "base", toleratedScenarios: task.scenarios, ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result.passed).toBe(false);
+    const unit = checkOf(result, "unit");
+    expect(unit.passed).toBe(false);
+    expect([...(unit.tests ?? [])].sort((a, b) => a.file.localeCompare(b.file))).toEqual([
+      { file: "app/demo/test/add.test.ts", name: "add Scenario: Adds two numbers", problem: "failed" },
+      { file: "app/demo/test/alike.test.ts", name: "subtract Scenario: Subtracts two numbers of any size", problem: "failed" },
+    ]);
+  });
+
+  it("the base gates refuse a test file that does not load, even beside tolerated failures", async () => {
+    const dir = await worktree("red");
+    await writeFile(join(dir, "app/demo/test/broken.test.ts"), 'throw new Error("cannot load");\n');
+    const result = await runGates({ worktree: dir, changeId, mode: "base", toleratedScenarios: task.scenarios, ...TARGET_GATES });
+    expect(checkOf(result, "unit")).toMatchObject({ passed: false, tests: [{ file: "app/demo/test/broken.test.ts", name: "", problem: "load-error" }] });
+  });
+
+  // Vitest's JSON report holds neither error, so only the output tells them from a tolerated failure.
+  it.each([
+    ["an unhandled error", 'it("passes", () => {\n  void Promise.reject(new Error("stray"));\n});'],
+    ["a failing hook", 'describe("hook", () => {\n  afterAll(() => {\n    throw new Error("stray");\n  });\n  it("passes", () => undefined);\n});'],
+  ])("the base gates refuse %s, alone or beside tolerated failures", async (_what, body) => {
+    for (const overlay of ["green", "red"]) {
+      const dir = await worktree(overlay);
+      await writeFile(join(dir, "app/demo/test/stray.test.ts"), `import { afterAll, describe, it } from "vitest";\n\n${body}\n`);
+      const result = await runGates({ worktree: dir, changeId, mode: "base", toleratedScenarios: task.scenarios, ...TARGET_GATES });
+      const unit = checkOf(result, "unit");
+      expect(unit, overlay).toMatchObject({ passed: false, exitCode: 1, tests: [] });
+      expect(unit.output, overlay).toContain("stray");
+      expect(unit.output, overlay).toContain("no failed test explains");
+    }
+  });
+
+  it("the base gates refuse a unit run with no report", async () => {
+    const commands = { ...TARGET_GATES.commands, unit: "node --version" };
+    const result = await runGates({ worktree: await worktree("green"), changeId, mode: "base", toleratedScenarios: task.scenarios, ...TARGET_GATES, commands });
+    expect(checkOf(result, "unit").passed).toBe(false);
+  });
+
+  it("the base gates still name the tolerated tests, redacted, when the output is cut", async () => {
+    const dir = await worktree("red");
+    const loud = `import { describe, it } from "vitest";\n\ndescribe("with ${apiKey}", () => {\n  it("Scenario: Subtracts two numbers", () => {\n    throw new Error("x\\n".repeat(20_000));\n  });\n});\n`;
+    await writeFile(join(dir, "app/demo/test/loud.test.ts"), loud);
+    const result = await runGates({ worktree: dir, changeId, mode: "base", toleratedScenarios: task.scenarios, secrets: [apiKey], ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result.passed).toBe(true);
+    expect(checkOf(result, "unit").output).toContain("app/demo/test/loud.test.ts > with [redacted] Scenario: Subtracts two numbers\n");
+    expect(JSON.stringify(result)).not.toContain(apiKey);
+  });
+
   it("runs every check with only the fixed environment", async () => {
     setEnv("FACTORY_DATABASE_URL", "postgres://probe:probe@localhost:1/probe");
     setEnv("ANTHROPIC_API_KEY", apiKey);

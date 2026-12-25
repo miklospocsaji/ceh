@@ -1,6 +1,6 @@
 # 0019 QA in its own container
 
-Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer); amended 2026-12-13 (uploads), 2026-12-14 (what `clean` means) and 2026-12-21 (twice: the worker plans the run and judges it; what stopped a run for no fault of the target)
+Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer); amended 2026-12-13 (uploads), 2026-12-14 (what `clean` means), 2026-12-21 (twice: the worker plans the run and judges it; what stopped a run for no fault of the target) and 2026-12-24 (the explorer's model)
 
 ## Context
 
@@ -152,3 +152,7 @@ Accepted:
 - **The page can still clear a field between the reading and the click.** The sign-in then fails as before, and is tried again.
 - **Why Cognito's page lost the email address is inferred from one screenshot.** The log line shows how often the fix was needed.
 - **The explorer may skip more, or swap a word that mattered.** A skip needs two sessions and a note, and the note names the word used.
+
+## Amendment, 2026-12-24: the explorer's model (upgrade-role-models)
+
+The QA explorer runs `claude-opus-5-6` instead of Opus 5.5, at the same price, as every role does (ADR 0021). Its effort is stated: `medium`. Its runs on Opus 5.5 were clean with no effort set, and a higher one could make its sessions longer. The 150 turns and $5.00 a session stay.

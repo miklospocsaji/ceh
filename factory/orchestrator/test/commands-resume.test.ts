@@ -4,6 +4,7 @@
  * replies on a stopped work item, with a FakeForge, fake Step Functions and ECS clients and the
  * real ledger.
  */
+import type { PullRequestStatus } from "@ceh/factory-forge";
 import { FakeForge } from "@ceh/factory-forge/testing";
 import {
   createWorkItem,
@@ -15,6 +16,7 @@ import {
   migrate,
   openApproval,
   openAttempt,
+  setAttemptClassification,
   closeAttempt,
   storePlan,
   type WorkItemRow,
@@ -22,7 +24,7 @@ import {
 import { createTestDatabase, type TestDatabase } from "@ceh/factory-ledger/testing";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { testTarget } from "@ceh/factory-target/testing";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudApprover, cloudReviser, type TaskTokens } from "../src/approval.ts";
 import { ABORT_ERROR } from "../src/commands/executions.ts";
 import { handleCommand, handleIssueClosed, type CommandContext, type CommandOutcome } from "../src/commands/handle.ts";
@@ -277,6 +279,59 @@ describe("/resume", () => {
     executions.statuses.set(EXECUTION, "ABORTED");
     expect((await command("/resume")).outcome).toBe("applied");
     expect(executions.starts).toHaveLength(2);
+  });
+
+  describe("of a work item stopped in the build", () => {
+    const ORDINARY = `The work item \`${CHANGE_ID}\` resumes from \`build\` in a new execution. The next role gets your text as guidance. Nothing already approved is asked for again, and no finished task is built again.`;
+    /** Escalated in `build` with no task done; its design named the contracts, and nothing checked it. */
+    async function unbuilt(contracts: string[]): Promise<WorkItemRow> {
+      const workItem = await stoppedIn("escalated", "build");
+      const architect = await openAttempt(db.pool, { workItemId: workItem.id, state: "design", role: "architect" });
+      await closeAttempt(db.pool, architect.id, { outcome: "succeeded", result: { summary: "Browse words.", contracts, adrNeeded: [], openQuestions: [] } });
+      const planner = await openAttempt(db.pool, { workItemId: workItem.id, state: "plan", role: "planner" });
+      await closeAttempt(db.pool, planner.id, { outcome: "succeeded", result: {} });
+      await storePlan(db.pool, { workItemId: workItem.id, planAttemptId: planner.id, tasks: [{ id: "1.1", title: "Parse", dependsOn: [], files: [], scenarios: [], tests: [] }] });
+      return workItem;
+    }
+
+    it("says that a design that was never checked is checked first", async () => {
+      await unbuilt(["app/contracts/src/browse.ts"]);
+
+      expect((await command("/resume Keep it short")).outcome).toBe("applied");
+
+      expect(replies().at(-1)).toContain(
+        `The work item \`${CHANGE_ID}\` goes back to Design in a new execution: its design's contracts were never checked, so the factory checks them first. If the check fails, the architect revises the design, and the new one needs a new approval: the owner's approval for a \`large\` change, the design reviewer's for a \`medium\` one. The next role gets your text as guidance.`,
+      );
+      expect(replies().at(-1)).not.toMatch(/resumes from|Nothing already approved/);
+    });
+
+    it("says that a pending design flaw goes to the architect", async () => {
+      const workItem = await unbuilt(["app/contracts/src/browse.ts"]);
+      const failed = await openAttempt(db.pool, { workItemId: workItem.id, state: "build", role: "implementer", taskId: "1.1" });
+      await setAttemptClassification(db.pool, failed.id, { kind: "design-flaw", evidence: "The contract has no book." });
+      await closeAttempt(db.pool, failed.id, { outcome: "failed", failureReason: "green" });
+
+      await command("/resume");
+
+      expect(replies().at(-1)).toContain(
+        `The work item \`${CHANGE_ID}\` goes back to Design in a new execution: the build found a flaw in its design, so the architect gets the flaw and revises the design. The new design's contracts are checked, and it needs a new approval: the owner's approval for a \`large\` change, the design reviewer's for a \`medium\` one.`,
+      );
+      expect(replies().at(-1)).not.toMatch(/resumes from|Nothing already approved|as guidance/);
+    });
+
+    it("keeps the reply of an ordinary resume in the build", async () => {
+      await unbuilt([]);
+      await command("/resume Keep it short");
+      expect(replies().at(-1)).toContain(ORDINARY);
+    });
+
+    it("keeps the reply of a work item whose pull request is merged, which enters Release", async () => {
+      await unbuilt(["app/contracts/src/browse.ts"]);
+      const merged: PullRequestStatus = { number: 7, url: "https://github.com/x/y/pull/7", state: "closed", merged: true, mergeCommitSha: "1".repeat(40), headSha: "2".repeat(40), headRef: CHANGE_ID, baseRef: "master", head: CHANGE_ID, base: "master", title: "Import", body: "x" };
+      vi.spyOn(forge, "findMergedPullRequest").mockResolvedValue(merged);
+      await command("/resume Keep it short");
+      expect(replies().at(-1)).toContain(ORDINARY);
+    });
   });
 
   it("counts a start whose name is taken already as started", async () => {

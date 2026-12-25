@@ -13,8 +13,8 @@ const changeId = "add-vocab-import";
 
 // What Vitest would report for fixtures/coverage: the comment in import.test.ts is no test.
 const report: VitestFile[] = [
-  { file: "app/domain/test/import.test.ts", tests: [{ name: "import Scenario: Import reads every book", status: "passed" }] },
-  { file: "app/domain/test/practice.test.ts", tests: [{ name: "Scenario: New words are due at once", status: "passed" }] },
+  { file: "app/domain/test/import.test.ts", tests: [{ name: "import Scenario: Import reads every book", title: "Scenario: Import reads every book", status: "passed" }] },
+  { file: "app/domain/test/practice.test.ts", tests: [{ name: "Scenario: New words are due at once", title: "Scenario: New words are due at once", status: "passed" }] },
 ];
 
 describe("coverage", () => {

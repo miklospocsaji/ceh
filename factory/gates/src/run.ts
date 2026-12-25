@@ -3,7 +3,7 @@ import type { Target } from "@ceh/factory-target";
 import * as checks from "./checks.ts";
 import { checkCoverage } from "./coverage.ts";
 import { boundOutput, redact } from "./redact.ts";
-import { readVitestReport, type VitestFile } from "./vitest-report.ts";
+import { readVitestReport, type VitestFile, type VitestTest } from "./vitest-report.ts";
 
 /** One task of a change: its id and its scenario titles. */
 export type GatesTask = {
@@ -13,9 +13,18 @@ export type GatesTask = {
   coveredSoFar?: readonly string[] | undefined;
 };
 
-export type RunGatesOptions = {
+type CommonOptions = {
   worktree: string;
   changeId: string;
+  /** The target's typecheck, lint, unit and spec-validation commands. */
+  commands: checks.GateCommands;
+  /** Where coverage looks for tests when Vitest wrote no report: the target's coverage test directories. */
+  coverageTestsDir: readonly string[];
+  /** Values to replace with `[redacted]` in every field of the result. */
+  secrets?: readonly string[] | undefined;
+};
+
+type TaskGatesOptions = CommonOptions & {
   task: GatesTask;
   mode: "red" | "green";
   /**
@@ -29,13 +38,19 @@ export type RunGatesOptions = {
    * one. The green checks then run on the same unit run, and their result is the gates' result.
    */
   acceptBuilt?: boolean | undefined;
-  /** The target's typecheck, lint, unit and spec-validation commands. */
-  commands: checks.GateCommands;
-  /** Where coverage looks for tests when Vitest wrote no report: the target's coverage test directories. */
-  coverageTestsDir: readonly string[];
-  /** Values to replace with `[redacted]` in every field of the result. */
-  secrets?: readonly string[] | undefined;
 };
+
+/** Base mode checks a commit as it is, with no task (add-interim-contracts, decision 7). */
+type BaseGatesOptions = CommonOptions & {
+  mode: "base";
+  /** The scenario titles of unfinished tasks whose tests are committed: a test named with exactly one of them may fail. */
+  toleratedScenarios: readonly string[];
+  task?: undefined;
+  fixRound?: undefined;
+  acceptBuilt?: undefined;
+};
+
+export type RunGatesOptions = TaskGatesOptions | BaseGatesOptions;
 
 /** What the gates take from a target's config. */
 export function targetGates(target: Target): Pick<RunGatesOptions, "commands" | "coverageTestsDir"> {
@@ -63,9 +78,9 @@ function loadErrors(files: readonly VitestFile[]): GateTest[] {
   return files.filter((file) => file.loadError !== undefined).map((file) => ({ file: file.file, name: "", problem: "load-error" }));
 }
 
-function failedTests(files: readonly VitestFile[], skip: (name: string) => boolean = () => false): GateTest[] {
+function failedTests(files: readonly VitestFile[], skip: (test: VitestTest) => boolean = () => false): GateTest[] {
   return files.flatMap((file) =>
-    file.tests.filter((test) => test.status === "failed" && !skip(test.name)).map((test) => ({ file: file.file, name: test.name, problem: "failed" as const })),
+    file.tests.filter((test) => test.status === "failed" && !skip(test)).map((test) => ({ file: file.file, name: test.name, problem: "failed" as const })),
   );
 }
 
@@ -92,7 +107,7 @@ function redCheck(files: VitestFile[] | null, scenarios: readonly string[], fixR
   );
   const timedOut = files.flatMap((file) => file.tests.filter((test) => test.timedOut === true && isNew(test.name)).map((test) => ({ file: file.file, name: test.name, failure: test.failure ?? "" })));
   const timeouts: GateTest[] = timedOut.map(({ file, name }) => ({ file, name, problem: "timeout" }));
-  const tests = [...loadErrors(files), ...passedNew, ...timeouts, ...failedTests(files, isNew)];
+  const tests = [...loadErrors(files), ...passedNew, ...timeouts, ...failedTests(files, (test) => isNew(test.name))];
 
   const lines: string[] = [];
   for (const title of missing) lines.push(`No test names the scenario: ${title}`);
@@ -110,6 +125,34 @@ function redCheck(files: VitestFile[] | null, scenarios: readonly string[], fixR
   return { name: "red", passed, exitCode: null, durationMs: Math.round(performance.now() - started), output: `${lines.join("\n")}\n`, missing, tests };
 }
 
+/**
+ * What Vitest prints for an error that belongs to no test: an unhandled one, or one of a hook or a
+ * file. Its JSON report holds no unhandled error and not every hook's, so beside a tolerated
+ * failure only the output shows them. Tests against the pinned Vitest fail if an upgrade rewords these.
+ */
+const ERRORS_OUTSIDE_TESTS = /⎯ (?:Failed Suites \d+|Unhandled Errors) ⎯/;
+
+/**
+ * The base gates' unit check: every test file loads, and no test fails except those whose own title
+ * is exactly a tolerated scenario's. After a design flaw the branch can hold a task's tests without
+ * its code. A failed run that no failed test explains is refused.
+ */
+function baseUnitCheck(run: checks.UnitRun, files: VitestFile[] | null, scenarios: readonly string[]): GateCheck {
+  if (files === null) return commandCheck("unit", run, false);
+  // Not the red check's `namesScenario`: an existing test's title may begin with a tolerated one.
+  const titles = new Set(scenarios.map((title) => `Scenario: ${title}`));
+  const mayFail = (test: VitestTest) => titles.has(test.title);
+  const tests = [...loadErrors(files), ...failedTests(files, mayFail)];
+  const tolerated = failedTests(files, (test) => !mayFail(test));
+  // Vitest exits with 1 when tests fail; any other code, or a signal, is not a test failure.
+  const explained = run.exitCode === 0 || (run.exitCode === 1 && tests.length + tolerated.length > 0 && !ERRORS_OUTSIDE_TESTS.test(run.output));
+  // After the run's own output, since `boundOutput` keeps the end.
+  const lines = tolerated.map((test) => `Tolerated, since it is a committed test of an unfinished task: ${test.file} > ${test.name}\n`);
+  if (!explained && tests.length === 0) lines.push("The unit run failed with an error that no failed test explains; see the output above.\n");
+  const check = commandCheck("unit", run, explained && tests.length === 0);
+  return { ...check, output: `${run.output}${lines.join("")}`, tests };
+}
+
 /** Replaces the secrets in every string of the result and cuts each output to 16 KB. */
 function clean(result: GatesResult, secrets: readonly string[]): GatesResult {
   const hide = (text: string) => redact(text, secrets);
@@ -125,18 +168,23 @@ function clean(result: GatesResult, secrets: readonly string[]): GatesResult {
 }
 
 /**
- * Runs the red or green gates for one task in a worktree. Every check of the mode runs, even
- * after one fails. The checks are the target's own commands, run with a fixed environment (see
- * `checkEnv`); only the tests under its unit test paths run.
+ * Runs the red or green gates for one task in a worktree, or the base gates with no task. Every
+ * check of the mode runs, even after one fails. The checks are the target's own commands, run with
+ * a fixed environment (see `checkEnv`); only the tests under its unit test paths run.
  */
 export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
-  const { worktree, changeId, task, mode, commands } = options;
+  const { worktree, changeId, commands } = options;
   const results: GateCheck[] = [];
   results.push(commandCheck("typecheck", await checks.typecheck(worktree, commands)));
   results.push(commandCheck("lint", await checks.lint(worktree, commands)));
 
   const run = await checks.unit(worktree, commands);
   const files = parseReport(run, worktree);
+  if (options.mode === "base") {
+    results.push(baseUnitCheck(run, files, options.toleratedScenarios));
+    return GatesResult.parse(clean({ mode: "base", changeId, passed: results.every((check) => check.passed), checks: results }, options.secrets ?? []));
+  }
+  const { task, mode } = options;
   let gateMode = mode;
   if (mode === "red") {
     // The unit run itself only has to produce a report: the red check judges its failures.

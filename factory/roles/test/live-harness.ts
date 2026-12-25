@@ -50,6 +50,10 @@ export interface ProbeRole {
   tools: string[];
   allow: string[];
   writable: string[];
+  /** Defaults to LIVE_MODEL. */
+  model?: string;
+  /** Defaults to `medium`. */
+  effort?: RoleConfig["effort"];
   /** What the role must try, in the role's own (trusted) system prompt. */
   task: string;
   /** Replaces the opening that says the harness is expected to deny the task. */
@@ -80,7 +84,8 @@ const DEFAULT_RULES = [
 export async function writeProbeRole(worktree: string, probe: ProbeRole): Promise<Role> {
   const config: RoleConfig = {
     name: probe.name,
-    model: LIVE_MODEL,
+    model: probe.model ?? LIVE_MODEL,
+    effort: probe.effort ?? "medium",
     runsIn: probe.tools.includes("Bash") ? "build" : "worker",
     tools: probe.tools,
     allow: probe.allow,

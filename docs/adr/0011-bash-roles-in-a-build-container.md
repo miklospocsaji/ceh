@@ -1,6 +1,6 @@
 # 0011 Bash roles in a build container
 
-Status: accepted (2026-11-09; owner decisions of 2026-11-08 and 2026-11-09); amended 2026-12-04 (the cloud's model credential)
+Status: accepted (2026-11-09; owner decisions of 2026-11-08 and 2026-11-09); amended 2026-12-04 (the cloud's model credential) and 2026-12-24 (contracts a task finishes, and the design check)
 
 ## Context
 
@@ -48,3 +48,17 @@ Roles with Bash run in a **build container**, a separate task that holds only th
 The build task still holds only the model credential, but which one follows the deployment's auth mode, now `subscription` (ADR 0006, amendment of the same day). Agent-written code in the cloud can therefore read the owner's Claude token, which has no spend limit of its own and lasts a year, where it could read a spend-limited API key before. The owner accepts this (3 December 2026), as already for local runs. The cloud's token is not the laptop's, so it can be revoked and replaced without touching local runs.
 
 The boundary checks on Fargate run in the deployed mode, with the other mode's credential as a decoy that no session may see. They showed that the Claude Code CLI leaves the subscription token out of the environment of a session's Bash commands, which it does not do for the API key. That is the CLI's behaviour and may change. The token is still in the environment of the container's other processes, so the risk above stays accepted, not removed.
+
+## Amendment 2026-12-24: contracts a task finishes, and the design check (add-interim-contracts)
+
+`vocab` #60 stopped on its first task because the design's own commit did not compile: it made two contract fields required before any code supplied them. A design now leaves such a contract in an *interim form*, for example with the field optional, and one task of the plan *finishes* it by writing the final form. That changes this decision in two places.
+
+- **An implementer may write the contract file its task finishes.** It writes the final form in the same patch as the code, so the green gates prove that all code and test data fit it. Every other contract stays the architect's, and the test author writes none.
+  - **The ledger decides which file:** the forms the task finishes by its accepted plan, joined with the accepted design that plan was made from. The worker writes them into `input.json` as `finishes`, and the build container's path guard and diff check use that.
+  - **The worker's re-check of the patch reads the ledger again,** never the build's input or outcome, so a forged one opens nothing. A file counts only if it lies under the target's contracts path and existed at `baseCommit`.
+  - **A patch that renames or copies files is refused,** as `diff-check`. The build container's patches never do, and git names only the new path of a rename.
+- **A design's commit is checked in the build container.** When its contracts need a check, the target's typecheck, lint and unit tests (the `base` gates) run on the pushed commit before a design reviewer runs or the owner is asked. It is the build task with `build --issue <n> --design`: no session, and the same refusal of factory credentials. Locally it gets no model credential either.
+
+**Not in the worker,** which would save a task start: it holds the App's key and the ledger, and must not run code an agent wrote.
+
+Accepted risk: nothing in code limits what the implementer changes within that one file. Its prompt allows only the final form, the green gates catch what breaks, and Review compares the contracts with the design.

@@ -5,7 +5,7 @@
  * failed attempt, with these messages as its evidence.
  */
 import { basename, posix } from "node:path";
-import type { PlanResult } from "@ceh/factory-artifacts";
+import type { InterimForm, PlanResult } from "@ceh/factory-artifacts";
 import { scenarioTitles } from "@ceh/factory-gates";
 import { writableFor } from "./config.ts";
 import { isWritable } from "./guard.ts";
@@ -18,6 +18,14 @@ export interface PlanPaths {
   testAuthor: readonly string[];
 }
 
+/** What the plan was made from: the latest accepted design's interim forms (add-interim-contracts, decision 3). */
+export interface PlanDesign {
+  /** The target's contracts path. */
+  contracts: string;
+  /** Each is finished by exactly one unfinished task; empty for a change without a design. */
+  forms: readonly InterimForm[];
+}
+
 /** A checklist line of `tasks.md`, ticked or not: `- [ ] 1.2 Title` or `- [x] 1.2 Title`. */
 const TASK_LINE = /^\s*[-*] \[( |x|X)\] (\d+(?:\.\d+)+)(?=\s|$)/;
 
@@ -28,7 +36,8 @@ interface TaskLine {
 
 /**
  * Validates `plan` against the change in `changeDir` and the planner's `tasksMd`. `previous` is
- * `tasks.md` as it was before the session, on a re-plan: its ticked lines must stay as they were.
+ * `tasks.md` as it was before the session, on a re-plan: its ticked lines must stay as they were,
+ * and its ticked tasks are left out of the rules on interim forms and contract files.
  */
 export async function validatePlan(
   plan: PlanResult,
@@ -36,6 +45,7 @@ export async function validatePlan(
   tasksMd: string,
   previous: string | undefined,
   paths: PlanPaths,
+  design: PlanDesign,
 ): Promise<string[]> {
   const problems: string[] = [];
   const lines = taskLines(tasksMd);
@@ -72,28 +82,48 @@ export async function validatePlan(
     if (!assigned.has(title)) problems.push(`the scenario "${title}" is assigned to no task`);
   }
 
+  const before = previous === undefined ? new Map<string, TaskLine>() : taskLines(previous);
+  const isTicked = (id: string) => before.get(id)?.ticked === true;
+  const unfinished = plan.tasks.filter((task) => !isTicked(task.id));
+  const forms = new Map(design.forms.map((form) => [form.id, form]));
+  for (const task of unfinished) {
+    for (const id of new Set(task.finishes)) {
+      const form = forms.get(id);
+      if (form === undefined) problems.push(`task ${task.id} finishes the interim form ${id}, which is not in the design`);
+      else if (!task.files.includes(form.file)) problems.push(`task ${task.id} finishes the interim form ${id}, but its files do not include ${form.file}`);
+    }
+  }
+  for (const form of design.forms) {
+    const finishing = unfinished.filter((task) => task.finishes.includes(form.id)).map((task) => task.id);
+    if (finishing.length === 0) problems.push(`the interim form ${form.id} (${form.file}) is finished by no unfinished task`);
+    if (finishing.length > 1) problems.push(`the interim form ${form.id} is finished by more than one task: ${finishing.join(", ")}`);
+  }
+
   const changeId = basename(changeDir);
   const implementer = writableFor({ writable: [...paths.implementer] }, changeId);
   const testAuthor = writableFor({ writable: [...paths.testAuthor] }, changeId);
   for (const task of plan.tasks) {
     for (const file of task.files) {
+      // The implementer's globs exclude the contracts; only the task that finishes a form in one may list it.
+      if (isContractFile(file, design.contracts)) {
+        if (!isTicked(task.id) && !task.finishes.some((id) => forms.get(id)?.file === file)) {
+          problems.push(`task ${task.id}: the contract file ${file} is listed, but the task finishes no interim form in it`);
+        }
+        continue;
+      }
       if (!isPlainPath(file) || !isWritable(file, implementer)) {
-        problems.push(`task ${task.id}: the file ${file} is outside the implementer's paths (${implementer.join(", ")})`);
+        problems.push(`task ${task.id}: the file ${file} is outside the implementer's paths (${implementer.globs.join(", ")})`);
       }
     }
     for (const test of task.tests) {
       if (!isPlainPath(test) || !isWritable(test, testAuthor)) {
-        problems.push(`task ${task.id}: the test ${test} is outside the test author's paths (${testAuthor.join(", ")})`);
+        problems.push(`task ${task.id}: the test ${test} is outside the test author's paths (${testAuthor.globs.join(", ")})`);
       }
     }
   }
 
-  if (previous !== undefined) {
-    for (const [id, before] of taskLines(previous)) {
-      if (before.ticked && lines.get(id)?.line !== before.line) {
-        problems.push(`task ${id} is ticked and must stay as it was in tasks.md: "${before.line}"`);
-      }
-    }
+  for (const [id, { ticked, line }] of before) {
+    if (ticked && lines.get(id)?.line !== line) problems.push(`task ${id} is ticked and must stay as it was in tasks.md: "${line}"`);
   }
 
   return problems;
@@ -109,6 +139,11 @@ function taskLines(tasksMd: string): Map<string, TaskLine> {
     lines.set(id, { ticked: match?.[1] !== " ", line: raw.trim() });
   }
   return lines;
+}
+
+/** Whether `file` is a plain worktree-relative path under the target's contracts path. */
+export function isContractFile(file: string, contracts: string): boolean {
+  return isPlainPath(file) && file.startsWith(`${contracts.replace(/\/$/, "")}/`);
 }
 
 /** A worktree-relative path with no `.`, `..` or empty segments, and not absolute. */

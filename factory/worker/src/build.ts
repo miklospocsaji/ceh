@@ -7,6 +7,11 @@
  * starts it (add-build-loop design, "Build task invocation"): the role, input key and, for a
  * gates-only run, patch key come from the task's `next.json`, which `step` wrote.
  *
+ * `factory-build build --issue <n> --design` is a design's check (add-interim-contracts, decision 6),
+ * as the state machine's CheckDesign starts it: the input key comes from the issue's pointer, which
+ * Design wrote. It takes steps 1 to 3, then runs the `base` gates on the commit, with no session and
+ * no role, and writes the outputs of step 7 with an empty patch and no messages.
+ *
  * 1. Refuse to start (exit 2) if the environment holds any factory credential other than the
  *    model credential. The error names the variable, never its value.
  * 2. Read `input.json` from the store; check it, load its target (which must be the image's,
@@ -31,6 +36,11 @@
  * session's prompt holds it, and corrected tests that all pass are refused, not taken as a task
  * built already, unless the implementer's patch was empty.
  *
+ * A task that finishes an interim form of a contract (add-interim-contracts) has `finishes` in its
+ * input: the prompt holds the forms, the implementer's guard and diff check allow their contract
+ * files, and its test author's tests may always pass at once, since an implementer runs either way.
+ * The worker checks the patch again against its own ledger.
+ *
  * Exit 0 when the outcome is written, whether it passed or failed; 1 on a crash, with no outcome;
  * 2 on bad input.
  */
@@ -38,12 +48,13 @@ import { execFile } from "node:child_process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, posix, relative, sep } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { BuildOutcome, CodeReviewFinding, PlanResult, QaBuildFindings, type GatesResult } from "@ceh/factory-artifacts";
+import { BuildOutcome, CodeReviewFinding, InterimForm, PlanResult, QaBuildFindings, type GatesResult } from "@ceh/factory-artifacts";
 import { redact, redactValue, runGates as defaultRunGates, targetGates, type RunGatesOptions } from "@ceh/factory-gates";
 import {
   AttemptFailed,
   diffCheck,
   diffPatch,
+  isContractFile,
   JsonlRecorder,
   RoleConfigError,
   renderTaskPrompt,
@@ -53,7 +64,7 @@ import {
   type Role,
   type RunRole,
 } from "@ceh/factory-roles";
-import { BUILD_ROLES, buildGateMode, nextBuildKey, parseNextBuild } from "@ceh/factory-orchestrator";
+import { BUILD_ROLES, buildGateMode, DESIGN_CHECK_ROLE, grantedContractFiles, nextBuildKey, nextDesignCheckKey, parseNextBuild, parseNextDesignCheck } from "@ceh/factory-orchestrator";
 import { commandArgs, TargetConfigError, type Target } from "@ceh/factory-target";
 import { z } from "zod";
 import { checkKey, InvalidStoreKey, type ArtifactStore } from "./store.ts";
@@ -63,7 +74,7 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 
 export const BUILD_EXIT = { ok: 0, error: 1, invalid: 2 } as const;
 
-export const BUILD_USAGE = "Usage: factory-build <role> --input <key> [--patch <key>]\n       factory-build build --change <change id> --task <task id>\n";
+export const BUILD_USAGE = "Usage: factory-build <role> --input <key> [--patch <key>]\n       factory-build build --change <change id> --task <task id>\n       factory-build build --issue <n> --design\n";
 
 /** Factory credentials other than the model credential: the build container refuses to start with any of them (ADR 0011). */
 export const FACTORY_CREDENTIALS = [
@@ -87,6 +98,7 @@ const ROLE_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const FROM_NEXT = "build";
 /** A change id (kebab-case, as Intake derives it) and a plan's task id. */
 const CHANGE_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const ISSUE_NUMBER = /^[1-9]\d{0,9}$/;
 const TASK_ID = /^\d{1,4}(\.\d{1,4}){1,4}$/;
 
 /** `input.json`: what the worker hands one build container run. */
@@ -113,8 +125,22 @@ export const BuildInput = z.strictObject({
   fixRound: z.literal(true).optional(),
   /** For the test author, when its tests were labelled `test-defect` (add-test-defect-route): the implementer's failed attempt, bounded. */
   returned: z.strictObject({ evidence: z.string(), notes: z.string(), patch: z.string() }).optional(),
+  /** The interim forms the task finishes, by the accepted plan and design (add-interim-contracts). */
+  finishes: z.array(InterimForm).min(1).optional(),
 });
 export type BuildInput = z.infer<typeof BuildInput>;
+
+/** A design check's `input.json` (add-interim-contracts, decision 6): a commit to run the `base` gates on, with no task or role. */
+export const DesignCheckInput = z.strictObject({
+  target: BuildInput.shape.target,
+  changeId: BuildInput.shape.changeId,
+  branch: BuildInput.shape.branch,
+  baseCommit: BuildInput.shape.baseCommit,
+  cloneUrl: BuildInput.shape.cloneUrl,
+  /** The scenario titles of unfinished tasks whose tests are committed: a test named with exactly one of them may fail. */
+  toleratedScenarios: z.array(z.string().min(1)),
+});
+export type DesignCheckInput = z.infer<typeof DesignCheckInput>;
 
 export interface BuildDeps {
   env: Record<string, string | undefined>;
@@ -156,8 +182,10 @@ export async function runBuild(argv: string[], deps: BuildDeps): Promise<number>
   const secrets = MODEL_CREDENTIALS.flatMap((name) => deps.env[name] ?? []);
 
   try {
-    const { roleName, inputKey, patchKey } = await resolveBuildArgs(deps.store, parseBuildArgs(argv));
-    const input = await readInput(deps.store, inputKey);
+    const args = parseBuildArgs(argv);
+    if ("issueNumber" in args) return await checkDesign(deps, args.issueNumber, secrets);
+    const { roleName, inputKey, patchKey } = await resolveBuildArgs(deps.store, args);
+    const input = await readInput(deps.store, inputKey, BuildInput);
     const target = await requireTarget(deps, input.target);
     const role = await requireBuildRole(deps, roleName, target);
     const patch = patchKey === undefined ? undefined : await readPatch(deps.store, role, patchKey);
@@ -198,15 +226,15 @@ async function resolveBuildArgs(store: ArtifactStore, args: BuildArgs | { change
   return checkedArgs(next.role, next.input, next.mode === "gates-only" ? next.patch : undefined);
 }
 
-function parseBuildArgs(argv: string[]): BuildArgs | { changeId: string; taskId: string } {
+function parseBuildArgs(argv: string[]): BuildArgs | { changeId: string; taskId: string } | { issueNumber: number } {
   let positionals: string[];
-  let values: { input?: string | undefined; patch?: string | undefined; change?: string | undefined; task?: string | undefined };
+  let values: { input?: string | undefined; patch?: string | undefined; change?: string | undefined; task?: string | undefined; issue?: string | undefined; design?: boolean | undefined };
   try {
     const parsed = parseArgs({
       args: argv,
       allowPositionals: true,
       strict: true,
-      options: { input: { type: "string" }, patch: { type: "string" }, change: { type: "string" }, task: { type: "string" } },
+      options: { input: { type: "string" }, patch: { type: "string" }, change: { type: "string" }, task: { type: "string" }, issue: { type: "string" }, design: { type: "boolean" } },
     });
     positionals = parsed.positionals;
     values = parsed.values;
@@ -217,6 +245,13 @@ function parseBuildArgs(argv: string[]): BuildArgs | { changeId: string; taskId:
   if (roleName === undefined) throw new InvalidInput("usage: no role given");
   if (rest.length > 0) throw new InvalidInput(`usage: unexpected argument ${rest[0] ?? ""}`);
 
+  if (values.design === true || values.issue !== undefined) {
+    const { issue } = values;
+    if (roleName !== FROM_NEXT || [values.input, values.patch, values.change, values.task].some((value) => value !== undefined)) throw new InvalidInput("usage: --issue and --design go with build, and with nothing else");
+    if (values.design !== true || issue === undefined) throw new InvalidInput("usage: a design check needs --issue and --design");
+    if (!ISSUE_NUMBER.test(issue)) throw new InvalidInput("usage: --issue must be an issue number");
+    return { issueNumber: Number(issue) };
+  }
   if (roleName === FROM_NEXT) {
     const { change, task } = values;
     if (values.input !== undefined || values.patch !== undefined) throw new InvalidInput("usage: build takes --change and --task, not --input or --patch");
@@ -252,7 +287,7 @@ async function readPatch(store: ArtifactStore, role: Role, key: string): Promise
   }
 }
 
-async function readInput(store: ArtifactStore, key: string): Promise<BuildInput> {
+async function readInput<T>(store: ArtifactStore, key: string, schema: z.ZodType<T>): Promise<T> {
   let raw: string;
   try {
     raw = await store.get(key);
@@ -265,7 +300,7 @@ async function readInput(store: ArtifactStore, key: string): Promise<BuildInput>
   } catch {
     throw new InvalidInput(`the input ${key} is not JSON`);
   }
-  const parsed = BuildInput.safeParse(data);
+  const parsed = schema.safeParse(data);
   if (!parsed.success) throw new InvalidInput(`the input ${key} is invalid:\n${z.prettifyError(parsed.error)}`);
   return parsed.data;
 }
@@ -302,14 +337,10 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
   const prefix = posix.dirname(inputKey);
   const key = (file: string) => `${prefix}/${file}`;
 
-  const worktree = join(deps.home, "work");
-  await clone(input, worktree, env);
-  const installStarted = performance.now();
-  await (deps.install ?? ((dir: string, command: string) => install(dir, command, env)))(worktree, target.commands.install);
-  const installMs = Math.round(performance.now() - installStarted);
-  deps.out(`factory-build: install: \`${target.commands.install}\` took ${(installMs / 1000).toFixed(1)} s\n`);
+  const { worktree, installMs } = await checkout(deps, target, input);
 
-  const stubs = role.writable.includes(TASK_STUBS) ? await newFiles(worktree, baseCommit, task.files) : [];
+  const stubs = role.writable.includes(TASK_STUBS) ? await newFiles(worktree, baseCommit, task.files.filter((file) => !isContractFile(file, target.contracts))) : [];
+  const contractFiles = await grantedContractFiles(role.name, input.finishes ?? [], target.contracts, (file) => existsAt(worktree, baseCommit, file));
   const recorder = new JsonlRecorder();
 
   let roleResult: unknown;
@@ -327,6 +358,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       ...(input.reviewFindings === undefined ? {} : { reviewFindings: input.reviewFindings }),
       ...(input.qaFindings === undefined ? {} : { qaFindings: input.qaFindings }),
       ...(input.returned === undefined ? {} : { returned: input.returned }),
+      ...(input.finishes === undefined ? {} : { finishes: { role: role.name, forms: input.finishes } }),
     });
     try {
       roleResult = await runRole(role, {
@@ -337,6 +369,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
         changeFiles: [],
         specs: [],
         taskStubs: stubs,
+        contractFiles,
         prompt,
       });
     } catch (error) {
@@ -346,7 +379,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
     }
   }
 
-  const check = await diffCheck(worktree, baseCommit, writableFor(role, changeId, stubs), stubs);
+  const check = await diffCheck(worktree, baseCommit, writableFor(role, changeId, stubs, contractFiles), stubs);
   if (reason === undefined && !check.passed) reason = "diff-check";
 
   let gatesKey: string | undefined;
@@ -358,8 +391,9 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       mode,
       ...(input.fixRound === true && mode === "red" ? { fixRound: true } : {}),
       // A task an earlier task built: its test author's passing tests run the green checks (add-contract-tasks).
-      // Not for corrected tests, which must fail again without the patch, if it changed anything (add-test-defect-route, decision 6).
-      ...(mode === "red" && input.fixRound !== true && (input.returned === undefined || input.returned.patch.trim() === "") ? { acceptBuilt: true } : {}),
+      // Not for corrected tests, which must fail again without the patch, if it changed anything (add-test-defect-route, decision 6);
+      // but always for a task that finishes an interim form, which is never done without its implementer (add-interim-contracts, decision 4).
+      ...(mode === "red" && input.fixRound !== true && (input.returned === undefined || input.returned.patch.trim() === "" || input.finishes !== undefined) ? { acceptBuilt: true } : {}),
       secrets,
       ...targetGates(target),
     });
@@ -398,6 +432,56 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
   return BUILD_EXIT.ok;
 }
 
+/** A design's check: the `base` gates on the input's commit, with no session (add-interim-contracts, decision 6). */
+async function checkDesign(deps: BuildDeps, issueNumber: number, secrets: string[]): Promise<number> {
+  const { store } = deps;
+  const pointer = nextDesignCheckKey(issueNumber);
+  let inputKey: string;
+  try {
+    inputKey = parseNextDesignCheck(await store.get(pointer)).input;
+  } catch (error) {
+    throw new InvalidInput(`cannot read the next design check ${pointer}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const input = await readInput(store, inputKey, DesignCheckInput);
+  const { changeId, baseCommit, toleratedScenarios } = input;
+  if (!inputKey.startsWith(`work-items/${changeId}/`)) throw new InvalidInput(`the input ${inputKey} is for the change ${changeId}`);
+  const target = await requireTarget(deps, input.target);
+  const key = (file: string) => `${posix.dirname(inputKey)}/${file}`;
+
+  const { worktree, installMs } = await checkout(deps, target, input);
+  const gates = await (deps.runGates ?? defaultRunGates)({ worktree, changeId, mode: "base", toleratedScenarios, secrets, ...targetGates(target) });
+  await store.put(key("gates.json"), `${JSON.stringify(gates, null, 2)}\n`);
+  await store.put(key("patch.diff"), "");
+  await store.put(key("messages.jsonl"), "");
+  const outcome = BuildOutcome.parse({
+    role: DESIGN_CHECK_ROLE,
+    outcome: gates.passed ? "passed" : "failed",
+    ...(gates.passed ? {} : { reason: "base" }),
+    // Nothing wrote to the clone but the target's own commands.
+    diffCheck: { passed: true, outside: [] },
+    gates: key("gates.json"),
+    patch: key("patch.diff"),
+    messages: key("messages.jsonl"),
+    baseCommit,
+    installMs,
+  });
+  await store.put(key("outcome.json"), `${JSON.stringify(outcome, null, 2)}\n`);
+  deps.out(`factory-build: design check of ${changeId} at ${baseCommit.slice(0, 7)}: ${outcome.outcome}\n`);
+  return BUILD_EXIT.ok;
+}
+
+/** The input's commit in `<home>/work`, with the target's dependencies installed, and how long that took. */
+async function checkout(deps: BuildDeps, target: Target, input: CloneInput): Promise<{ worktree: string; installMs: number }> {
+  const { env } = deps;
+  const worktree = join(deps.home, "work");
+  await clone(input, worktree, env);
+  const installStarted = performance.now();
+  await (deps.install ?? ((dir: string, command: string) => install(dir, command, env)))(worktree, target.commands.install);
+  const installMs = Math.round(performance.now() - installStarted);
+  deps.out(`factory-build: install: \`${target.commands.install}\` took ${(installMs / 1000).toFixed(1)} s\n`);
+  return { worktree, installMs };
+}
+
 /** No credential of any kind: git and pnpm see only these. The synth task's commands too (add-test-deploy). */
 export function toolEnv(env: Record<string, string | undefined>): Record<string, string> {
   return {
@@ -409,8 +493,10 @@ export function toolEnv(env: Record<string, string | undefined>): Record<string,
   };
 }
 
+type CloneInput = Pick<BuildInput, "branch" | "cloneUrl" | "baseCommit">;
+
 /** The branch, cloned with no token, at `baseCommit`. */
-async function clone(input: BuildInput, worktree: string, env: Record<string, string | undefined>): Promise<void> {
+async function clone(input: CloneInput, worktree: string, env: Record<string, string | undefined>): Promise<void> {
   const options = { env: toolEnv(env), maxBuffer: MAX_BUFFER };
   await run("git", ["clone", "--quiet", "--no-checkout", "--branch", input.branch, "--", input.cloneUrl, worktree], options);
   await run("git", ["checkout", "--quiet", "--detach", input.baseCommit], { ...options, cwd: worktree });
@@ -446,14 +532,15 @@ async function install(worktree: string, command: string, env: Record<string, st
 /** The task's files that did not exist at `baseCommit`: the test author's stubs. */
 async function newFiles(worktree: string, baseCommit: string, files: readonly string[]): Promise<string[]> {
   const found: string[] = [];
-  for (const file of files) {
-    try {
-      await run("git", ["cat-file", "-e", `${baseCommit}:${file}`], { cwd: worktree });
-    } catch {
-      found.push(file);
-    }
-  }
+  for (const file of files) if (!(await existsAt(worktree, baseCommit, file))) found.push(file);
   return found;
+}
+
+async function existsAt(worktree: string, commit: string, file: string): Promise<boolean> {
+  return run("git", ["cat-file", "-e", `${commit}:${file}`], { cwd: worktree }).then(
+    () => true,
+    () => false,
+  );
 }
 
 /** Every file of `openspec/changes/<changeId>/` in the clone, sorted; none if the folder is missing. */

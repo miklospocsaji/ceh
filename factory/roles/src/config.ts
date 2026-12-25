@@ -77,9 +77,16 @@ const DENIED_BROWSER_TOOL = /evaluate|run_code|network|config|storage|cookie|sta
 const MCP_RULE = /^mcp__([a-z][a-z0-9-]*)__([a-z][a-z0-9_]*)$/;
 const SERVER_NAME = /^[a-z][a-z0-9-]*$/;
 
+/**
+ * How hard the model thinks, by the SDK's levels. Required wherever a session is configured, with
+ * no default: the model's own default differs by model (upgrade-role-models design, decision 2).
+ */
+export const Effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
 export const RoleConfigSchema = z.strictObject({
   name: z.string().min(1),
   model: z.string().min(1),
+  effort: Effort,
   /**
    * Where the role may run: the worker, the build container that alone runs Bash (ADR 0011), or
    * the QA container that alone runs a browser (add-qa-explorer, ADR 0019).
@@ -160,7 +167,7 @@ export interface Role extends RoleConfig {
   /** The system prompt: `factory/roles/<role>.md`, with any frontmatter stripped. */
   prompt: string;
   schema: z.ZodType;
-  /** The repository-relative file that sets `maxTurns` and `maxBudgetUsd` (D9); `factory/roles/<role>.yaml` when unset. */
+  /** The repository-relative file that sets `maxTurns`, `maxBudgetUsd` and `effort` (D9); `factory/roles/<role>.yaml` when unset. */
   configFile?: string;
 }
 
@@ -249,15 +256,24 @@ function fill(role: string, field: string, text: string, values: ReadonlyMap<str
   });
 }
 
+/** What a role may write in one work item, worktree-relative. A path that matches either is writable (`isWritable`). */
+export interface WritablePaths {
+  /** Globs; a `!` glob excludes what it matches from the others. */
+  globs: readonly string[];
+  /** Files compared literally, which no `!` glob excludes: the contracts a task finishes (add-interim-contracts, decision 5). */
+  files: readonly string[];
+}
+
 /**
- * The role's writable globs for one work item: `{changeId}` filled in, and the entry
+ * The role's writable paths for one work item: its globs with `{changeId}` filled in, and the entry
  * `{taskStubs}` replaced by the given files, each matched literally. With no stubs, the entry is
- * dropped.
+ * dropped. `contractFiles` are the contract files the task may write, for the implementer only.
  */
-export function writableFor(role: Pick<RoleConfig, "writable">, changeId: string, taskStubs: readonly string[] = []): string[] {
-  return role.writable.flatMap((glob) =>
+export function writableFor(role: Pick<RoleConfig, "writable">, changeId: string, taskStubs: readonly string[] = [], contractFiles: readonly string[] = []): WritablePaths {
+  const globs = role.writable.flatMap((glob) =>
     glob === TASK_STUBS ? taskStubs.map((file) => escape(file)) : [glob.replaceAll(CHANGE_ID, changeId)],
   );
+  return { globs, files: [...contractFiles] };
 }
 
 export function stripFrontmatter(text: string): string {

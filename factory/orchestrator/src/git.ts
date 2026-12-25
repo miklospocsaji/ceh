@@ -185,6 +185,43 @@ async function changedUnder(worktree: string, paths: readonly string[]): Promise
   return files;
 }
 
+/**
+ * The files under `path` that differ between the branch's merge-base with the default branch and
+ * the worktree, and exist in it: committed, uncommitted and untracked ones, sorted.
+ */
+export async function changedFilesSince(worktree: string, defaultBranch: string, path: string): Promise<string[]> {
+  await git(worktree, "fetch", "--quiet", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`);
+  const mergeBase = await git(worktree, "merge-base", `refs/remotes/origin/${defaultBranch}`, "HEAD");
+  const tracked = await git(worktree, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", mergeBase, "--", path);
+  const untracked = await git(worktree, "ls-files", "-z", "--others", "--exclude-standard", "--", path);
+  return [...new Set([...tracked.split("\0"), ...untracked.split("\0")])].filter((file) => file !== "").sort();
+}
+
+/**
+ * The branch's own commit (after the default branch) whose message holds the line `trailer`, the
+ * newest if there are several; undefined if there is none.
+ */
+export async function commitWithTrailer(worktree: string, defaultBranch: string, trailer: string): Promise<string | undefined> {
+  const commits = await git(worktree, "log", "--format=%H%x00%B%x01", `refs/remotes/origin/${defaultBranch}..HEAD`);
+  for (const entry of commits.split("\x01")) {
+    const [commit = "", body = ""] = entry.trim().split("\0");
+    if (body.split("\n").includes(trailer)) return commit;
+  }
+  return undefined;
+}
+
+/** The git object id of `path` at `commit`, the same for the same content; "absent" when the commit has no such path. */
+export async function treeAt(worktree: string, commit: string, path: string): Promise<string> {
+  // `<mode> <type> <id>\t<path>`, or nothing.
+  const entry = await git(worktree, "ls-tree", commit, "--", path.replace(/\/$/, ""));
+  return entry.split(/\s/)[2] ?? "absent";
+}
+
+/** The commit the worktree is at. */
+export async function headCommit(worktree: string): Promise<string> {
+  return git(worktree, "rev-parse", "HEAD");
+}
+
 export interface ChangeFileReaderOptions {
   /** The local clone the work item's worktree is added to. */
   repo: string;

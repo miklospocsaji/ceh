@@ -6,6 +6,24 @@ import { z } from "zod";
 
 const text = z.string().min(1);
 
+/** The id of an interim form, as `design.md` numbers them: `I1`. */
+const InterimFormId = z.string().regex(/^I\d+$/, "an interim form id such as I1");
+
+/**
+ * A contract the design commits looser than the specs ask for, because its users are updated only
+ * later; one task of the plan finishes it by writing the final form (add-interim-contracts, decision 2).
+ */
+export const InterimForm = z.strictObject({
+  id: InterimFormId,
+  /** The contract file that holds it, worktree-relative. */
+  file: text,
+  interim: text,
+  final: text,
+  /** The code and test data that must be updated before the final form fits. */
+  waitsFor: text,
+});
+export type InterimForm = z.infer<typeof InterimForm>;
+
 /** The architect's result. */
 export const DesignResult = z.strictObject({
   summary: text,
@@ -16,6 +34,11 @@ export const DesignResult = z.strictObject({
   openQuestions: z.array(text),
   /** On a revision after the owner's `/revise`: what the revision changed (add-approval-feedback). */
   whatChanged: z.string().optional(),
+  /** The interim forms its contracts hold. Results stored before add-interim-contracts have none. */
+  interimForms: z
+    .array(InterimForm)
+    .refine((forms) => new Set(forms.map((form) => form.id)).size === forms.length, "each interim form needs an id of its own")
+    .default([]),
 });
 export type DesignResult = z.infer<typeof DesignResult>;
 
@@ -96,6 +119,8 @@ const PlanTask = z.strictObject({
   scenarios: z.array(text),
   /** The test files the test author writes, worktree-relative. */
   tests: z.array(text),
+  /** The ids of the design's interim forms this task makes final. Plans stored before add-interim-contracts have none. */
+  finishes: z.array(InterimFormId).default([]),
 });
 
 /** The planner's result (`tasks.json`); `validatePlan` checks it against the change. */
@@ -130,7 +155,8 @@ export type ClassificationResult = z.infer<typeof ClassificationResult>;
 
 /**
  * Why a build attempt failed: a runner failure reason, the diff check, a gate, or the patch of a
- * gates-only run that does not apply (`patch-conflict`, add-test-defect-route).
+ * gates-only run that does not apply (`patch-conflict`, add-test-defect-route). `base` is a design's
+ * commit that fails the base gates (add-interim-contracts).
  */
 export const BUILD_FAILURE_REASONS = [
   "max-turns",
@@ -144,6 +170,7 @@ export const BUILD_FAILURE_REASONS = [
   "diff-check",
   "red",
   "green",
+  "base",
   "patch-conflict",
 ] as const;
 

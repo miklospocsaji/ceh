@@ -3,11 +3,12 @@
 import { listAttempts, listMessages, listTasks, workItemCost, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import { describe, expect, it } from "vitest";
 import type { ArtifactStore } from "../src/build-io.ts";
+import { worktreePath } from "../src/git.ts";
 import { MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, step, type StepContext, type StepResult } from "../src/step.ts";
 import { buildTask as buildTaskOf, classified, CODE, currentWorkItem, SOURCE, TEST_FILE, TESTS, useBuildHarness, type Harness } from "./build-harness.ts";
 import type { FakeBuildStep } from "./fake-build-runner.ts";
 import type { FakeStep } from "./fake-role-runner.ts";
-import { BOT, CHANGE, CHANGE_ID, changedFiles, git, identityOf, plannedWorkItem, remoteHead, subjectsSince, useWorkItemFixture } from "./work-item-fixture.ts";
+import { BOT, CHANGE, CHANGE_ID, changedFiles, CONTRACT, FINAL_CONTRACT, finishingWorkItem, FORM, git, identityOf, plannedWorkItem, remoteHead, subjectsSince, useWorkItemFixture } from "./work-item-fixture.ts";
 
 const f = useWorkItemFixture("step");
 const builds = useBuildHarness(f);
@@ -154,6 +155,73 @@ describe("step", { timeout: 60_000 }, () => {
     expect(body).toContain("Parse the lookups");
     expect(body).toContain(lastOutput);
     expect((await listTasks(f.db.pool, workItem.id)).find((task) => task.taskId === "1.1")?.status).toBe("pending");
+  });
+
+  describe("escalating on the test author", () => {
+    const TEST_NOTES = "The branch does not compile without its tests.\n```\n@everyone\n";
+    const failedRed = (over: Partial<FakeBuildStep> = {}): FakeBuildStep => ({ ...TESTS, outcome: "failed", reason: "red", output: RED_OUTPUT, ...over });
+    const lastComment = () => f.forge.comments.at(-1)?.body ?? "";
+
+    it("Scenario: Escalation quotes the test author's notes", async () => {
+      await plannedWorkItem(f);
+      const h = harness([failedRed({ notes: "An earlier session's notes." }), failedRed(), failedRed({ notes: TEST_NOTES })]);
+
+      expect((await buildTask(h, "1.1")).at(-1)).toMatchObject({ kind: "escalate", reason: "test-author attempts" });
+
+      const body = lastComment();
+      // The fence is longer than the one in the notes, so they can't close it.
+      const quoted = body.indexOf(`The test author's notes, from its last session:\n\n\`\`\`\`\n${TEST_NOTES.trimEnd()}\n\`\`\`\``);
+      expect(quoted).toBeGreaterThan(0);
+      expect(body.indexOf(RED_OUTPUT)).toBeGreaterThan(quoted);
+      expect(body).not.toContain("An earlier session's notes.");
+      expect(body).not.toContain("implementer's notes");
+    });
+
+    it("Scenario: Escalation without test author notes", async () => {
+      await plannedWorkItem(f);
+      const h = harness([failedRed({ notes: "An earlier session's notes." }), failedRed(), { ...TESTS, outcome: "failed", reason: "max-turns" }]);
+
+      expect((await buildTask(h, "1.1")).at(-1)?.kind).toBe("escalate");
+
+      expect(lastComment()).toContain("The attempt failed with `max-turns`.");
+      expect(lastComment()).not.toContain("notes");
+    });
+
+    it("cuts long notes at the limit of the implementer's", async () => {
+      await plannedWorkItem(f);
+      const h = harness([failedRed(), failedRed(), failedRed({ notes: "x".repeat(10_000) })]);
+
+      await buildTask(h, "1.1");
+
+      expect(lastComment()).toContain("[cut: the first 4096 of 10000 bytes]");
+    });
+
+    it("escalates without the notes when the outcome can't be read", async () => {
+      await plannedWorkItem(f);
+      let reads = 0;
+      const losing: ArtifactStore = {
+        exists: (key) => builds.store().exists(key),
+        put: (key, body) => builds.store().put(key, body),
+        get: (key) => (key.endsWith("/test-author/3/outcome.json") && ++reads > 1 ? Promise.reject(new Error("NoSuchKey")) : builds.store().get(key)),
+      };
+      const h = harness([failedRed(), failedRed(), failedRed({ notes: TEST_NOTES })], [], { store: losing });
+
+      expect((await buildTask(h, "1.1")).at(-1)?.kind).toBe("escalate");
+
+      expect(reads).toBe(2);
+      expect(lastComment()).toContain(RED_OUTPUT);
+      expect(lastComment()).not.toContain("notes");
+    });
+
+    it("does not quote the test author when the implementer's attempts escalate", async () => {
+      await plannedWorkItem(f);
+      const bug = classified("bug", BUG_EVIDENCE);
+      const h = harness([failedRed({ notes: TEST_NOTES }), TESTS, failedGreen(), failedGreen(), failedGreen()], [bug, bug, bug]);
+
+      expect((await buildTask(h, "1.1")).at(-1)).toMatchObject({ kind: "escalate", reason: "implementer attempts" });
+
+      expect(lastComment()).not.toContain("test author's notes");
+    });
   });
 
   it("Scenario: Spec ambiguity goes to the owner", async () => {
@@ -330,5 +398,152 @@ describe("step", { timeout: 60_000 }, () => {
     expect((await listMessages(f.db.pool, testAttempt?.id ?? "")).length).toBe(messages);
     // The implementer's input is written once, for an attempt that is still to run.
     expect((await attemptsOf(workItem, "implementer")).map((attempt) => attempt.outcome)).toEqual([null]);
+  });
+});
+
+describe("step: the contract file a task finishes (add-interim-contracts)", { timeout: 60_000 }, () => {
+  const FINISHED: FakeBuildStep = { files: { ...CODE.files, [CONTRACT]: FINAL_CONTRACT } };
+
+  it("Scenario: Finished form is committed with its task", async () => {
+    await finishingWorkItem(f);
+    const h = harness([TESTS, FINISHED]);
+
+    expect((await buildTask(h, "1.1")).at(-1)?.kind).toBe("done");
+
+    const head = remoteHead(f);
+    expect(changedFiles(f, head)).toEqual([CONTRACT, SOURCE, `${CHANGE}/tasks.md`].sort());
+    expect(`${git(f.remote, "show", `${head}:${CONTRACT}`)}\n`).toBe(FINAL_CONTRACT);
+    expect(git(f.remote, "show", `${head}:${CHANGE}/tasks.md`)).toContain("- [x] 1.1 Parse the lookups");
+    expect(h.build.calls.map((call) => call.input.finishes)).toEqual([[FORM], [FORM]]);
+
+    // A task that finishes nothing has no such part.
+    await step(h.ctx, await current(), "1.2");
+    const input = JSON.parse(await builds.store().get(`work-items/${CHANGE_ID}/tasks/1.2/test-author/1/input.json`)) as object;
+    expect(input).not.toHaveProperty("finishes");
+  });
+
+  it("Scenario: Forged contract permission is refused", async () => {
+    const workItem = await finishingWorkItem(f);
+    const h = harness([TESTS, FINISHED, { files: { "app/domain/test/books.test.ts": "// tests\n" } }, { files: { "app/domain/src/books.ts": "export {};\n", [CONTRACT]: "export type Translated = string;\n" } }]);
+    await buildTask(h, "1.1");
+    await step(h.ctx, await current(), "1.2");
+    await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.2" });
+    await step(h.ctx, await current(), "1.2");
+    const before = remoteHead(f);
+
+    // Task 1.2 finishes nothing; its stored input says it does, and its outcome claims a passed diff check.
+    const key = `work-items/${CHANGE_ID}/tasks/1.2/implementer/1/input.json`;
+    const input = JSON.parse(await builds.store().get(key)) as object;
+    await builds.store().put(key, JSON.stringify({ ...input, finishes: [FORM] }));
+    await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.2" });
+    expect(await step(h.ctx, await current(), "1.2")).toMatchObject({ kind: "build" });
+
+    expect(remoteHead(f)).toBe(before);
+    const forged = (await attemptsOf(workItem, "implementer")).find((attempt) => attempt.taskId === "1.2");
+    expect(forged).toMatchObject({ outcome: "failed", failureReason: "diff-check", classification: { kind: "bug" } });
+    expect(JSON.stringify(forged?.classification)).toContain(CONTRACT);
+  });
+
+  // The outcome claims a passed diff check and passed gates.
+  const replaced = (mode: string, blob: string) =>
+    [`diff --git a/${CONTRACT} b/${CONTRACT}`, "deleted file mode 100644", `--- a/${CONTRACT}`, "+++ /dev/null", "@@ -1 +0,0 @@", "-export type Translated = boolean | undefined;", `diff --git a/${CONTRACT} b/${CONTRACT}`, `new file mode ${mode}`, "--- /dev/null", `+++ b/${CONTRACT}`, "@@ -0,0 +1 @@", ...blob.split("\n")].join("\n");
+  const expectRefused = async (patch: string) => {
+    const workItem = await finishingWorkItem(f);
+    const h = harness([TESTS, FINISHED]);
+    await step(h.ctx, await current(), "1.1");
+    await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.1" });
+    await step(h.ctx, await current(), "1.1");
+    const before = remoteHead(f);
+    await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.1" });
+    await builds.store().put(`work-items/${CHANGE_ID}/tasks/1.1/implementer/1/patch.diff`, patch);
+
+    expect(await step(h.ctx, await current(), "1.1")).toMatchObject({ kind: "build" });
+
+    expect(remoteHead(f)).toBe(before);
+    const worktree = worktreePath(CHANGE_ID, f.home);
+    expect(git(worktree, "status", "--porcelain")).toBe("");
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(before);
+    const [refused] = await attemptsOf(workItem, "implementer");
+    expect(refused).toMatchObject({ outcome: "failed", failureReason: "diff-check", classification: { kind: "bug", evidence: expect.stringContaining(`not a regular file, so nothing of it was committed: ${CONTRACT}.`) as unknown } });
+  };
+
+  it("Scenario: Contract turned into a symlink is refused", async () => {
+    await expectRefused(replaced("120000", "+../../domain/src/lookups.ts\n\\ No newline at end of file\n"));
+  });
+
+  it("refuses a contract turned into a git repository", async () => {
+    await expectRefused(replaced("160000", `+Subproject commit ${"1".repeat(40)}\n`));
+  });
+
+  it("never commits a contract from the test author of a finishing task", async () => {
+    const workItem = await finishingWorkItem(f);
+    const planHead = remoteHead(f);
+    const h = harness([{ files: { ...TESTS.files, [CONTRACT]: FINAL_CONTRACT } }]);
+
+    await step(h.ctx, await current(), "1.1");
+    await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.1" });
+    await step(h.ctx, await current(), "1.1");
+
+    expect(remoteHead(f)).toBe(planHead);
+    expect((await attemptsOf(workItem, "test-author"))[0]).toMatchObject({ outcome: "failed", failureReason: "diff-check" });
+  });
+
+  it("grants no file that is not at the base commit, to either role", async () => {
+    const file = "app/contracts/src/missing.ts";
+    const workItem = await finishingWorkItem(f, { ...FORM, file });
+    const planHead = remoteHead(f);
+    const h = harness([{ files: { ...TESTS.files, [file]: "export {};\n" } }, TESTS, { files: { ...CODE.files, [file]: "export {};\n" } }]);
+
+    for (let i = 0; i < 3; i += 1) {
+      await step(h.ctx, await current(), "1.1");
+      await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.1" });
+    }
+    await step(h.ctx, await current(), "1.1");
+
+    expect(h.build.calls.map((call) => call.next.role)).toEqual(["test-author", "test-author", "implementer"]);
+    expect((await attemptsOf(workItem, "test-author")).map((attempt) => attempt.failureReason).slice(0, 2)).toEqual(["diff-check", null]);
+    expect((await attemptsOf(workItem, "implementer"))[0]).toMatchObject({ failureReason: "diff-check" });
+    expect(subjectsSince(f, planHead)).toEqual([`test(${CHANGE_ID}): tests for task 1.1`]);
+  });
+
+  const MOVED = "app/domain/src/moved.ts";
+  const moves = (from: string, to: string, kind = "rename", [source, target] = ["from", "to"]) =>
+    `diff --git a/${from} b/${to}\nsimilarity index 100%\n${kind} ${source} ${from}\n${kind} ${target} ${to}\n`;
+  it.each([
+    ["a rename of a contract", moves(CONTRACT, MOVED), [CONTRACT, MOVED]],
+    ["a copy of a contract", moves(CONTRACT, MOVED, "copy"), [CONTRACT, MOVED]],
+    ["a rename in git's old spelling", moves(CONTRACT, MOVED, "rename", ["old", "new"]), [CONTRACT, MOVED]],
+    ["a rename with quoted paths", moves(CONTRACT, MOVED).replaceAll(`rename from ${CONTRACT}`, 'rename from "app/contracts/src/br\\157wse.ts"'), [CONTRACT, MOVED]],
+    ["a rename with no rename header", `diff --git a/${CONTRACT} b/${MOVED}\n--- a/${CONTRACT}\n+++ b/${MOVED}\n@@ -1 +1 @@\n-export type Translated = boolean | undefined;\n+export type Translated = string;\n`, [CONTRACT, MOVED]],
+    ["a rename between writable paths", moves(SOURCE, MOVED), [SOURCE, MOVED]],
+  ])("refuses a forged patch that holds %s", async (_what, patch, named) => {
+    const workItem = await finishingWorkItem(f);
+    const h = harness([TESTS, CODE]);
+    await step(h.ctx, await current(), "1.1");
+    await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.1" });
+    await step(h.ctx, await current(), "1.1");
+    const before = remoteHead(f);
+    // The outcome claims a passed diff check and passed gates.
+    await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.1" });
+    await builds.store().put(`work-items/${CHANGE_ID}/tasks/1.1/implementer/1/patch.diff`, patch);
+
+    expect(await step(h.ctx, await current(), "1.1")).toMatchObject({ kind: "build" });
+
+    expect(remoteHead(f)).toBe(before);
+    const worktree = worktreePath(CHANGE_ID, f.home);
+    expect(git(worktree, "status", "--porcelain")).toBe("");
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(before);
+    const [forged] = await attemptsOf(workItem, "implementer");
+    expect(forged).toMatchObject({ outcome: "failed", failureReason: "diff-check", classification: { kind: "bug" } });
+    for (const path of named) expect(JSON.stringify(forged?.classification)).toContain(path);
+  });
+
+  it("does not take a source line for a rename header", async () => {
+    await finishingWorkItem(f);
+    const text = `rename from ${CONTRACT}\nrename to x\ncopy from ${CONTRACT}\n`;
+    const h = harness([TESTS, { files: { ...FINISHED.files, [SOURCE]: `/*\n${text}*/\nexport const run = () => [];\n` } }]);
+
+    expect((await buildTask(h, "1.1")).at(-1)?.kind).toBe("done");
+    expect(git(f.remote, "show", `${remoteHead(f)}:${SOURCE}`)).toContain(text);
   });
 });

@@ -28,16 +28,25 @@ const GateCheck = z.strictObject({
   tests: z.array(GateTest).optional(),
 });
 
-/** `gates.json`: the result of the red or green gates for one task of a change. */
-export const GatesResult = z.strictObject({
-  mode: z.enum(["red", "green"]),
-  changeId: z.string().min(1),
-  taskId: z.string().min(1),
-  passed: z.boolean(),
-  /** Set when the red gate ran in its fix-round form, where the task's tests may already pass (add-reviewer). */
-  fixRound: z.literal(true).optional(),
-  checks: z.array(GateCheck),
-});
+/**
+ * `gates.json`: the result of the red or green gates for one task of a change, or of the base
+ * gates for a commit with no task (add-interim-contracts).
+ */
+export const GatesResult = z
+  .strictObject({
+    mode: z.enum(["red", "green", "base"]),
+    changeId: z.string().min(1),
+    /** Set in red and green mode, and only there. */
+    taskId: z.string().min(1).optional(),
+    passed: z.boolean(),
+    /** Set when the red gate ran in its fix-round form, where the task's tests may already pass (add-reviewer). */
+    fixRound: z.literal(true).optional(),
+    checks: z.array(GateCheck),
+  })
+  .superRefine((result, ctx) => {
+    if (result.mode === "base" && result.taskId !== undefined) ctx.addIssue({ code: "custom", path: ["taskId"], message: "the base gates have no task" });
+    if (result.mode !== "base" && result.taskId === undefined) ctx.addIssue({ code: "custom", path: ["taskId"], message: `the ${result.mode} gates need a task id` });
+  });
 
 export type GatesResult = z.infer<typeof GatesResult>;
 export type GateCheck = z.infer<typeof GateCheck>;

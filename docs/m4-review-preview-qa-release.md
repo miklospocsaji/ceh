@@ -54,7 +54,7 @@ A pull request merged by hand in any other state stops what runs and starts a ne
 
 ## 3. Reviewer
 
-- **Role:** `reviewer`, `claude-sonnet-5-5`, Read, Grep and Glob only, in the worker. No writable paths, 25 turns, $1.50 per session (doubled from $0.75 on 4 December 2026). It has no Bash, so it never runs the code it reads.
+- **Role:** `reviewer`, `claude-opus-5-6` at `high` effort, Read, Grep and Glob only, in the worker. No writable paths, 25 turns, $3.00 per session (Sonnet 5.5 until 24 December 2026, with $0.75 at first and $1.50 since 4 December 2026; ADR 0021). It has no Bash, so it never runs the code it reads.
 - **Input**, as files the runner writes into a read-only scratch folder beside the clone, never as transcripts:
   - the change's diff from the merge base with the default branch to the branch head
   - `proposal.md`, the delta specs, `design.md`, `tasks.md` and the contracts
@@ -118,7 +118,7 @@ A pull request merged by hand in any other state stops what runs and starts a ne
 
 Settled in detail by `add-qa-explorer` (its `design.md`, decisions 1 to 13) and ADR 0019. `add-qa-skip-check` changed what a QA run checks and how it is judged (ADR 0019, amendment of 21 December 2026), and this section says it as changed. In short:
 
-- **Role:** `qa-explorer`, `claude-opus-5-5`, with Read on its input folder and two Playwright MCP servers. 150 turns and $5.00 a session, set only in `qa-explorer.yaml` (D9; Sonnet 5.5, 60 turns and $1.50 at first, 100 turns until `fix-qa-run-gaps`).
+- **Role:** `qa-explorer`, `claude-opus-5-6` at `medium` effort, with Read on its input folder and two Playwright MCP servers. 150 turns and $5.00 a session, set only in `qa-explorer.yaml` (D9; Sonnet 5.5, 60 turns and $1.50 at first, 100 turns until `fix-qa-run-gaps`, Opus 5.5 until 24 December 2026).
 - **When:** at once after a good deploy. CheckTest no longer comments on success: it plans the QA run, writes the first QA input, and the work item is `qa`. The owner hears once, when QA has run (decision 1).
 - **Where it runs:** in a new **QA task**, not the worker (D4, ADR 0019). The browser runs JavaScript from an agent-written app, and Chromium in Fargate runs without its own sandbox. So the QA task follows the build container's pattern (ADR 0011):
   - its own image, the worker Dockerfile's `qa` stage: Playwright MCP and the Chromium headless shell its Playwright pins, pinned and owned by root
@@ -241,7 +241,7 @@ The loader's existing checks apply to the new commands: plain words, no shell. T
 - **The state machine** gains Review, OpenPullRequest (moved after Review), AcquireTest, PrepareTest, SynthTest, DeployTest, CheckTest and WaitDeploy (exit 22: deploy again after an infrastructure failure), QA, AwaitAcceptance, Release and Rejected. There is no ReleaseTest (section 4). The fix-round Choices go back into BuildTasks with the reopened task ids.
 - **The webhook** subscribes to `pull_request` events (`closed`), and the GitHub App gains that subscription. The App's existing permissions cover pushing `test`, merging and reviews. Reading CI status needs `checks: read` and `statuses: read`, which the first change verifies.
 - **Repository settings in the target, by the owner:** the `test` branch, under a ruleset that forbids updates, force pushes and deletion, with the `ceh-app` App as its one bypass actor (set and checked on 6 December 2026, ADR 0009).
-- **Cost:** three more task kinds per work item, each a Fargate start of about a minute. A test deploy with CloudFront updates takes a few minutes. Model spend grows by a review (about $0.50) and a QA run (about $1.50; more since `add-qa-skip-check`, which runs one Opus session per batch) per round. That is an estimate, and not charged per token while cloud runs use the subscription (ADR 0006, amendment of 4 December 2026): it counts towards the plan's usage limits and the $50 per work item ($20 until 21 December 2026). In `api-key` mode it is real money, inside the $5 per work item, though tighter.
+- **Cost:** three more task kinds per work item, each a Fargate start of about a minute. A test deploy with CloudFront updates takes a few minutes. Model spend grows by a review (about $0.50) and a QA run (about $1.50; more since `add-qa-skip-check`, which runs one Opus session per batch) per round. That is an estimate, and not charged per token while cloud runs use the subscription (ADR 0006, amendment of 4 December 2026): it counts towards the plan's usage limits and the $80 per work item ($20 until 21 December 2026, $50 until 24 December 2026). In `api-key` mode it is real money, inside the $5 per work item, though tighter.
 
 ## 10. Ledger
 
@@ -324,7 +324,7 @@ Settled with the owner on 3 December 2026, in `add-test-deploy`'s planning (ADR 
 - [x] **A failed deploy escalates; there are no deploy fix rounds.** Only `infra` is deployed again, once. A CloudFormation error names no plan task; fix rounds can come later if deploys fail often.
 - [x] **The deployer checks the assembly, including a list of allowed stacks.** Without it, an agent-written stack named `VocabApp-prod` would be deployed over production.
 
-- [x] **D9. Per-session budgets:** reviewer $0.75 ($1.50 since 4 December 2026) and 25 turns, QA explorer $1.50 and 60 turns ($5.00 and 100 turns since 21 December 2026, 150 turns with `fix-qa-run-gaps`), measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
+- [x] **D9. Per-session budgets:** reviewer $0.75 ($1.50 since 4 December 2026, $3.00 since 24 December 2026) and 25 turns, QA explorer $1.50 and 60 turns ($5.00 and 100 turns since 21 December 2026, 150 turns with `fix-qa-run-gaps`), measured in the exit run. **They must be easy to change:** each limit is one line in its role's YAML (`maxTurns`, `maxBudgetUsd`), as for every role today, and nothing else holds it. No code, test or prompt repeats a number; tests read the YAML. When a session stops on a limit, the escalation and the summary name the role, the limit and its value, so it's clear which line to raise. A change takes effect with the next image deploy. If the exit run shows QA's 60 turns are too few, the fallback is one QA session per viewport.
 
 ## 14. Exit
 

@@ -89,8 +89,9 @@ async function proposalSummary(ctx: AwaitApprovalContext, workItem: WorkItemRow)
   });
 }
 
+/** The architect's result, by role: the design's check is a succeeded attempt in state `design` too (add-interim-contracts, decision 14). */
 async function designSummary(ctx: AwaitApprovalContext, workItem: WorkItemRow): Promise<string> {
-  const accepted = (await listAttempts(ctx.db, workItem.id)).filter((attempt) => attempt.state === "design" && attempt.outcome === "succeeded").at(-1);
+  const accepted = (await listAttempts(ctx.db, workItem.id)).filter((attempt) => attempt.state === "design" && attempt.role === "architect" && attempt.outcome === "succeeded").at(-1);
   if (accepted === undefined) throw new Error(`work item ${workItem.changeId} has no succeeded design attempt`);
   const result = DesignResult.parse(accepted.result);
   const whatChanged = revisedWhatChanged(accepted, result.whatChanged);

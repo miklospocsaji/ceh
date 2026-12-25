@@ -42,7 +42,7 @@ export interface History {
   /** The test author's tests are committed, and not sent back since. */
   tested: boolean;
   testFailures: number;
-  /** The test author's last failed attempt. */
+  /** The test author's last failed attempt: an escalation on its attempts quotes its notes. */
   testFailure: AttemptRow | undefined;
   sessions: number;
   infra: number;

@@ -65,9 +65,11 @@ import {
 import { effectiveAuthMode, questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
 import type { Approver, Reviser, TaskTokens } from "../approval.ts";
 import type { ArtifactStore } from "../build-io.ts";
+import { pendingDesignFlaw } from "../design-flaw.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
 import { qaEscalation } from "../check-qa.ts";
+import { resumeTarget } from "../intake.ts";
 import { reviewEscalation } from "../review.ts";
 import { freeTestLocked, TEST_ENVIRONMENT, type FreeOutcome } from "../test-environment.ts";
 import { ABORT_ERROR, clusterOf, latestOpenTask, resumeExecutionName, type EcsTasks, type Executions } from "./executions.ts";
@@ -437,7 +439,7 @@ async function decideAbort(ctx: CommandContext, command: Command, workItem: Work
  * open or its pull request merged (add-acceptance-release), and its pull request is not open with
  * the work item `pr-open`. A `released` or `rejected` work item is done. A name taken already (a redelivery) counts as started. The new
  * execution's Adopt stores its ARN, so a start that never ran can be repeated; the comment's text is
- * the guidance the next role gets.
+ * the guidance the next role gets. The reply names where Adopt enters by Adopt's own decision.
  */
 async function decideResume(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined, recorded: CommentRow): Promise<Decision> {
   if (workItem === undefined) return { outcome: "refused", reply: resumeNoWorkItemReply(command) };
@@ -456,12 +458,15 @@ async function decideResume(ctx: CommandContext, command: Command, workItem: Wor
   if ((await executions.describe(workItem.executionArn)).status === "RUNNING") return { outcome: "refused", reply: resumeRunningReply(command, workItem) };
   if (command.text === "" && (await reviewEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
   if (command.text === "" && (await qaEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command, "qa") };
+  // Before the start: the new execution's Adopt changes what this reads.
+  const { uncheckedDesign } = await resumeTarget(ctx, workItem);
+  const design = uncheckedDesign ? ((await pendingDesignFlaw(ctx.db, workItem.id)) === undefined ? "unchecked" : "flawed") : undefined;
   try {
     await executions.start(resumeExecutionName(workItem.issueNumber, recorded.githubCommentId), JSON.stringify({ issueNumber: workItem.issueNumber, resume: true }));
   } catch (error) {
     if (!(error instanceof Error && error.name === "ExecutionAlreadyExists")) throw error;
   }
-  return { outcome: "applied", reply: resumingReply(workItem, command.text !== "") };
+  return { outcome: "applied", reply: resumingReply(workItem, command.text !== "", design) };
 }
 
 async function decideApprove(ctx: CommandContext, workItem: WorkItemRow | undefined): Promise<Decision> {

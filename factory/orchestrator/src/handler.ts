@@ -45,8 +45,9 @@ export type WorkItemState =
  * - `design`: to Design (Approved, for a `medium` or `large` change)
  * - `plan`: to Plan (Approved for a `small` change, or Design once the reviewer approved)
  * - `owner-review`: Design for a `large` change, to the owner's design approval
+ * - `check-design`: Design, to the build container, which checks the design's commit; then Design again
  */
-export type Route = "design" | "plan" | "owner-review";
+export type Route = "design" | "plan" | "owner-review" | "check-design";
 
 export interface HandlerContext {
   db: Db;

@@ -12,6 +12,7 @@
  *   corrected tests are committed, then with the check of the last patch (`build-history.ts`).
  */
 import { listAttempts, listComments, type AttemptRow, type CommentRow, type Db, type TaskRow } from "@ceh/factory-ledger";
+import { DESIGN_CHECK_ROLE } from "./build-io.ts";
 import { commandText } from "./feedback.ts";
 
 /** The question sessions, which run beside the execution: they never take the guidance. */
@@ -55,7 +56,7 @@ export interface ResumeGuidance {
 
 /**
  * The latest `/resume`'s text, while no role has run since it; undefined for a `/resume` without
- * text, or once a role (not a question session) has started an attempt after it. An attempt in
+ * text, or once a role (not a question session or a design check, which has no session) has started an attempt after it. An attempt in
  * Build used it only if it names the comment, as each session given it does.
  */
 export async function resumeGuidance(db: Db, workItemId: string): Promise<ResumeGuidance | undefined> {
@@ -64,7 +65,7 @@ export async function resumeGuidance(db: Db, workItemId: string): Promise<Resume
   const text = commandText(resume);
   if (text === "") return undefined;
   const used = (await listAttempts(db, workItemId))
-    .filter((attempt) => !QUESTION_STATES.includes(attempt.state) && attempt.startedAt > resume.receivedAt)
+    .filter((attempt) => !QUESTION_STATES.includes(attempt.state) && attempt.role !== DESIGN_CHECK_ROLE && attempt.startedAt > resume.receivedAt)
     .some((attempt) => attempt.state !== "build" || attempt.commentIds.includes(resume.id));
   return used ? undefined : { text, commentId: resume.id };
 }

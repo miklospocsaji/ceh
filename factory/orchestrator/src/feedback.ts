@@ -54,13 +54,20 @@ function answerOf(attempt: AttemptRow | undefined): string | undefined {
 
 /**
  * Whether a run of `state` is a revision: the stage has an applied `/revise` newer than the
- * state's last succeeded attempt. `since` is when the latest revision arrived: the run's attempts
- * are counted from it.
+ * state's last succeeded attempt, or the one `answer` reads: Design's must also have passed its
+ * check (add-interim-contracts, decision 13). `since` is when the latest revision arrived: the run's
+ * attempts are counted from it.
  */
-export async function revisionRun(db: Db, workItemId: string, state: string, feedback: StageFeedback): Promise<{ revision: boolean; since: Date | undefined }> {
+export async function revisionRun(
+  db: Db,
+  workItemId: string,
+  state: string,
+  feedback: StageFeedback,
+  answer: (db: Db, workItemId: string) => Promise<AttemptRow | undefined> = async () => (await listAttempts(db, workItemId)).filter((attempt) => attempt.state === state && attempt.outcome === "succeeded").at(-1),
+): Promise<{ revision: boolean; since: Date | undefined }> {
   const latest = feedback.revisions.at(-1);
   if (latest === undefined) return { revision: false, since: undefined };
-  const succeeded = (await listAttempts(db, workItemId)).filter((attempt) => attempt.state === state && attempt.outcome === "succeeded").at(-1);
+  const succeeded = await answer(db, workItemId);
   const revision = succeeded?.endedAt == null || succeeded.endedAt < latest.receivedAt;
   return { revision, since: latest.receivedAt };
 }

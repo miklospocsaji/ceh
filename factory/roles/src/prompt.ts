@@ -8,7 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { CodeReviewFinding, QaBatchScenario, QaFailedScenario, QaFinding } from "@ceh/factory-artifacts";
+import type { CodeReviewFinding, InterimForm, QaBatchScenario, QaFailedScenario, QaFinding } from "@ceh/factory-artifacts";
 
 /** A QA run's failed scenarios and findings for one task (`BuildInput.qaFindings`). */
 export interface QaTaskFindings {
@@ -181,6 +181,8 @@ export interface TaskPromptInput {
   qaFindings?: QaTaskFindings;
   /** For the test author of a task that came back because its tests were wrong (add-test-defect-route). */
   returned?: ReturnedTask;
+  /** The interim forms the task finishes (add-interim-contracts), and the build role the prompt is for. */
+  finishes?: { role: string; forms: readonly InterimForm[] };
 }
 
 /** What a task goes back to its test author with (`BuildInput.returned`): an implementer's failed attempt, already bounded. */
@@ -203,6 +205,19 @@ function returnedSections(returned: ReturnedTask): string[] {
   ];
 }
 
+/** What the task's role does about the contracts the design left in an interim form (add-interim-contracts, decision 4). */
+function interimFormSections({ role, forms }: NonNullable<TaskPromptInput["finishes"]>): string[] {
+  const entries = forms.map((form) => [form.id, `File: ${form.file}`, `Interim form: ${form.interim}`, `Final form: ${form.final}`, `Waits for: ${form.waitsFor}`].join("\n"));
+  return [
+    "## Interim forms this task finishes",
+    "The design left these contracts looser than the specs ask for, until this task:",
+    fence(entries.join("\n\n")),
+    role === "implementer"
+      ? "Write the final form of each in its contract file, together with the task's code. Make exactly that change to the contract and no other: nothing else in the file may change, and no other contract. If the file has the final form already, as it can in a fix round, leave it."
+      : "The contract stays interim during your session, and is never yours to change: this task's implementer writes the final form. First bring the existing test data in line with the final form, while the interim form still allows both: after this task, only the final form compiles. Then write the task's tests. If they pass at once, that is fine: an implementer still runs. In a fix round the contract may have its final form already.",
+  ];
+}
+
 /** A QA run's failed scenarios and findings as plain lines. */
 export function renderQaFindings(qa: QaTaskFindings): string {
   const scenarios = qa.scenarios.map((entry) => `- scenario "${entry.scenario}", ${entry.viewport}, ${entry.status}: ${entry.note.trim() === "" ? "no note" : entry.note}`);
@@ -222,7 +237,7 @@ export function renderFindings(findings: readonly CodeReviewFinding[]): string {
  * The evidence of an earlier attempt comes from agent-written code, so it is fenced as untrusted.
  */
 export function renderTaskPrompt(input: TaskPromptInput): string {
-  const { changeId, task, changeFiles, evidence, ownerGuidance, reviewFindings, qaFindings, returned } = input;
+  const { changeId, task, changeFiles, evidence, ownerGuidance, reviewFindings, qaFindings, returned, finishes } = input;
   const list = (items: readonly string[]) => (items.length === 0 ? "- none" : items.map((item) => `- ${item}`).join("\n"));
   const sections = [
     `# Work item: ${changeId}, task ${task.id}`,
@@ -242,6 +257,7 @@ export function renderTaskPrompt(input: TaskPromptInput): string {
       "This task has no source files. The contracts already make this task's scenarios pass, and no implementer runs after you. Its tests must pass now, not fail first: the runner runs the green gate after you, not the red one. Write no stub.",
     );
   }
+  if (finishes !== undefined && finishes.forms.length > 0) sections.push(...interimFormSections(finishes));
   if (ownerGuidance !== undefined) sections.push(...ownerGuidanceSections(ownerGuidance));
   if (reviewFindings !== undefined) {
     sections.push(

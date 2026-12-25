@@ -104,10 +104,39 @@ describe("questionRole", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "question-limits-")));
     try {
       mkdirSync(join(root, "factory/roles/overlays"), { recursive: true });
-      writeFileSync(join(root, "factory/roles/overlays/question.yaml"), `maxTurns: ${String(limits.maxTurns + 3)}\nmaxBudgetUsd: ${String(limits.maxBudgetUsd)}\n`);
+      writeFileSync(join(root, "factory/roles/overlays/question.yaml"), `maxTurns: ${String(limits.maxTurns + 3)}\nmaxBudgetUsd: ${String(limits.maxBudgetUsd)}\neffort: ${limits.effort}\n`);
       expect(questionRole(architect, { root })).toMatchObject({ maxTurns: limits.maxTurns + 3, maxBudgetUsd: limits.maxBudgetUsd });
       writeFileSync(join(root, "factory/roles/overlays/question.yaml"), "maxTurns: many\n");
       expect(() => questionRole(architect, { root })).toThrow("overlays/question.yaml");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("Scenario: Question session has its own effort", async () => {
+    const author = { ...(await loadRole("architect", TARGET)), effort: "high" as const };
+    // The overlay's own effort, as its YAML says.
+    expect(questionRole(author).effort).toBe(yamlLimits("overlays/question.yaml").effort);
+
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "question-effort-")));
+    try {
+      const file = join(root, "factory/roles/overlays/question.yaml");
+      mkdirSync(join(root, "factory/roles/overlays"), { recursive: true });
+      writeFileSync(file, "maxTurns: 4\nmaxBudgetUsd: 0.2\neffort: medium\n");
+      const role = questionRole(author, { root });
+      expect(role.effort).toBe("medium");
+
+      // The session the runner starts, not only the role it is given.
+      const fake = fakeQuery(success({ answer: "Yes." }));
+      const runRole = createRunner({ query: fake.query, recorder: { record: () => Promise.resolve() }, env: { PATH: "/usr/bin" } });
+      await runRole(role, { id: "item-1", changeId: CHANGE_ID, worktree, issue: { title: "t", body: "b" }, changeFiles: [], specs: [], prompt: "Why?" });
+      expect(fake.calls[0]?.options.effort).toBe("medium");
+
+      // No default, and never the author's instead.
+      for (const line of ["", "effort: highest\n"]) {
+        writeFileSync(file, `maxTurns: 4\nmaxBudgetUsd: 0.2\n${line}`);
+        expect(() => questionRole(author, { root })).toThrow(expect.objectContaining({ name: "RoleConfigError", field: "effort" }));
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

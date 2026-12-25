@@ -1,12 +1,12 @@
 /**
- * Live failure-classifier run (add-build-roles task 2.13): the real role (Haiku, no tools, its own
+ * Live failure-classifier run (add-build-roles task 2.13): the real role (no tools, its own
  * cap) in api-key mode, on a fixture green-gate failure: the unit check failed on an
  * assertion in the task's own test, while the implementation ignores case. The session's turn
  * count is printed so `maxTurns` in failure-classifier.yaml can be set from it (task 2.8).
  *
  * Then four failures with the implementer's notes (add-test-defect-route task 5.1): the three of
  * `vocab` #53, whose tests were wrong, and a plain wrong result whose notes blame the test. One
- * session each, under the role's own $0.10.
+ * session each, under the role's own budget.
  */
 import { ClassificationResult, type GatesResult } from "@ceh/factory-artifacts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

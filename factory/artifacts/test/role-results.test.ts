@@ -7,6 +7,7 @@ import {
   CodeReviewResult,
   DesignResult,
   ImplementationResult,
+  InterimForm,
   PlanResult,
   QuestionAnswer,
   resultSchemas,
@@ -18,7 +19,7 @@ const BASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const PREFIX = "work-items/add-vocab-import/tasks/1.1/implementer/1";
 
 const valid = {
-  design: { summary: "Parse vocab.db into domain types.", contracts: ["app/contracts/src/import.ts"], adrNeeded: [], openQuestions: [] },
+  design: { summary: "Parse vocab.db into domain types.", contracts: ["app/contracts/src/import.ts"], adrNeeded: [], openQuestions: [], interimForms: [] },
   review: { verdict: "approve", findings: [{ severity: "minor", location: "design.md#Data model", summary: "Name the table." }] },
   plan: {
     tasks: [
@@ -29,6 +30,7 @@ const valid = {
         files: ["app/domain/src/import.ts"],
         scenarios: ["Import reads every word"],
         tests: ["app/domain/test/import.test.ts"],
+        finishes: [],
       },
     ],
   },
@@ -170,6 +172,7 @@ describe("BuildOutcome", () => {
     const outside = ["app/domain/test/import.test.ts"];
     expect(BuildOutcome.safeParse(failed({ reason: "diff-check", diffCheck: { passed: false, outside }, gates: undefined })).success).toBe(true);
     expect(BuildOutcome.safeParse(failed({ reason: "green" })).success).toBe(true);
+    expect(BuildOutcome.safeParse(failed({ reason: "base" })).success).toBe(true);
     expect(BuildOutcome.safeParse(failed({ reason: "budget", roleResult: undefined, gates: undefined })).success).toBe(true);
   });
 
@@ -215,5 +218,45 @@ describe("add-approval-feedback: whatChanged and QuestionAnswer", () => {
     expect(QuestionAnswer.safeParse({}).success).toBe(false);
     expect(QuestionAnswer.safeParse({ answer: "x", changed: ["proposal.md"] }).success).toBe(false);
     expect(resultSchemas["question-answer"]).toBe(QuestionAnswer);
+  });
+});
+
+describe("add-interim-contracts: interimForms and finishes", () => {
+  const form = {
+    id: "I1",
+    file: "app/contracts/src/browse.ts",
+    interim: "`WordEntry.translated` is `z.boolean().optional()`",
+    final: "`WordEntry.translated` is `z.boolean()`",
+    waitsFor: "`listWords` returns it",
+  };
+  const design = (...interimForms: object[]) => ({ ...valid.design, interimForms });
+  const plan = (finishes: unknown) => ({ tasks: valid.plan.tasks.map((task) => ({ ...task, finishes })) });
+  const without = (value: object, key: string) => Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
+
+  it("accepts a design's forms and the ids a task finishes", () => {
+    const forms = design(form, { ...form, id: "I12" });
+    expect(DesignResult.parse(forms)).toEqual(forms);
+    expect(PlanResult.parse(plan(["I1", "I12"]))).toEqual(plan(["I1", "I12"]));
+  });
+
+  it("reads a result stored without them as empty lists", () => {
+    expect(DesignResult.parse(without(valid.design, "interimForms")).interimForms).toEqual([]);
+    expect(PlanResult.parse({ tasks: valid.plan.tasks.map((task) => without(task, "finishes")) }).tasks[0]?.finishes).toEqual([]);
+  });
+
+  it("refuses a form with a missing, empty or unknown field, or another kind of id", () => {
+    for (const key of Object.keys(form)) {
+      expect(InterimForm.safeParse(without(form, key)).success, key).toBe(false);
+      expect(InterimForm.safeParse({ ...form, [key]: "" }).success, key).toBe(false);
+    }
+    expect(InterimForm.safeParse({ ...form, task: "1.1" }).success).toBe(false);
+    for (const id of ["1", "i1", "I", "I1a", "I1.1"]) {
+      expect(InterimForm.safeParse({ ...form, id }).success, id).toBe(false);
+      expect(PlanResult.safeParse(plan([id])).success, id).toBe(false);
+    }
+  });
+
+  it("refuses a design that uses an id twice", () => {
+    expect(DesignResult.safeParse(design(form, { ...form, file: "app/contracts/src/word.ts" })).success).toBe(false);
   });
 });

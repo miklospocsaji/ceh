@@ -1,5 +1,5 @@
 /**
- * Live reviewer run (add-reviewer task 5.4): the real role (Sonnet, worker, read-only) with its
+ * Live reviewer run (add-reviewer task 5.4): the real role (worker, read-only) with its
  * YAML's limits, in api-key mode, on a fixture change with a seeded bug. The change's scenario says
  * that importing an empty list is rejected; the task's function accepts it, and its test checks
  * the wrong thing. The expected verdict is `changes-requested`, with a blocker or major finding

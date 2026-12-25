@@ -8,6 +8,10 @@
  * A task back with its test author (add-test-defect-route) has `returned` in the input of that
  * session: what failed, the implementer's notes and its patch. The corrected tests are then checked by
  * a `gates-only` build of that patch at the branch head.
+ * A design's check (add-interim-contracts, decision 6) has no task and no session: Design writes its
+ * `input.json` under `work-items/<changeId>/design/check/<n>` and points
+ * `work-items/design-checks/<issue>/next.json` at it, since a new execution has no change id before
+ * Plan. The build writes the same outputs beside the input, with an empty patch and no messages.
  * The store is an interface here, so the orchestrator does not depend on the worker: the worker's
  * `FsStore` and `S3Store` both fit it.
  */
@@ -19,8 +23,11 @@ export interface ArtifactStore {
   exists(key: string): Promise<boolean>;
 }
 
-/** Runs the build that the task's `next.json` describes, and resolves when it has ended, whatever its outcome. */
-export type RunBuild = (request: { changeId: string; taskId: string }) => Promise<void>;
+/** A task's next build, or the next design check of an issue's work item. */
+export type BuildRequest = { changeId: string; taskId: string } | { design: true; issueNumber: number };
+
+/** Runs the build or design check that the request's `next.json` describes, and resolves when it has ended, whatever its outcome. */
+export type RunBuild = (request: BuildRequest) => Promise<void>;
 
 /**
  * `next.json`: which build to run next for a task.
@@ -85,4 +92,40 @@ export function parseNextBuild(raw: string): NextBuild {
   if (patch !== undefined && typeof patch !== "string") throw new Error("next.json has an invalid patch key");
   if (mode === "gates-only" && patch === undefined) throw new Error("a gates-only next.json needs a patch key");
   return { role, mode, input, ...(patch === undefined ? {} : { patch }) };
+}
+
+/** The role of a design check's attempt, in state `design`: a gates run with no session (add-interim-contracts). */
+export const DESIGN_CHECK_ROLE = "design-check";
+
+/** `work-items/<changeId>/design/check/<n>`: one design check's input and outputs. */
+export function designCheckPrefix(changeId: string, n: number): string {
+  return `work-items/${changeId}/design/check/${String(n)}`;
+}
+
+/** The key of the pointer to an issue's next design check. */
+export function nextDesignCheckKey(issueNumber: number): string {
+  return `work-items/design-checks/${String(issueNumber)}/next.json`;
+}
+
+/** A design check's `next.json`: the store key of its `input.json`. */
+export interface NextDesignCheck {
+  input: string;
+}
+
+const DESIGN_CHECK_INPUT = /^work-items\/[a-z0-9]+(?:-[a-z0-9]+)*\/design\/check\/[1-9]\d*\/input\.json$/;
+
+/** Parses a design check's `next.json`; throws naming the problem. */
+export function parseNextDesignCheck(raw: string): NextDesignCheck {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error("next.json is not JSON");
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error("next.json is not an object");
+  const { input, ...rest } = data as { input?: unknown };
+  const unknown = Object.keys(rest);
+  if (unknown.length > 0) throw new Error(`next.json has unknown keys: ${unknown.join(", ")}`);
+  if (typeof input !== "string" || !DESIGN_CHECK_INPUT.test(input)) throw new Error("next.json has no design check's input key");
+  return { input };
 }

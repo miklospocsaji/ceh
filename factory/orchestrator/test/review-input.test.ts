@@ -153,6 +153,13 @@ describe("the reviewer's input folder", { timeout: 60_000 }, () => {
     await removeReviewInput(input.dir);
   });
 
+  it("Scenario: Revision mode keeps the reviewer's effort", async () => {
+    const reviewer = await loadRole("reviewer", TARGET);
+    expect(reviewerRevisionRole(reviewer)).toMatchObject({ model: reviewer.model, effort: reviewer.effort });
+    // Copied from the reviewer it is given, whatever its effort is.
+    for (const effort of ["low", "max"] as const) expect(reviewerRevisionRole({ ...reviewer, effort }).effort).toBe(effort);
+  });
+
   it("Scenario: Acceptance question session reads the change as built", async () => {
     // add-acceptance-release task 3.3; design.md, "Commands and resuming".
     await builtWorkItem();
@@ -176,7 +183,7 @@ describe("the reviewer's input folder", { timeout: 60_000 }, () => {
     expect(session.role.model).toBe(reviewer.model);
     expect(session.role.tools).toEqual(["Read", "Grep", "Glob"]);
     expect(session.role.writable).toEqual([]);
-    expect({ maxTurns: session.role.maxTurns, maxBudgetUsd: session.role.maxBudgetUsd }).toEqual(questionLimits());
+    expect({ maxTurns: session.role.maxTurns, maxBudgetUsd: session.role.maxBudgetUsd, effort: session.role.effort }).toEqual(questionLimits());
     expect(session.role.prompt).toContain("## Answering a question");
     // The worktree at the branch head; Review's input folder plus the last QA run's report.
     expect(session.commit).toBe(remoteHead(f));

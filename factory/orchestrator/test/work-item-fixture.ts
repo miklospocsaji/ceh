@@ -7,8 +7,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { InterimForm } from "@ceh/factory-artifacts";
 import { FakeForge } from "@ceh/factory-forge/testing";
-import { LedgerRecorder, migrate, type WorkItemRow } from "@ceh/factory-ledger";
+import { closeApproval, closeAttempt, LedgerRecorder, migrate, openApproval, openAttempt, setWorkItemState, type WorkItemRow } from "@ceh/factory-ledger";
 import { createTestDatabase, type TestDatabase } from "@ceh/factory-ledger/testing";
 import { loadRole, type PlanPaths } from "@ceh/factory-roles";
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
@@ -17,6 +18,8 @@ import { changeFileReader, type GitIdentity } from "../src/git.ts";
 import { intake } from "../src/intake.ts";
 import { plan } from "../src/plan.ts";
 import { proposal } from "../src/proposal.ts";
+import { FsStore } from "../../worker/src/store.ts";
+import { DESIGN_CHECK_ROLE, type ArtifactStore } from "../src/build-io.ts";
 import { CHANGE_FILES, createFakeRoleRunner, validResult, type FakeStep } from "./fake-role-runner.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
@@ -58,6 +61,8 @@ export interface Fixture {
   remote: string;
   repo: string;
   home: string;
+  /** The artifact store Design writes its checks' inputs to. */
+  store: ArtifactStore;
 }
 
 export function git(cwd: string, ...args: string[]): string {
@@ -88,6 +93,7 @@ export function useWorkItemFixture(label: string): Fixture {
     f.remote = join(f.root, "remote.git");
     f.repo = join(f.root, "repo");
     f.home = join(f.root, "factory-home");
+    f.store = new FsStore(join(f.root, "store"));
 
     git(f.root, "init", "--bare", "-b", "master", f.remote);
     const seed = join(f.root, "seed");
@@ -169,16 +175,85 @@ export const PLAN = {
 /** The planner's step for a plan and its tasks.md. */
 export const planStep = (tasksMd = TASKS_MD, result: unknown = PLAN): FakeStep => ({ files: { "tasks.md": tasksMd }, result });
 
-/** A `small` change through Approved and Plan: the work item is in `build`, with PLAN's tasks in the ledger. */
-export async function plannedWorkItem(f: Fixture, planner: FakeStep = planStep()): Promise<WorkItemRow> {
+/**
+ * A `small` change through Approved and Plan: the work item is in `build`, with PLAN's tasks in the
+ * ledger. With `forms`, the ledger holds an accepted design with them, and its passed check, before the plan.
+ */
+export async function plannedWorkItem(f: Fixture, planner: FakeStep = planStep(), forms: readonly InterimForm[] = []): Promise<WorkItemRow> {
   const ctx = { db: f.db.pool, forge: f.forge, target: TARGET };
   const routed = await approved({ ...ctx, readChangeFile: changeFileReader({ repo: f.repo, home: f.home }) }, await proposedWorkItem(f, "small"));
   if (routed.kind !== "advance") throw new Error(`approved did not advance: ${JSON.stringify(routed)}`);
+  if (forms.length > 0) {
+    const design = await openAttempt(f.db.pool, { workItemId: routed.workItem.id, state: "design", role: "architect" });
+    await closeAttempt(f.db.pool, design.id, { outcome: "succeeded", result: { summary: "Browse words.", contracts: forms.map((form) => form.file), adrNeeded: [], openQuestions: [], interimForms: forms } });
+    const check = await openAttempt(f.db.pool, { workItemId: routed.workItem.id, state: "design", role: DESIGN_CHECK_ROLE });
+    await closeAttempt(f.db.pool, check.id, { outcome: "succeeded" });
+  }
   const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [planner]);
   const planned = await plan(
     { ...ctx, runRole: fake.runRole, planner: await loadRole("planner", TARGET), planPaths: await planPaths(), repo: f.repo, home: f.home, committer: BOT },
     routed.workItem,
   );
+  if (planned.kind !== "advance") throw new Error(`plan did not advance: ${JSON.stringify(planned)}`);
+  return planned.workItem;
+}
+
+/** A contract with an interim form, which task 1.1 of `finishingWorkItem` finishes. */
+export const CONTRACT = "app/contracts/src/browse.ts";
+export const FORM: InterimForm = { id: "I1", file: CONTRACT, interim: "`Translated` may be undefined", final: "`Translated` is a boolean", waitsFor: "`listWords` returns it" };
+export const FINAL_CONTRACT = "export type Translated = boolean;\n";
+
+/** `plannedWorkItem` whose task 1.1 finishes `form`; the default branch holds CONTRACT, still interim. */
+export async function finishingWorkItem(f: Fixture, form: InterimForm = FORM): Promise<WorkItemRow> {
+  const seed = join(f.root, "seed");
+  write(seed, CONTRACT, "export type Translated = boolean | undefined;\n");
+  git(seed, "add", "-A");
+  git(seed, "commit", "-m", "contracts");
+  git(seed, "push", "origin", "master");
+  git(f.repo, "pull", "--quiet", "origin", "master");
+  const tasks = PLAN.tasks.map((task) => (task.id === "1.1" ? { ...task, files: [...task.files, form.file], finishes: [form.id] } : task));
+  return plannedWorkItem(f, planStep(TASKS_MD, { tasks }), [form]);
+}
+
+/** Nine tasks for the fixture's change, whose first is PLAN's, and their tasks.md. */
+export const NINE_TASKS = {
+  tasks: Array.from({ length: 9 }, (_, index) => {
+    const [first, second] = PLAN.tasks;
+    const n = index + 1;
+    if (n === 1) return first;
+    return { ...second, id: `1.${String(n)}`, title: `Parse part ${String(n)}`, files: [`app/domain/src/part${String(n)}.ts`], tests: [`app/domain/test/part${String(n)}.test.ts`] };
+  }),
+};
+export const NINE_TASKS_MD = ["# Tasks", "", "## 1. Import", "", ...NINE_TASKS.tasks.map((task) => `- [ ] ${task?.id ?? ""} ${task?.title ?? ""}`), ""].join("\n");
+
+/**
+ * A `large` change in `build` with NINE_TASKS, none done, as one from before the design check
+ * (add-interim-contracts): its approved design changed CONTRACT, the architect's result names it and
+ * has no `interimForms`, and the ledger has no event of the design and no check.
+ */
+export async function uncheckedDesignWorkItem(f: Fixture): Promise<WorkItemRow> {
+  const ctx = { db: f.db.pool, forge: f.forge, target: TARGET };
+  const routed = await approved({ ...ctx, readChangeFile: changeFileReader({ repo: f.repo, home: f.home }) }, await proposedWorkItem(f, "large"));
+  if (routed.kind !== "advance") throw new Error(`approved did not advance: ${JSON.stringify(routed)}`);
+  const { id } = routed.workItem;
+  await setWorkItemState(f.db.pool, id, "design", { from: routed.workItem.state });
+  const attempt = await openAttempt(f.db.pool, { workItemId: id, state: "design", role: "architect" });
+  const clone = join(f.root, "old-design");
+  git(f.root, "clone", "--quiet", "--branch", CHANGE_ID, f.remote, clone);
+  write(clone, `${CHANGE}/design.md`, "# Design\n\n## Contracts\n\n`Translated` becomes a required field.\n");
+  write(clone, CONTRACT, FINAL_CONTRACT);
+  git(clone, "add", "-A");
+  git(clone, "commit", "-m", `feat(${CHANGE_ID}): design the change and its contracts`);
+  git(clone, "push", "--quiet", "origin", CHANGE_ID);
+  await closeAttempt(f.db.pool, attempt.id, { outcome: "succeeded", result: { summary: "Browse words.", contracts: [CONTRACT], adrNeeded: [], openQuestions: [] } });
+  const awaiting = await setWorkItemState(f.db.pool, id, "awaiting-design-approval", { from: "design" });
+  await openApproval(f.db.pool, { workItemId: id, taskToken: "old-design-token", kind: "design" });
+  await closeApproval(f.db.pool, id, TARGET.owner, "approved");
+
+  // The worktree of the proposal does not hold the design: each cloud task has a home of its own.
+  rmSync(f.home, { recursive: true, force: true });
+  const fake = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [planStep(NINE_TASKS_MD, NINE_TASKS)]);
+  const planned = await plan({ ...ctx, runRole: fake.runRole, planner: await loadRole("planner", TARGET), planPaths: await planPaths(), repo: f.repo, home: f.home, committer: BOT }, awaiting);
   if (planned.kind !== "advance") throw new Error(`plan did not advance: ${JSON.stringify(planned)}`);
   return planned.workItem;
 }

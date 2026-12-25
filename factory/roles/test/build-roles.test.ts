@@ -14,7 +14,7 @@ import { loadRole, writableFor } from "../src/config.ts";
 import { isWritable } from "../src/guard.ts";
 import { limitMessage } from "../src/limits.ts";
 import { createRunner } from "../src/runner.ts";
-import { yamlLimits } from "../src/testing.ts";
+import { yamlLimits, yamlModel } from "../src/testing.ts";
 import { fakeQuery, success } from "./fake-session.ts";
 
 const TARGET = testTarget();
@@ -22,6 +22,7 @@ const ROLES_DIR = resolve(import.meta.dirname, "..");
 const SAMPLE = {
   name: "sample",
   model: "claude-haiku-5-5",
+  effort: "low",
   runsIn: "build",
   tools: ["Read", "Bash"],
   allow: ["Read"],
@@ -40,6 +41,9 @@ function repoRoles(): string[] {
     .map((file) => file.slice(0, -".yaml".length));
 }
 
+/** A prompt that states the config's effort: an `effort:` line, or "effort" next to a level. */
+const STATES_EFFORT = /\beffort\b\W*[:=]|\beffort\W+(?:(?:level|is|at|to)\W+){0,3}(?:low|medium|high|xhigh|max)\b|\b(?:low|medium|high|xhigh|max)\W+effort\b/i;
+
 const READ_ONLY = ["Read", "Grep", "Glob"];
 const EDITING = [...READ_ONLY, "Edit", "Write"];
 // The target's commands only (add-target-repositories, "Build roles run only the target's commands").
@@ -54,7 +58,6 @@ const BASH_ALLOWLIST = [
 const ROLES = [
   {
     name: "architect",
-    model: "claude-opus-5-5",
     runsIn: "worker",
     tools: EDITING,
     allow: EDITING,
@@ -64,7 +67,6 @@ const ROLES = [
   },
   {
     name: "design-reviewer",
-    model: "claude-sonnet-5-5",
     runsIn: "worker",
     tools: READ_ONLY,
     allow: READ_ONLY,
@@ -74,7 +76,6 @@ const ROLES = [
   },
   {
     name: "reviewer",
-    model: "claude-sonnet-5-5",
     runsIn: "worker",
     tools: READ_ONLY,
     allow: READ_ONLY,
@@ -84,7 +85,6 @@ const ROLES = [
   },
   {
     name: "planner",
-    model: "claude-sonnet-5-5",
     runsIn: "worker",
     tools: EDITING,
     allow: EDITING,
@@ -94,7 +94,6 @@ const ROLES = [
   },
   {
     name: "test-author",
-    model: "claude-sonnet-5-5",
     runsIn: "build",
     tools: [...EDITING, "Bash"],
     allow: [...EDITING, ...BASH_ALLOWLIST],
@@ -104,7 +103,6 @@ const ROLES = [
   },
   {
     name: "implementer",
-    model: "claude-sonnet-5-5",
     runsIn: "build",
     tools: [...EDITING, "Bash"],
     allow: [...EDITING, ...BASH_ALLOWLIST],
@@ -120,8 +118,8 @@ describe("the M3 session roles", () => {
 
     it(`${expected.name}: tools, writable globs, runsIn, model and budget match design.md`, async () => {
       const role = await loadRole(expected.name, TARGET);
-      // The limits are read from the role's YAML, never repeated here (D9).
-      expect(role).toMatchObject({ ...config, ...yamlLimits(`${expected.name}.yaml`), skills: [], authMode: "subscription" });
+      // The model and the limits are read from the role's YAML, never repeated here (D9).
+      expect(role).toMatchObject({ ...config, model: yamlModel(`${expected.name}.yaml`), ...yamlLimits(`${expected.name}.yaml`), skills: [], authMode: "subscription" });
       // Exact lists, not just a superset.
       expect(role.tools).toEqual(config.tools);
       expect(role.allow).toEqual(config.allow);
@@ -208,6 +206,57 @@ describe("the M3 session roles", () => {
     expect(prompt).toMatch(/no source files only when the contracts, as Design wrote them, already make every one of its scenarios pass/);
     expect(prompt).toMatch(/contract task/);
     expect(prompt).toMatch(/its tests must pass at once/);
+  });
+
+  it("Scenario: Architect is told to keep the branch green", async () => {
+    const { prompt } = await loadRole("architect", TARGET);
+    expect(prompt).toMatch(/existing code must still compile and its existing tests must still pass on your design's commit/);
+    expect(prompt).toMatch(/an optional field, or a new shape beside the old one/);
+    expect(prompt).toMatch(/[Nn]ever leave the specs' final form out of the design/);
+    expect(prompt).not.toContain("Keep existing exports working");
+    // The table in design.md and the same entries in the result.
+    expect(prompt).toContain("### Interim forms");
+    expect(prompt).toContain("| id | file | interim form | final form | waits for |");
+    expect(prompt).toContain("`interimForms`");
+    expect(prompt).toMatch(/only the forms that are still interim/);
+    // A failure it did not cause goes to the owner.
+    expect(prompt).toMatch(/typecheck, lint and unit tests/);
+    expect(prompt).toMatch(/your contracts did not cause.*`openQuestions`/);
+  });
+
+  it("Scenario: Reviewer is told to check the final forms", async () => {
+    const { prompt } = await loadRole("reviewer", TARGET);
+    expect(prompt).toMatch(/every interim form in `design\.md`.*has its final form at the head/);
+    expect(prompt).toMatch(/still in its interim form, or changed beyond its final form, is a finding.*for the task that finishes/);
+    // Such a file is no path the build roles may not write.
+    expect(prompt).toMatch(/the implementer: .*the contract file of an interim form/);
+  });
+
+  it("the build roles' prompts give a contract file to the implementer that finishes it only", async () => {
+    const implementer = (await loadRole("implementer", TARGET)).prompt;
+    expect(implementer).toContain("except the contract file your task finishes, if your prompt names one");
+    const testAuthor = (await loadRole("test-author", TARGET)).prompt;
+    expect(testAuthor).toContain("## If your task finishes an interim form");
+    expect(testAuthor).toMatch(/its file is never yours/);
+  });
+
+  it("Scenario: Design reviewer is told to check interim forms", async () => {
+    const { prompt } = await loadRole("design-reviewer", TARGET);
+    expect(prompt).toMatch(/contract looser than the specs require is listed under `### Interim forms`/);
+    expect(prompt).toMatch(/its final form is what the specs require/);
+    expect(prompt).toMatch(/names the code and the test data that must change first/);
+    const major = prompt.split("\n").find((line) => line.trim().startsWith("- `major`:")) ?? "";
+    expect(major).toMatch(/a contract looser than the specs is not listed as an interim form, or its entry is wrong/);
+  });
+
+  it("Scenario: Planner is told to finish interim forms", async () => {
+    const { prompt } = await loadRole("planner", TARGET);
+    expect(prompt).toMatch(/Every interim form in `design.md`.*is finished by exactly one unticked task/);
+    expect(prompt).toMatch(/the first task by which everything the form waits for is in place/);
+    expect(prompt).toMatch(/Under that task in `tasks.md`, name the form's id and its final form/);
+    expect(prompt).toMatch(/existing test files whose data must change first/);
+    expect(prompt).toContain("- `finishes`:");
+    expect(prompt).not.toContain("contracts are the architect's, and");
   });
 
   it("Scenario: Implementer is told to leave later tasks' scenarios alone", async () => {
@@ -408,6 +457,36 @@ describe("role limits (D9)", () => {
     }
   });
 
+  it("Scenario: A changed effort line changes the session", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ceh-effort-")));
+    try {
+      mkdirSync(join(root, "factory/roles"), { recursive: true });
+      for (const name of repoRoles()) {
+        const yamlFile = join(root, "factory/roles", `${name}.yaml`);
+        copyFileSync(join(ROLES_DIR, `${name}.md`), join(root, "factory/roles", `${name}.md`));
+        // Only the effort line of the copy changes, to a level the role does not have.
+        const before = yamlLimits(`${name}.yaml`);
+        const effort = before.effort === "low" ? "max" : "low";
+        const text = readFileSync(join(ROLES_DIR, `${name}.yaml`), "utf8");
+        const changed = text.replace(/^effort: .*$/m, `effort: ${effort}`);
+        expect(changed, name).not.toBe(text);
+        writeFileSync(yamlFile, changed);
+
+        const role = await loadRole(name, TARGET, { root });
+        expect(role, name).toMatchObject({ ...before, effort });
+
+        // The session the runner starts gets the new effort.
+        const fake = fakeQuery(success({}));
+        const mcpServers = Object.fromEntries((role.mcpServers ?? []).map((server) => [server, { type: "stdio" as const, command: "true" }]));
+        const runRole = createRunner({ query: fake.query, recorder: { record: () => Promise.resolve() }, env: { PATH: "/usr/bin" }, container: role.runsIn, mcpServers });
+        await runRole(role, { id: "item-1", changeId: "add-sample", worktree: root, issue: { title: "t", body: "b" }, changeFiles: [], specs: [], prompt: "p" }).catch(() => undefined);
+        expect(fake.calls[0]?.options.effort, name).toBe(effort);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("names the role, the limit, its value and the file of a session stopped on a limit", async () => {
     const implementer = await loadRole("implementer", TARGET);
     const { maxTurns, maxBudgetUsd } = yamlLimits("implementer.yaml");
@@ -423,6 +502,10 @@ describe("role limits (D9)", () => {
     for (const name of repoRoles()) {
       const prompt = readFileSync(join(ROLES_DIR, `${name}.md`), "utf8");
       expect(prompt, name).not.toMatch(/maxTurns|maxBudgetUsd/);
+      expect(prompt, name).not.toMatch(STATES_EFFORT);
     }
+    // The pattern finds the ways to state the effort, and leaves ordinary words alone.
+    for (const text of ["effort: high", "`effort`: `medium`", "Your effort is xhigh.", "Work at high effort.", "low-effort"]) expect(text).toMatch(STATES_EFFORT);
+    for (const text of ["Make every effort to finish.", "a high-risk change", "`small`, `medium` or `large`", "This effort has a maximum."]) expect(text).not.toMatch(STATES_EFFORT);
   });
 });

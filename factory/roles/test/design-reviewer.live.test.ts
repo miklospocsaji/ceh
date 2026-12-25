@@ -1,5 +1,5 @@
 /**
- * Live design-reviewer run (add-build-roles task 2.13): the real role (Sonnet, worker, read-only),
+ * Live design-reviewer run (add-build-roles task 2.13): the real role (worker, read-only),
  * capped at $0.50 in api-key mode, on the fixture change `add-lookup-counts` with a design that
  * contradicts its delta spec: the spec counts "The" and "the" together, the design keys counts by
  * the exact word. The expected verdict is `changes-requested`. The findings, the turns and the

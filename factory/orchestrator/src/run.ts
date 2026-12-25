@@ -7,7 +7,8 @@
  * accepted design), `plan` (up to the stored plan) and `pr` (the build loop, Review and its fix
  * rounds, and the pull request once Review approved; add-reviewer, D7). A run stops before the
  * first handler of a later phase, and always at an open approval, which `pnpm factory approve`
- * closes locally: local runs have no task token. The build loop runs `step` per task in plan order,
+ * closes locally: local runs have no task token. A design that changed contracts is checked by the
+ * build runner before its reviewer or approval (add-interim-contracts), so `design` may need Docker. The build loop runs `step` per task in plan order,
  * with the build runner in between, and goes back to Design on a design flaw. Then Review runs in
  * process: a fix round builds the reopened tasks again and reviews again, a review's design flaw
  * goes back to Design, and an approving review opens the pull request. A local run never goes past
@@ -217,11 +218,11 @@ async function nextHandler(ctx: RunContext, workItem: WorkItemRow): Promise<Next
       // Approved again, with no comment: it only routes on the change's complexity, or escalates.
       const routed = await approved({ ...ctx, readChangeFile: readChangeFile(ctx) }, workItem);
       if (routed.kind !== "advance") return { phase: "proposal", run: () => Promise.resolve(routed) };
-      return routed.route === "plan" ? { phase: "plan", run: () => plan(ctx, workItem) } : { phase: "design", run: () => design(ctx, workItem) };
+      return routed.route === "plan" ? { phase: "plan", run: () => plan(ctx, workItem) } : { phase: "design", run: () => designLoop(ctx, workItem) };
     }
     case "design":
     case "design-review":
-      return { phase: "design", run: () => design(ctx, workItem) };
+      return { phase: "design", run: () => designLoop(ctx, workItem) };
     case "plan":
       return { phase: "plan", run: () => plan(ctx, workItem) };
     case "build":
@@ -231,6 +232,16 @@ async function nextHandler(ctx: RunContext, workItem: WorkItemRow): Promise<Next
     default:
       throw new Error(`work item ${workItem.changeId} is in state ${workItem.state}, which the run loop cannot handle`);
   }
+}
+
+/** Design, and the check of each design that changed contracts in the build container, until Design moves the work item on (add-interim-contracts, decision 12). */
+async function designLoop(ctx: RunContext, item: WorkItemRow): Promise<Transition> {
+  let transition = await design(ctx, item);
+  while (transition.kind === "advance" && transition.route === "check-design") {
+    await ctx.runBuild({ design: true, issueNumber: item.issueNumber });
+    transition = await design(ctx, transition.workItem);
+  }
+  return transition;
 }
 
 /**

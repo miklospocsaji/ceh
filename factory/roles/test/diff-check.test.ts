@@ -2,7 +2,7 @@
 // temp git repo as Bash or agent-run code would, and the diff check against the starting commit
 // catches every write outside the role's globs.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { HookJSONOutput, Options } from "@anthropic-ai/claude-agent-sdk";
@@ -49,22 +49,22 @@ function read(path: string): string {
 const VOCAB = await loadTarget("vocab");
 const implementer = await loadRole("implementer", VOCAB);
 const testAuthor = await loadRole("test-author", VOCAB);
-const IMPLEMENTER_GLOBS = implementer.writable;
+const IMPLEMENTER_PATHS = writableFor(implementer, CHANGE_ID);
 const IMPLEMENTED: ImplementationResult = { summary: "Counted the words.", notes: "" };
 const TESTED: TestResult = { tests: [{ file: TEST, scenario: "Words are counted" }], stubs: [STUB], notes: "" };
 
 const recorder: Recorder = { record: () => Promise.resolve() };
 
-function item(taskStubs: string[] = []): WorkItem {
-  return { id: "item-1", changeId: CHANGE_ID, worktree: repo, issue: { title: "", body: "" }, changeFiles: [], specs: [], taskStubs, prompt: "Build task 1.1." };
+function item(taskStubs: string[], contractFiles: string[]): WorkItem {
+  return { id: "item-1", changeId: CHANGE_ID, worktree: repo, issue: { title: "", body: "" }, changeFiles: [], specs: [], taskStubs, contractFiles, prompt: "Build task 1.1." };
 }
 
 /** Runs the role in the build container against a fake session that runs `act` mid-session. */
-async function session(role: Role, act: (options: Options) => void | Promise<void>, taskStubs: string[] = []) {
+async function session(role: Role, act: (options: Options) => void | Promise<void>, taskStubs: string[] = [], contractFiles: string[] = []) {
   const output = role.name === "test-author" ? TESTED : IMPLEMENTED;
   const fake = fakeQuery(success(output), act);
   const runRole = createRunner({ query: fake.query, recorder, env: ENV, container: "build" });
-  const result = await runRole(role, item(taskStubs));
+  const result = await runRole(role, item(taskStubs, contractFiles));
   return { result, options: fake.calls[0]?.options };
 }
 
@@ -191,7 +191,7 @@ describe("the diff check of a build role's session", () => {
 
     const denied = await pathGuardDecision(options, TEST);
     expect(denied.decision).toBe("deny");
-    for (const glob of IMPLEMENTER_GLOBS) expect(denied.reason).toContain(glob);
+    for (const glob of implementer.writable) expect(denied.reason).toContain(glob);
     expect(read(TEST)).toBe(ORIGINAL_TEST);
   });
 
@@ -207,9 +207,79 @@ describe("the diff check of a build role's session", () => {
   });
 });
 
+describe("a task that finishes an interim form (add-interim-contracts)", () => {
+  const BROWSE = "app/contracts/src/browse.ts";
+  const ENRICHMENT = "app/contracts/src/enrichment.ts";
+  const ORIGINAL = "export type Kept = string;\n";
+
+  beforeEach(() => {
+    write(BROWSE, ORIGINAL);
+    write(ENRICHMENT, ORIGINAL);
+    git("add", "--all");
+    git("commit", "--quiet", "--message", "contracts");
+    base = git("rev-parse", "HEAD");
+  });
+
+  it("Scenario: Finishing task writes its contract file", async () => {
+    const { options } = await session(implementer, () => {
+      write(BROWSE, "export type Kept = number;\n");
+      write(SOURCE, "export const words = 1;\n");
+    }, [], [BROWSE]);
+
+    expect((await pathGuardDecision(options, BROWSE)).decision).toBeUndefined();
+    expect((await pathGuardDecision(options, SOURCE)).decision).toBeUndefined();
+    expect(await diffCheck(repo, base, writableFor(implementer, CHANGE_ID, [], [BROWSE]))).toEqual({ passed: true, outside: [] });
+  });
+
+  it.each([
+    ["committed", () => git("commit", "--quiet", "--all", "--message", "link")],
+    ["unstaged", () => undefined],
+    // Out of the index the link is a deletion and an untracked file.
+    ["untracked", () => git("rm", "--quiet", "--cached", BROWSE)],
+  ])("refuses the task's contract file turned into a symlink, %s", async (_how, after) => {
+    write(SOURCE, "export type Kept = number;\n");
+    unlinkSync(join(repo, BROWSE));
+    symlinkSync("../../domain/src/word.ts", join(repo, BROWSE));
+    after();
+    expect(await diffCheck(repo, base, writableFor(implementer, CHANGE_ID, [], [BROWSE]))).toEqual({ passed: false, outside: [BROWSE] });
+  });
+
+  it("refuses a git repository in place of the task's contract file", async () => {
+    unlinkSync(join(repo, BROWSE));
+    execFileSync("git", ["clone", "--quiet", repo, join(repo, BROWSE)]);
+    git("add", "--all");
+    expect(git("ls-files", "--stage", BROWSE)).toMatch(/^160000 /);
+    expect(await diffCheck(repo, base, writableFor(implementer, CHANGE_ID, [], [BROWSE]))).toEqual({ passed: false, outside: [BROWSE] });
+  });
+
+  it("Scenario: Finishing task cannot write another contract", async () => {
+    const { options } = await session(implementer, () => undefined, [], [BROWSE]);
+
+    const denied = await pathGuardDecision(options, ENRICHMENT);
+    expect(denied.decision).toBe("deny");
+    for (const path of [...implementer.writable, BROWSE]) expect(denied.reason).toContain(path);
+    expect(read(ENRICHMENT)).toBe(ORIGINAL);
+
+    // Through Bash, the diff check catches it.
+    write(BROWSE, "export type Kept = number;\n");
+    write(ENRICHMENT, "export type Kept = number;\n");
+    expect(await diffCheck(repo, base, writableFor(implementer, CHANGE_ID, [], [BROWSE]))).toEqual({ passed: false, outside: [ENRICHMENT] });
+  });
+
+  it("Scenario: Other tasks cannot write contracts", async () => {
+    const { options } = await session(implementer, () => undefined);
+
+    expect((await pathGuardDecision(options, BROWSE)).decision).toBe("deny");
+    expect(read(BROWSE)).toBe(ORIGINAL);
+
+    write(BROWSE, "export type Kept = number;\n");
+    expect(await diffCheck(repo, base, IMPLEMENTER_PATHS)).toEqual({ passed: false, outside: [BROWSE] });
+  });
+});
+
 describe("diffCheck", () => {
   it("passes when nothing changed", async () => {
-    expect(await diffCheck(repo, base, IMPLEMENTER_GLOBS)).toEqual({ passed: true, outside: [] });
+    expect(await diffCheck(repo, base, IMPLEMENTER_PATHS)).toEqual({ passed: true, outside: [] });
   });
 
   it("counts staged, unstaged and untracked changes alike, and lists each outside path once, sorted", async () => {
@@ -220,21 +290,21 @@ describe("diffCheck", () => {
     write("README.md", "new\n");
     write(SOURCE, "export const words = 4;\n");
 
-    expect(await diffCheck(repo, base, IMPLEMENTER_GLOBS)).toEqual({ passed: false, outside: ["README.md", "app/contracts/src/new.ts", "package.json"] });
+    expect(await diffCheck(repo, base, IMPLEMENTER_PATHS)).toEqual({ passed: false, outside: ["README.md", "app/contracts/src/new.ts", "package.json"] });
   });
 
   it("counts a deletion, and a rename as a deletion and an addition", async () => {
     unlinkSync(join(repo, TEST));
     git("mv", SOURCE, "app/domain/test/moved.ts");
 
-    expect(await diffCheck(repo, base, IMPLEMENTER_GLOBS)).toEqual({ passed: false, outside: ["app/domain/test/moved.ts", TEST] });
+    expect(await diffCheck(repo, base, IMPLEMENTER_PATHS)).toEqual({ passed: false, outside: ["app/domain/test/moved.ts", TEST] });
   });
 
   it("catches a change to .gitignore that would hide a file", async () => {
     write(".gitignore", "node_modules/\napp/domain/test/\n");
     write("app/domain/test/hidden.test.ts", "// hidden\n");
 
-    const check = await diffCheck(repo, base, IMPLEMENTER_GLOBS);
+    const check = await diffCheck(repo, base, IMPLEMENTER_PATHS);
     expect(check.passed).toBe(false);
     expect(check.outside).toContain(".gitignore");
   });
@@ -243,19 +313,19 @@ describe("diffCheck", () => {
     write("app/domain/test/wörter \"neu\".test.ts", "// new\n");
     write("app/domain/src/größe.ts", "export {};\n");
 
-    expect(await diffCheck(repo, base, IMPLEMENTER_GLOBS)).toEqual({ passed: false, outside: ['app/domain/test/wörter "neu".test.ts'] });
+    expect(await diffCheck(repo, base, IMPLEMENTER_PATHS)).toEqual({ passed: false, outside: ['app/domain/test/wörter "neu".test.ts'] });
   });
 
   it("compares with the given commit, never with HEAD", async () => {
     write(TEST, "// committed earlier\n");
     git("commit", "--quiet", "--all", "--message", "a later commit");
 
-    expect(await diffCheck(repo, git("rev-parse", "HEAD"), IMPLEMENTER_GLOBS)).toEqual({ passed: true, outside: [] });
-    expect(await diffCheck(repo, base, IMPLEMENTER_GLOBS)).toEqual({ passed: false, outside: [TEST] });
+    expect(await diffCheck(repo, git("rev-parse", "HEAD"), IMPLEMENTER_PATHS)).toEqual({ passed: true, outside: [] });
+    expect(await diffCheck(repo, base, IMPLEMENTER_PATHS)).toEqual({ passed: false, outside: [TEST] });
   });
 
   it("rejects a base that is not a commit of the repository", async () => {
-    await expect(diffCheck(repo, "0".repeat(40), IMPLEMENTER_GLOBS)).rejects.toThrow();
+    await expect(diffCheck(repo, "0".repeat(40), IMPLEMENTER_PATHS)).rejects.toThrow();
   });
 });
 

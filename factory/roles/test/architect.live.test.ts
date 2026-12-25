@@ -1,5 +1,5 @@
 /**
- * Live architect run (add-build-roles task 2.13): the real role (Opus, worker, no Bash), capped
+ * Live architect run (add-build-roles task 2.13): the real role (worker, no Bash), capped
  * at $0.50 in api-key mode, on the fixture change `add-lookup-counts` with only its proposal and
  * delta spec. One attempt, no retry. The design, the result, the turns and the cost are printed
  * for the task's record.
@@ -45,7 +45,7 @@ describe("live architect", () => {
     execFileSync(OPENSPEC, ["validate", CHANGE_ID, "--strict", "--no-interactive"], { cwd: repo.root, env: { ...process.env, OPENSPEC_TELEMETRY: "0" } });
 
     // Only design.md and contracts changed, and the result lists the contracts it touched.
-    const writable = [`${CHANGE}/design.md`, "app/contracts/src/**"];
+    const writable = { globs: [`${CHANGE}/design.md`, "app/contracts/src/**"], files: [] };
     const changed = repo.changedPaths();
     expect(changed.filter((path) => !isWritable(path, writable))).toEqual([]);
     const contracts = changed.filter((path) => path.startsWith("app/contracts/src/"));

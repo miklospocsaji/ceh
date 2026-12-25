@@ -124,7 +124,7 @@ describe("fix rounds", { timeout: 120_000 }, () => {
     const DESIGN_RESULT = { summary: "Parse vocab.db.", contracts: [], adrNeeded: [], openQuestions: [] };
     const architectStep = (text: string): FakeStep => ({ files: { "design.md": `# Design\n\n## Overview\n\n${text}\n` }, result: DESIGN_RESULT });
     const designApprove: FakeStep = { result: { verdict: "approve", findings: [] } };
-    const designCtx = (runRole: ReturnType<typeof createFakeRoleRunner>["runRole"]) => ({ ...ctx, runRole, architect, designReviewer, repo: f.repo, home: f.home, committer: BOT });
+    const designCtx = (runRole: ReturnType<typeof createFakeRoleRunner>["runRole"]) => ({ ...ctx, runRole, architect, designReviewer, store: f.store, cloneUrl: f.remote, repo: f.repo, home: f.home, committer: BOT });
     const planCtx = (runRole: ReturnType<typeof createFakeRoleRunner>["runRole"]) => ({ ...ctx, runRole, planner, repo: f.repo, home: f.home, committer: BOT });
     const first = createFakeRoleRunner(new LedgerRecorder(f.db.pool), [architectStep("Parse with node:sqlite."), designApprove]);
     expect((await design(designCtx(first.runRole), routed.workItem)).kind).toBe("advance");

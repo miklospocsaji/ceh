@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadRole, writableFor } from "../src/config.ts";
 import { createPathGuard } from "../src/guard.ts";
 import { AttemptFailed, createRunner, type QueryFn } from "../src/runner.ts";
-import { yamlLimits } from "../src/testing.ts";
+import { yamlLimits, yamlModel } from "../src/testing.ts";
 import { testTarget } from "@ceh/factory-target/testing";
 
 const TARGET = testTarget();
@@ -50,7 +50,7 @@ describe("proposal-author role", () => {
     const role = await loadRole(ROLE, TARGET);
     expect(role).toMatchObject({
       name: ROLE,
-      model: "claude-opus-5-5",
+      model: yamlModel("proposal-author.yaml"),
       runsIn: "worker",
       ...yamlLimits("proposal-author.yaml"),
       authMode: "subscription",

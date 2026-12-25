@@ -1,4 +1,4 @@
-// SDK messages shaped like SDK 0.3.310's (sdk.d.ts), and a fake `query` whose "session" can act
+// SDK messages shaped like SDK 0.3.357's (sdk.d.ts), and a fake `query` whose "session" can act
 // on the worktree (as Bash or agent-run code would) before it returns its result.
 import { randomUUID } from "node:crypto";
 import type { ApiKeySource, NonNullableUsage, Options, SDKMessage, SDKResultSuccess, SDKSystemMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -27,7 +27,7 @@ export function init(apiKeySource: ApiKeySource = "none"): SDKSystemMessage {
     type: "system",
     subtype: "init",
     apiKeySource,
-    claude_code_version: "2.3.310",
+    claude_code_version: "2.1.357",
     cwd: "/worktree",
     tools: [],
     mcp_servers: [],

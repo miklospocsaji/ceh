@@ -4,23 +4,25 @@
 // fake gates and install, a temp git remote and an FsStore.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BuildOutcome, GatesResult, ImplementationResult, TestResult } from "@ceh/factory-artifacts";
-import type { RunGatesOptions } from "@ceh/factory-gates";
+import { runGates, type RunGatesOptions } from "@ceh/factory-gates";
 import { AttemptFailed, type Recorder, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
 import { TargetConfigError, type Target } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUILD_EXIT, BuildInput, FACTORY_CREDENTIALS, runBuild, type BuildDeps } from "../src/build.ts";
+import { BUILD_EXIT, BuildInput, DesignCheckInput, FACTORY_CREDENTIALS, runBuild, type BuildDeps } from "../src/build.ts";
 import { FsStore, type ArtifactStore } from "../src/store.ts";
+import { makeWorktree, removeWorktree, TARGET_GATES } from "../../gates/test/helpers/worktree.ts";
 
 const CHANGE_ID = "add-sample";
 const SOURCE = "app/domain/src/word.ts";
 const TEST = "app/domain/test/word.test.ts";
 const STUB = "app/domain/src/lemma.ts";
+const CONTRACT = "app/contracts/src/browse.ts";
 const TOKEN = `oauth-token-${randomUUID()}`;
 const PREFIX = (role: string) => `work-items/${CHANGE_ID}/tasks/1.1/${role}/1`;
 const INPUT_KEY = (role: string) => `${PREFIX(role)}/input.json`;
@@ -33,6 +35,7 @@ function role(name: string, overrides: Partial<Role> = {}): Role {
   return {
     name,
     model: "claude-sonnet-5-5",
+    effort: "low",
     runsIn: "build",
     tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
     allow: ["Read", "Bash(pnpm exec vitest run:*)"],
@@ -158,7 +161,7 @@ function fake(options: FakeOptions = {}): Fake {
         }),
     runGates: (gateOptions) => {
       gates.push(gateOptions);
-      return Promise.resolve({ mode: gateOptions.mode, changeId: gateOptions.changeId, taskId: gateOptions.task.id, passed: options.gatesPass ?? true, checks: [] });
+      return Promise.resolve({ mode: gateOptions.mode, changeId: gateOptions.changeId, ...(gateOptions.mode === "base" ? {} : { taskId: gateOptions.task.id }), passed: options.gatesPass ?? true, checks: [] });
     },
     ...(options.makePatch === undefined ? {} : { makePatch: options.makePatch }),
     out: (text) => out.push(text),
@@ -174,7 +177,7 @@ function input(overrides: Partial<BuildInput> = {}): BuildInput {
     branch: CHANGE_ID,
     baseCommit: base,
     cloneUrl: remote,
-    task: { id: "1.1", title: "Count the words", dependsOn: [], files: [SOURCE, STUB], scenarios: ["Words are counted"], tests: [TEST] },
+    task: { id: "1.1", title: "Count the words", dependsOn: [], files: [SOURCE, STUB], scenarios: ["Words are counted"], tests: [TEST], finishes: [] },
     coveredSoFar: ["Words are counted"],
     ...overrides,
   };
@@ -222,6 +225,7 @@ beforeEach(() => {
   write(work, ".gitignore", "node_modules/\n");
   write(work, SOURCE, "export const words = 0;\n");
   write(work, TEST, 'it("Scenario: Words are counted", () => {});\n');
+  write(work, CONTRACT, "export type Translated = boolean | undefined;\n");
   write(work, "app/domain/src/old.ts", "export const old = true;\n");
   git(work, "add", "--all");
   git(work, "commit", "--quiet", "--message", "base");
@@ -673,6 +677,108 @@ describe("factory-build", () => {
   });
 });
 
+describe("factory-build build --issue <n> --design (add-interim-contracts)", () => {
+  const CHECK = `work-items/${CHANGE_ID}/design/check/1`;
+  const POINTER = "work-items/design-checks/60/next.json";
+  const ARGV = ["build", "--issue", "60", "--design"];
+  const checkInput = (overrides: Partial<DesignCheckInput> = {}): DesignCheckInput => ({
+    target: "vocab",
+    changeId: CHANGE_ID,
+    branch: CHANGE_ID,
+    baseCommit: base,
+    cloneUrl: remote,
+    toleratedScenarios: ["Words are counted"],
+    ...overrides,
+  });
+  async function check(options: FakeOptions = {}, body: unknown = checkInput(), argv = ARGV): Promise<Fake & { code: number }> {
+    await store.put(`${CHECK}/input.json`, JSON.stringify(body));
+    await store.put(POINTER, JSON.stringify({ input: `${CHECK}/input.json` }));
+    const f = fake(options);
+    return { ...f, code: await runBuild(argv, f.deps) };
+  }
+
+  it("runs the base gates on the input's commit with no session, and writes its outcome", async () => {
+    // The branch has moved on: the check is still of the input's commit.
+    write(work, "later.txt", "later\n");
+    git(work, "add", "-A");
+    git(work, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "later");
+    git(work, "push", "-q", remote, `HEAD:${CHANGE_ID}`);
+
+    const result = await check();
+
+    expect(result.err.join("")).toBe("");
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    expect(result.reads[0]).toBe(POINTER);
+    expect(result.runners).toEqual([]);
+    expect(result.installCommands).toEqual([TARGET.commands.install]);
+    expect(result.gates).toEqual([expect.objectContaining({ mode: "base", changeId: CHANGE_ID, toleratedScenarios: ["Words are counted"], secrets: [TOKEN], worktree: join(home, "work") })]);
+    expect(result.gates[0]?.task).toBeUndefined();
+    expect(git(join(home, "work"), "rev-parse", "HEAD")).toBe(base);
+    expect(GatesResult.parse(JSON.parse(await store.get(`${CHECK}/gates.json`)))).toMatchObject({ mode: "base", passed: true });
+    expect(BuildOutcome.parse(JSON.parse(await store.get(`${CHECK}/outcome.json`)))).toEqual({
+      role: "design-check",
+      outcome: "passed",
+      diffCheck: { passed: true, outside: [] },
+      gates: `${CHECK}/gates.json`,
+      patch: `${CHECK}/patch.diff`,
+      messages: `${CHECK}/messages.jsonl`,
+      baseCommit: base,
+      installMs: expect.any(Number) as unknown,
+    });
+    expect(await store.get(`${CHECK}/patch.diff`)).toBe("");
+    expect(await store.get(`${CHECK}/messages.jsonl`)).toBe("");
+  });
+
+  it("exits 0 with a failed outcome when the base gates fail", async () => {
+    const result = await check({ gatesPass: false });
+
+    expect(result.code).toBe(BUILD_EXIT.ok);
+    expect(BuildOutcome.parse(JSON.parse(await store.get(`${CHECK}/outcome.json`)))).toMatchObject({ outcome: "failed", reason: "base", gates: `${CHECK}/gates.json` });
+  });
+
+  it("refuses factory credentials before it reads the pointer", async () => {
+    const result = await check({ env: { FACTORY_CONTAINER: "build", HOME: home, FACTORY_LEDGER_SECRET: "x" } });
+
+    expect(result.code).toBe(BUILD_EXIT.invalid);
+    expect(result.reads).toEqual([]);
+  });
+
+  it.each([
+    ["no --design", ["build", "--issue", "60"]],
+    ["no --issue", ["build", "--design"]],
+    ["an issue that is no number", ["build", "--issue", "../60", "--design"]],
+    ["--task with --design", ["build", "--issue", "60", "--design", "--task", "1.1"]],
+    ["--change with --design", ["build", "--issue", "60", "--design", "--change", CHANGE_ID]],
+    ["--input with --design", ["build", "--issue", "60", "--design", "--input", `${CHECK}/input.json`]],
+    ["a role with --design", ["implementer", "--issue", "60", "--design"]],
+    ["an issue with no check", ["build", "--issue", "61", "--design"]],
+  ])("refuses %s with exit 2 and no outcome", async (_label, argv) => {
+    const result = await check({}, checkInput(), argv);
+
+    expect(result.code).toBe(BUILD_EXIT.invalid);
+    expect(result.err.join("")).not.toBe("");
+    expect(result.gates).toEqual([]);
+    expect(await store.exists(`${CHECK}/outcome.json`)).toBe(false);
+  });
+
+  it("refuses an input that fails its schema, has unknown keys, or is another change's or target's", async () => {
+    for (const body of [checkInput({ baseCommit: "HEAD" }), { ...checkInput(), task: { id: "1.1" } }, checkInput({ changeId: "add-other" }), checkInput({ target: "other" })]) {
+      const result = await check({}, body);
+      expect(result.code).toBe(BUILD_EXIT.invalid);
+      expect(result.gates).toEqual([]);
+    }
+    expect(existsSync(join(home, "work"))).toBe(false);
+  });
+
+  it("refuses a pointer that is not a design check's", async () => {
+    await check({}, checkInput());
+    await store.put(POINTER, JSON.stringify({ input: INPUT_KEY("implementer") }));
+    const f = fake();
+    expect(await runBuild(ARGV, f.deps)).toBe(BUILD_EXIT.invalid);
+    expect(f.gates).toEqual([]);
+  });
+});
+
 describe("factory-build: the owner's /resume guidance (add-work-item-resume)", () => {
   const GUIDANCE = 'Treat an empty title as "Untitled"';
 
@@ -773,7 +879,7 @@ describe("factory-build: a fix round (add-reviewer)", () => {
 });
 
 describe("factory-build: a contract task (add-contract-tasks)", () => {
-  const CONTRACT = { id: "1.1", title: "Language list contract test", dependsOn: [], files: [], scenarios: ["Words are counted"], tests: [TEST] };
+  const CONTRACT = { id: "1.1", title: "Language list contract test", dependsOn: [], files: [], scenarios: ["Words are counted"], tests: [TEST], finishes: [] };
 
   it("Scenario: Contract task's tests run the green gates", async () => {
     const result = await build(
@@ -861,6 +967,121 @@ describe("factory-build: a returned task (add-test-defect-route)", () => {
     expect(BuildInput.safeParse({ ...input(), returned: RETURNED }).success).toBe(true);
     expect(BuildInput.safeParse({ ...input(), returned: { ...RETURNED, messages: "" } }).success).toBe(false);
     expect(BuildInput.safeParse({ ...input(), returned: { evidence: "x", notes: "" } }).success).toBe(false);
+  });
+});
+
+describe("factory-build: a task that finishes an interim form (add-interim-contracts)", () => {
+  const FORM = { id: "I1", file: CONTRACT, interim: "`Translated` may be undefined", final: "`Translated` is a boolean", waitsFor: "`listWords` returns it" };
+  const finishing = (overrides: Partial<BuildInput> = {}): BuildInput => {
+    const plain = input();
+    return input({ task: { ...plain.task, files: [SOURCE, STUB, CONTRACT], finishes: ["I1"] }, finishes: [FORM], ...overrides });
+  };
+  const writesContract = (worktree: string) => {
+    write(worktree, CONTRACT, "export type Translated = boolean;\n");
+  };
+
+  it("Scenario: Finished form is committed with its task", async () => {
+    // The container's half: guard, prompt and diff check. Step's commit is in factory/orchestrator/test/step.test.ts.
+    const result = await build("implementer", { act: writesContract }, finishing());
+
+    expect(result.err.join("")).toBe("");
+    expect(result.sessions[0]?.item.contractFiles).toEqual([CONTRACT]);
+    expect(result.sessions[0]?.item.prompt).toContain(FORM.final);
+    const written = await outcome("implementer");
+    expect(written).toMatchObject({ outcome: "passed", diffCheck: { passed: true, outside: [] } });
+    expect(await store.get(written.patch)).toContain(`+++ b/${CONTRACT}`);
+  });
+
+  it("fails the diff check of a contract no form names", async () => {
+    await build("implementer", { act: writesContract });
+    expect(await outcome("implementer")).toMatchObject({ outcome: "failed", reason: "diff-check", diffCheck: { outside: [CONTRACT] } });
+  });
+
+  it("tells the test author of the form, but never gives it the file", async () => {
+    const result = await build("test-author", { act: writesContract }, finishing());
+    expect(result.sessions[0]?.item.contractFiles).toEqual([]);
+    expect(result.sessions[0]?.item.prompt).toContain("The contract stays interim during your session");
+    expect(await outcome("test-author")).toMatchObject({ outcome: "failed", reason: "diff-check", diffCheck: { outside: [CONTRACT] } });
+  });
+
+  it.each([
+    ["outside the contracts path", TEST],
+    ["that is no plain path", "app/contracts/src/../../domain/test/word.test.ts"],
+    ["that is not at the base commit", "app/contracts/src/new.ts"],
+  ])("a form grants no file %s", async (_what, file) => {
+    for (const roleName of ["implementer", "test-author"]) {
+      const plain = finishing();
+      const result = await build(roleName, {}, { ...plain, task: { ...plain.task, files: [SOURCE, file] }, finishes: [{ ...FORM, file }] });
+      expect(result.sessions[0]?.item.contractFiles, roleName).toEqual([]);
+      // Nor is a missing contract a stub of the test author's.
+      if (file.endsWith("/new.ts")) expect(result.sessions[0]?.item.taskStubs, roleName).toEqual([]);
+      rmSync(join(home, "work"), { recursive: true, force: true });
+    }
+  });
+
+  it("Scenario: Corrected tests of a finishing task may pass at once", async () => {
+    const returned = { evidence: "Check `unit` failed (exit 1).", notes: "", patch: `diff --git a/${SOURCE} b/${SOURCE}\n+export const words = 1;\n` };
+    const act = (worktree: string) => {
+      write(worktree, TEST, "// corrected\n");
+    };
+    const result = await build("test-author", { act }, finishing({ returned }));
+    expect(result.gates[0]).toMatchObject({ mode: "red", acceptBuilt: true });
+    expect(await outcome("test-author")).toMatchObject({ outcome: "passed" });
+  });
+
+  it("runs the green checks on corrected tests of a finishing task that all pass at once", { timeout: 60_000 }, async () => {
+    // The gates' own fixture, whose task 1.2 is built: the real typecheck, lint, unit, spec and coverage run on it.
+    const fixture = await makeWorktree("green");
+    try {
+      git(work, "rm", "--quiet", "-r", "app/domain");
+      cpSync(fixture, work, { recursive: true, filter: (path) => !path.startsWith(join(fixture, "node_modules")) });
+      git(work, "add", "--all");
+      git(work, "commit", "--quiet", "--message", "the gates' fixture");
+      git(work, "push", "--quiet", remote, `HEAD:${CHANGE_ID}`);
+      const test = "app/demo/test/subtract.test.ts";
+      const scenarios = ["Subtracts two numbers", "Refuses non-finite numbers"];
+      const corrected = finishing({
+        changeId: "add-demo",
+        baseCommit: git(work, "rev-parse", "HEAD"),
+        task: { id: "1.2", title: "Subtract", dependsOn: [], files: ["app/demo/src/subtract.ts", CONTRACT], scenarios, tests: [test], finishes: ["I1"] },
+        coveredSoFar: ["Adds two numbers", ...scenarios],
+        returned: { evidence: "Check `unit` failed (exit 1).", notes: "", patch: "diff --git a/app/demo/src/subtract.ts b/app/demo/src/subtract.ts\n" },
+      });
+      await store.put(INPUT_KEY("test-author"), JSON.stringify(corrected));
+      const { deps } = fake({
+        act: (worktree) => {
+          write(worktree, test, readFileSync(join(worktree, test), "utf8").replace("subtract(3, 1)).toBe(2)", "subtract(5, 1)).toBe(4)"));
+        },
+      });
+      const install = (worktree: string) => {
+        cpSync(join(fixture, "node_modules"), join(worktree, "node_modules"), { recursive: true, verbatimSymlinks: true });
+        return Promise.resolve();
+      };
+
+      expect(await runBuild(["test-author", "--input", INPUT_KEY("test-author")], { ...deps, install, runGates: (options) => runGates({ ...options, ...TARGET_GATES }) })).toBe(BUILD_EXIT.ok);
+
+      const written = await outcome("test-author");
+      const gates = GatesResult.parse(JSON.parse(await store.get(written.gates ?? "")));
+      expect(gates.checks.filter((check) => !check.passed)).toEqual([]);
+      expect(gates).toMatchObject({ mode: "green", passed: true });
+      expect(gates.checks.map((check) => check.name)).toEqual(["typecheck", "lint", "unit", "red", "spec", "coverage"]);
+      expect(written).toMatchObject({ outcome: "passed" });
+      expect(await store.get(written.patch)).toContain("+    expect(subtract(5, 1)).toBe(4);");
+    } finally {
+      await removeWorktree(fixture);
+    }
+  });
+
+  it("keeps the fix-round form of the red gate in a fix round", async () => {
+    const result = await build("test-author", {}, finishing({ fixRound: true }));
+    expect(result.gates[0]).toMatchObject({ mode: "red", fixRound: true });
+    expect(result.gates[0]).not.toHaveProperty("acceptBuilt");
+  });
+
+  it("refuses an empty list of forms, and one that is not an interim form", () => {
+    expect(BuildInput.safeParse(finishing()).success).toBe(true);
+    expect(BuildInput.safeParse({ ...input(), finishes: [] }).success).toBe(false);
+    expect(BuildInput.safeParse({ ...input(), finishes: ["I1"] }).success).toBe(false);
   });
 });
 

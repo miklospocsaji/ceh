@@ -416,6 +416,23 @@ describe("factory run, after Proposal", { timeout: 60_000 }, () => {
     expect(factory.builds).toEqual([]);
   });
 
+  it("checks a design that changed contracts on the build runner with --until design, and sends a failed one back", async () => {
+    const factory = cli();
+    expect((await factory.run(RUN, [MEDIUM])).code).toBe(EXIT_CODES.ok);
+    expect((await factory.run(APPROVE)).code).toBe(EXIT_CODES.ok);
+    const withContract = (type: string): FakeStep => ({ ...ARCHITECT, files: { ...ARCHITECT.files, "../../../app/contracts/src/lookup.ts": `export type Book = ${type};\n` } });
+
+    const { code } = await factory.run(until("design"), [withContract("string"), withContract("string | undefined"), REVIEW_APPROVES], [{ outcome: "failed", output: "error TS2741" }, {}]);
+
+    expect(code).toBe(EXIT_CODES.ok);
+    expect(factory.calls.map((call) => call.role)).toEqual(["proposal-author", "architect", "architect", "design-reviewer"]);
+    expect(factory.calls[2]?.evidence?.evidence).toContain("error TS2741");
+    const workItem = await findWorkItemByIssue(db.pool, REPOSITORY, ISSUE.number);
+    expect(workItem?.state).toBe("plan");
+    const { out } = await factory.run(COST);
+    expect(out).toMatch(/design {2}design-check {2}failed \(base\) .* 0 tokens/);
+  });
+
   it("stops with --until plan once the plan is stored", async () => {
     const factory = cli();
     expect((await factory.run(RUN, [VALID])).code).toBe(EXIT_CODES.ok);

@@ -43,6 +43,7 @@ export {
   CodeReviewRevisionResult,
   DesignResult,
   ImplementationResult,
+  InterimForm,
   PlanResult,
   QuestionAnswer,
   ReviewResult,

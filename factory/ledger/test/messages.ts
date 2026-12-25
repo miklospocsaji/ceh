@@ -1,4 +1,4 @@
-// SDK messages shaped like SDK 0.3.310's (sdk.d.ts), as the role runner tests build them.
+// SDK messages shaped like SDK 0.3.357's (sdk.d.ts), as the role runner tests build them.
 import { randomUUID } from "node:crypto";
 import type {
   ApiKeySource,
@@ -40,7 +40,7 @@ export function init(apiKeySource: ApiKeySource): SDKSystemMessage {
     type: "system",
     subtype: "init",
     apiKeySource,
-    claude_code_version: "2.3.310",
+    claude_code_version: "2.1.357",
     cwd: "/worktree",
     tools: ["Read", "Write"],
     mcp_servers: [],

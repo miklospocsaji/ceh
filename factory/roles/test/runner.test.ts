@@ -81,6 +81,7 @@ function sampleRole(overrides: Partial<Role> = {}): Role {
   return {
     name: "sample-role",
     model: MODEL,
+    effort: "low",
     runsIn: "worker",
     tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
     allow: ["Read", "Grep", "Glob", "Bash(openspec validate:*)"],
@@ -107,7 +108,7 @@ function workItem(): WorkItem {
   };
 }
 
-// Messages shaped like SDK 0.3.310's (sdk.d.ts), as the task 1.3 spike observed them.
+// Messages shaped like SDK 0.3.357's (sdk.d.ts), first observed in the task 1.3 spike.
 
 const usage: NonNullableUsage = {
   cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
@@ -144,7 +145,7 @@ function init(apiKeySource: ApiKeySource = "none"): SDKSystemMessage {
     type: "system",
     subtype: "init",
     apiKeySource,
-    claude_code_version: "2.3.310",
+    claude_code_version: "2.1.357",
     cwd: worktree,
     tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
     mcp_servers: [],
@@ -371,6 +372,13 @@ describe("runRole", () => {
       });
     });
 
+    it("Scenario: Session gets the effort of its role", async () => {
+      for (const effort of ["high", "medium"] as const) {
+        const options = onlyOptions(await run([init(), success(VALID_RESULT)], { role: sampleRole({ effort }) }));
+        expect(options.effort).toBe(effort);
+      }
+    });
+
     it("passes additionalDirectories only when the work item has an input folder", async () => {
       expect(onlyOptions(await run([init(), success(VALID_RESULT)]))).not.toHaveProperty("additionalDirectories");
       const inputDir = join(worktree, "..", "review-input");
@@ -485,6 +493,16 @@ describe("runRole", () => {
       expect(hookDecision(await attempt(`${CHANGE}/proposal.md`)).decision).toBeUndefined();
       expect(hookDecision(await attempt("/proc/self/environ")).decision).toBe("deny");
     });
+  });
+
+  it("Scenario: Guard that throws blocks the call", async () => {
+    // The SDK lets a call go ahead when its hook throws, unless the matcher says `block`; the live test proves the effect.
+    const options = onlyOptions(await run([init(), success(VALID_RESULT)]));
+    const matchers = options.hooks?.PreToolUse ?? [];
+    expect(matchers.map(({ matcher, onFailure }) => ({ matcher, onFailure }))).toEqual([
+      { matcher: "Edit|Write|NotebookEdit", onFailure: "block" },
+      { matcher: "Read|Grep|Glob", onFailure: "block" },
+    ]);
   });
 
   describe("child env", () => {

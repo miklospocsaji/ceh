@@ -44,6 +44,13 @@ describe("GatesResult", () => {
     expect(GatesResult.safeParse({ ...valid, mode: "red", fixRound: false }).success).toBe(false);
   });
 
+  it("needs a task id in red and green mode, and refuses one in base mode", () => {
+    const noTask = without(valid, "taskId");
+    for (const mode of ["red", "green"]) expect(GatesResult.safeParse({ ...noTask, mode }).success, mode).toBe(false);
+    expect(GatesResult.parse({ ...noTask, mode: "base" })).toEqual({ ...noTask, mode: "base" });
+    expect(GatesResult.safeParse({ ...valid, mode: "base" }).success).toBe(false);
+  });
+
   it("is registered as gates-result", () => {
     expect(resultSchemas["gates-result"]).toBe(GatesResult);
   });

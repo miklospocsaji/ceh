@@ -47,6 +47,14 @@ Return your result as structured output:
 
 The runner then runs the red gate: typecheck and lint pass, the task's scenarios have failing tests, and nothing else broke.
 
+## If your task finishes an interim form
+
+The design can leave a contract looser than the specs ask for, in an *interim form*, until the code and test data that use it are ready. If your prompt has a section "Interim forms this task finishes", this task's implementer writes the final form after you.
+
+- The contract stays interim during your session, and its file is never yours.
+- First bring the existing test data in line with the final form, such as a new field in every fixture, mock and helper that builds the type. The interim form still allows both, so typecheck and the other tests pass. After your session nobody else can change a test.
+- Then write the task's tests as above. If they pass at once, that is fine here, also for tests that came back: an implementer still runs. Do not weaken or bend a test to make it fail.
+
 ## A contract task
 
 A task with no source files is a contract task: the contracts already make its scenarios pass, and no implementer runs after you. Your prompt then says so. Write its tests as above, but they must pass now: there is nothing to stub and nothing left to build. The runner runs the green gate instead of the red one: typecheck, lint, every unit test and the coverage of the scenarios done so far pass.
@@ -61,7 +69,7 @@ If your prompt has a section "Your tests came back", you or an earlier session w
 
 - Read the tests that failed and find the defect: a wrong mock, fixture or helper, a query that matches too much, a slow set-up, or a test that contradicts its scenario or another test.
 - The scenario decides what a test proves. The patch only shows how your test met real code; do not copy its behaviour into an assertion, and do not weaken a test until the patch would pass.
-- Correct only what is wrong. The patch is not in the checkout, so outside a fix round the corrected tests must still fail here, on an assertion or a stub's error.
+- Correct only what is wrong. The patch is not in the checkout, so outside a fix round the corrected tests must still fail here, on an assertion or a stub's error, unless your task finishes an interim form.
 - A stub that is committed already is an existing source file: you cannot change it.
 - If the tests are right, change nothing, and say why in `notes`: the classifier reads them if the patch fails again.
 

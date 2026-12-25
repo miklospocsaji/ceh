@@ -1,6 +1,6 @@
 # 0007 Bash sandbox: read-only worktree
 
-Status: accepted (2026-10-27); amended 2026-10-31 (`autoAllowBashIfSandboxed`), 2026-11-04 (containers) and 2026-11-09 (Bash roles in the build container)
+Status: accepted (2026-10-27); amended 2026-10-31 (`autoAllowBashIfSandboxed`), 2026-11-04 (containers), 2026-11-09 (Bash roles in the build container) and 2026-12-24 (a failing guard blocks the call, upgrade-role-models)
 
 ## Context
 
@@ -57,3 +57,10 @@ M3 decided how its Bash roles run (ADR 0011, owner decision of 2026-11-08).
 - **The `allowedTools` Bash rules still decide which commands run.** With the sandbox off there is no `autoAllowBashIfSandboxed` to bypass them; under `permissionMode: "dontAsk"`, a command no rule matches is denied. The live test "Non-allowlisted command is denied" runs again in the build container, with a compound command (`pnpm lint && curl https://example.com`) as a new case.
 - **The cache question is closed.** Vitest, Vite and TypeScript caches go under the git-ignored `node_modules/` of the build container's clone. Ignored files never reach the diff check or the patch.
 - The live tests "Bash cannot write outside the role's paths" and "Missing sandbox blocks Bash" are retired with the scenarios they proved (`add-build-roles`).
+
+## Amendment 2026-12-24: a failing guard blocks the call
+
+Owner decision (upgrade-role-models). The runner sets `onFailure: "block"` on the `PreToolUse` matchers of both guards, the path guard and the read guard.
+
+- SDK 0.3.357 documents that a tool call goes ahead by default when its hook throws or answers invalidly.
+- A control without the option, with a guard that throws, showed it: `Write` created the file and `Read` returned the file's content. Whether 0.3.310 behaved the same is not known.

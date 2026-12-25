@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { QaOutcome } from "@ceh/factory-artifacts";
 import { qaOutcomeKey, qaOutputPrefix } from "@ceh/factory-orchestrator";
+import { yamlModel } from "@ceh/factory-roles/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { advanceFixture, FixtureNetwork, writeFixtureInput } from "./qa-fixture/harness.ts";
 import { LIVE_LIMITS, METADATA, REFUSAL_TEXT, REFUSED_PATH, type CaseResult, type DriveResult } from "./qa-fixture/probe.ts";
@@ -162,7 +163,7 @@ describe("QA browsers as factory-qa configures them", () => {
   it("gives the live test's session what it needs: both scenarios in full, the role's model, and one turn cap", () => {
     for (const viewport of ["desktop", "mobile"]) expect(caseOf(`refusal on ${viewport}`).answers.join("\n"), viewport).toContain(REFUSAL_TEXT);
     const { model, maxTurns, prompt } = result.session;
-    expect(model).toBe("claude-opus-5-5");
+    expect(model).toBe(yamlModel("qa-explorer.yaml"));
     expect(maxTurns).toBe(LIVE_LIMITS.maxTurns);
     expect(prompt).toContain(`This session has ${String(maxTurns)} turns`);
     expect(prompt).toContain(REFUSED_PATH);

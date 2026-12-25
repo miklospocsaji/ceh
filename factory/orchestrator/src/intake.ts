@@ -10,9 +10,12 @@ import {
   listTasks,
   setReviewRounds,
   setWorkItemState,
+  type AttemptRow,
+  type Db,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
 import { deriveChangeId } from "./change-id.ts";
+import { designCheckDue } from "./design-check.ts";
 import type { Entry } from "./entries.ts";
 import type { HandlerContext, Transition, WorkItemState } from "./handler.ts";
 import { qaEscalation } from "./check-qa.ts";
@@ -111,7 +114,7 @@ export interface AdoptItem {
  */
 export type Adoption = { kind: "entered"; workItem: WorkItemRow; entry: Entry; tasks: string[] } | { kind: "ended"; reason: string };
 
-/** Where a resume enters for the state a work item is in, or stopped in, and the state that entry runs in. */
+/** Where a resume enters for the state a work item is in, or stopped in, and the state that entry runs in; `build` enters Design instead for an unchecked design (`unbuiltAndUnchecked`). */
 const ENTRY: Partial<Record<string, { entry: Entry; state: WorkItemState }>> = {
   // Intake writes the row before the branch: Adopt creates the branch, if it is missing, and goes to Proposal.
   intake: { entry: "proposal", state: "proposal" },
@@ -159,6 +162,11 @@ const STOPPED: readonly string[] = ["aborted", "escalated"];
  * moves to its entry's state (compare-and-set), clearing `stopped_in`; an escalated one's
  * design-flaw count starts again. A repeated Adopt of the same execution answers the same.
  *
+ * A work item that is, or stopped, in `build` enters Design when no task was ever done and its
+ * design still needs its check (add-interim-contracts, decision 10): one from before that check. Its
+ * state becomes `design`, so Design opens the check, with no new approval if it passes; Plan then
+ * replaces the tasks.
+ *
  * A work item escalated after a `changes-requested` review (add-reviewer: a spec ambiguity or the
  * round limit) resumes as a fix round: that review's tasks are reopened first, its review rounds
  * start again from 0, and it enters BuildTasks with them, so the `/resume` text reaches the first
@@ -175,21 +183,7 @@ export async function adopt(ctx: AdoptContext, item: AdoptItem): Promise<Adoptio
   const workItem = await findWorkItemByIssue(ctx.db, ctx.target.repository, item.issueNumber);
   if (workItem === undefined) return { kind: "ended", reason: `issue #${String(item.issueNumber)} has no work item to resume` };
   if (DONE.includes(workItem.state)) return { kind: "ended", reason: `work item ${workItem.changeId} is ${workItem.state}, and a new issue starts new work` };
-  const source = STOPPED.includes(workItem.state) ? workItem.stoppedIn : workItem.state;
-  const merged = (await ctx.forge.findMergedPullRequest(workItem.branch)) !== undefined;
-  const escalatedReview = merged ? undefined : await reviewEscalation(ctx.db, workItem);
-  const escalatedQa = merged || escalatedReview !== undefined ? undefined : await qaEscalation(ctx.db, workItem);
-  const entries = STOPPED.includes(workItem.state) ? STOPPED_ENTRY : ENTRY;
-  const pushed = !merged && source === "releasing" && ctx.pushedAfterAcceptance !== undefined && (await ctx.pushedAfterAcceptance(ctx, workItem));
-  const target = merged
-    ? RELEASE
-    : pushed
-      ? REVIEW
-      : escalatedReview !== undefined || escalatedQa !== undefined
-        ? ENTRY["build"]
-        : source === null
-          ? undefined
-          : entries[source];
+  const { target, source, escalatedReview, escalatedQa } = await resumeTarget(ctx, workItem);
   if (target === undefined) {
     const stopped = workItem.stoppedIn === null ? "" : `, stopped in ${workItem.stoppedIn}`;
     return { kind: "ended", reason: `work item ${workItem.changeId} is ${workItem.state}${stopped}, where no resume enters` };
@@ -218,6 +212,39 @@ export async function adopt(ctx: AdoptContext, item: AdoptItem): Promise<Adoptio
   }
   const tasks = target.entry === "build" ? (await listTasks(ctx.db, adopted.id)).filter((task) => task.status === "pending").map((task) => task.taskId) : [];
   return { kind: "entered", workItem: adopted, entry: target.entry, tasks };
+}
+
+/** Where a `/resume` of a work item enters, and why. */
+export interface ResumeTarget {
+  /** Undefined where no resume enters. */
+  target: { entry: Entry; state: WorkItemState } | undefined;
+  /** The state the work item is in, or stopped in. */
+  source: string | null;
+  /** The review or QA report whose tasks are reopened for a fix round. */
+  escalatedReview: AttemptRow | undefined;
+  escalatedQa: AttemptRow | undefined;
+  /** It enters Design in place of the build, for a design that was never checked. */
+  uncheckedDesign: boolean;
+}
+
+/** Decides where a resume enters: for Adopt, and for the `/resume` reply, which says so. It changes nothing. */
+export async function resumeTarget(ctx: AdoptContext, workItem: WorkItemRow): Promise<ResumeTarget> {
+  const stopped = STOPPED.includes(workItem.state);
+  const source = stopped ? workItem.stoppedIn : workItem.state;
+  const found: ResumeTarget = { target: undefined, source, escalatedReview: undefined, escalatedQa: undefined, uncheckedDesign: false };
+  if ((await ctx.forge.findMergedPullRequest(workItem.branch)) !== undefined) return { ...found, target: RELEASE };
+  const escalatedReview = await reviewEscalation(ctx.db, workItem);
+  const escalatedQa = escalatedReview === undefined ? await qaEscalation(ctx.db, workItem) : undefined;
+  if (escalatedReview !== undefined || escalatedQa !== undefined) return { ...found, target: ENTRY["build"], escalatedReview, escalatedQa };
+  if (source === "releasing" && ctx.pushedAfterAcceptance !== undefined && (await ctx.pushedAfterAcceptance(ctx, workItem))) return { ...found, target: REVIEW };
+  if (source === "build" && (await unbuiltAndUnchecked(ctx.db, workItem.id))) return { ...found, target: ENTRY["design"], uncheckedDesign: true };
+  return { ...found, target: source === null ? undefined : (stopped ? STOPPED_ENTRY : ENTRY)[source] };
+}
+
+/** Whether nothing was built on the design yet, and it must be checked first. A reopened task was done once. */
+async function unbuiltAndUnchecked(db: Db, workItemId: string): Promise<boolean> {
+  const tasks = await listTasks(db, workItemId);
+  return tasks.every((task) => task.status !== "done" && task.reopenedBy === null) && (await designCheckDue(db, workItemId));
 }
 
 /** A relabelled issue's Intake: one comment that `/resume` continues the work item, and nothing else. */

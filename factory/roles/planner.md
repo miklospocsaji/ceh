@@ -20,11 +20,17 @@ Every other write is denied, including the proposal, the delta specs and `design
    - Every task fits one implementer session: a few source files and their tests, at most a few hundred lines of change.
    - Every scenario of the change's delta specs belongs to exactly one task. Use the scenario titles exactly as the specs write them, without `Scenario: `.
    - Order the tasks so that each depends only on earlier ones. A task never depends on itself or on a later task.
-   - A task's source files match {target.writable.implementer}. Its test files match {target.writable.test-author}. A path that starts with `!` is excluded from the others. No other file belongs to a task: contracts are the architect's, and `package.json`, lockfiles and `tsconfig.json` belong to no role.
+   - A task's source files match {target.writable.implementer}. Its test files match {target.writable.test-author}. A path that starts with `!` is excluded from the others. No other file belongs to a task, except the contract file of an interim form the task finishes (below): every other contract is the architect's, and `package.json`, lockfiles and `tsconfig.json` belong to no role.
    - A task may have no source files only when the contracts, as Design wrote them, already make every one of its scenarios pass. Such a task is a contract task: only the test author builds it, and its tests must pass at once. Put a scenario that needs any source file in a task that writes that file; never in a contract task.
+   - Every interim form in `design.md` (the table under `### Interim forms`) is finished by exactly one unticked task: the one that writes the contract's final form.
+     - Finish it in the first task by which everything the form waits for is in place, that task's own work included.
+     - Give that task the form's id in `finishes` and the form's contract file in `files`. No other file under `{target.contracts}/` belongs to a task.
+     - Under that task in `tasks.md`, name the form's id and its final form.
+     - List among that task's `tests` the existing test files whose data must change first.
+     - It is an ordinary task, with scenarios of its own that its code makes pass, never a contract task.
    - Number the tasks `1.1`, `1.2`, ... in order.
 3. Write `tasks.md` as a heading and one checkbox line per task, starting `- [ ] <id> <title>`. Under a task's line you may add indented lines naming its scenarios, files and tests.
-4. On a re-plan, `tasks.md` already holds tasks, and some are ticked (`- [x] <id>`). Leave every ticked task's line exactly as it is, and keep it in your result with the same id, title, files, scenarios and tests. Change only unticked tasks, and add new ones after the last id.
+4. On a re-plan, `tasks.md` already holds tasks, and some are ticked (`- [x] <id>`). Leave every ticked task's line exactly as it is, and keep it in your result with the same id, title, files, scenarios, tests and `finishes`. A ticked task finishes none of the current design's forms, even one with the same id. Change only unticked tasks, and add new ones after the last id.
 
 ## What you return
 
@@ -35,9 +41,10 @@ Return your result as structured output: `tasks`, every task of `tasks.md` in or
 - `dependsOn`: the ids of earlier tasks it needs, an empty list if none
 - `files`: the source files it creates or changes, worktree-relative
 - `scenarios`: the exact scenario titles it makes pass
-- `tests`: the test files that hold those scenarios, worktree-relative
+- `tests`: the test files that hold those scenarios, and those whose data an interim form waits for, worktree-relative
+- `finishes`: the ids of the interim forms it makes final, such as `I1`, an empty list if none
 
-The runner checks the plan before accepting it: every id has a line in `tasks.md`, every scenario of the change is assigned, every named scenario exists, no dependency points forward, and every file is in the implementer's or test author's paths. Any failure costs another attempt.
+The runner checks the plan before accepting it: every id has a line in `tasks.md`, every scenario of the change is assigned, every named scenario exists, no dependency points forward, every interim form is finished by exactly one unticked task that lists its contract file, no other contract file is listed, and every other file is in the implementer's or test author's paths. Any failure costs another attempt.
 
 ## On a retry
 

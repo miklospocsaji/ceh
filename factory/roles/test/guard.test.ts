@@ -8,6 +8,8 @@ import { createPathGuard } from "../src/guard.ts";
 const ROLE = "proposal-author";
 const CHANGE = "openspec/changes/add-sample";
 const WRITABLE = [`${CHANGE}/proposal.md`, `${CHANGE}/specs/**/spec.md`, `${CHANGE}/.openspec.yaml`, "notebooks/*.ipynb"];
+/** Matched literally: a task's contract files (add-interim-contracts). */
+const FILES = ["contracts/browse.ts"];
 
 let worktree: string;
 let outside: string;
@@ -22,7 +24,7 @@ function guard(toolName: string, toolInput: Record<string, unknown>): Promise<Ho
     tool_input: toolInput,
     tool_use_id: "tool-use",
   };
-  return createPathGuard({ role: ROLE, worktree, writable: WRITABLE })(input, "tool-use", { signal: new AbortController().signal });
+  return createPathGuard({ role: ROLE, worktree, writable: { globs: WRITABLE, files: FILES } })(input, "tool-use", { signal: new AbortController().signal });
 }
 
 const write = (filePath: string) => guard("Write", { file_path: filePath, content: "x" });
@@ -101,6 +103,17 @@ describe("createPathGuard", () => {
     mkdirSync(join(worktree, CHANGE, "specs"), { recursive: true });
     symlinkSync(outside, join(worktree, CHANGE, "specs/escape"));
     await expectDenied(write(`${CHANGE}/specs/escape/new-capability/spec.md`));
+  });
+
+  it("allows a literal path, unless a symlink leads elsewhere, and names it in a denial", async () => {
+    mkdirSync(join(worktree, "contracts"));
+    await expectAllowed(write("contracts/browse.ts"));
+    const denied = await write("contracts/other.ts");
+    expect(decision(denied)).toBe("deny");
+    expect(reason(denied)).toContain("contracts/browse.ts");
+    writeFileSync(join(worktree, "contracts/other.ts"), "export {};\n");
+    symlinkSync(join(worktree, "contracts/other.ts"), join(worktree, "contracts/browse.ts"));
+    await expectDenied(write("contracts/browse.ts"));
   });
 
   it("matches dotfiles", async () => {
