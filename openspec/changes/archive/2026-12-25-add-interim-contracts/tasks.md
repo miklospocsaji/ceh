@@ -103,9 +103,14 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 7. Deploy and proof
 
-- [ ] 7.1 Ask the owner to run `infra:diff` and `infra:deploy` from the commit to be deployed, with no execution running or paused. Verify that the diff shows new images and the state machine's definition, and nothing else. Record the commit and the time here.
-- [ ] 7.2 With the owner's yes, run `AWS_PROFILE=ceh pnpm test:cloud`. Record the result here.
-- [ ] 7.3 The owner comments `/resume` with guidance on `vocab` #60. Verify that it enters Design, that the check fails on the old design, that the new design lists its interim forms, and that the first task passes its red gate. Fill in `design.md`, "Proof run".
+- [x] 7.1 Ask the owner to run `infra:diff` and `infra:deploy` from the commit to be deployed, with no execution running or paused. Verify that the diff shows new images and the state machine's definition, and nothing else. Record the commit and the time here.
+  - Deployed on 24 December 2026 at 23:40 CET from `45aae42`, at the owner's request, after the owner had checked the diff. No execution was running or paused. The diff showed new images in the eight task definitions and the state machine's definition, and nothing else.
+- [x] 7.2 With the owner's yes, run `AWS_PROFILE=ceh pnpm test:cloud`. Record the result here.
+  - Run on 24 December 2026, at the owner's request. The full suite: 14 of 16 tests passed. The two others passed when rerun alone, with no change in between:
+    - "Unsigned webhook is rejected" got its 401s, but counted the execution that the resume test had started for its throwaway issue #63.
+    - "QA boundaries hold on Fargate" failed at the last sign-in step in the full run and again alone, then passed. `vocab`'s shared database pauses after 10 minutes without use and takes 15 to 20 seconds to resume, and the `/me` Lambda times out after 10. The test passes once the database is awake. A real QA run comes after CheckTest, whose smoke check wakes it.
+- [x] 7.3 The owner comments `/resume` with guidance on `vocab` #60. Verify that it enters Design, that the check fails on the old design, that the new design lists its interim forms, and that the first task passes its red gate. Fill in `design.md`, "Proof run".
+  - Proven on 25 December 2026: `/resume` went back to Design. The check failed on the old design (`9ebd0ce9`: typecheck, and 50 failing tests). The architect's first new design (`e8a7c0af`) lists I1 and I2, both in `app/contracts/src/browse.ts`, and passed its check. The owner approved it. Task 1.1 passed its red gate on the first attempt, and task 1.2 finished both forms. Details in `design.md`, "Proof run".
 
 ## Workflow follow-up
 

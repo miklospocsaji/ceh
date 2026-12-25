@@ -43,7 +43,7 @@ Outside a fix round, when a task went back to its test author because its tests 
 - **THEN** the green checks run and the attempt passes
 
 ### Requirement: Gates report a typed result
-The gates runner SHALL run for one task of a change in `red` or `green` mode, or for a commit with no task in `base` mode, and SHALL return a result that passes the `gates-result` schema: the mode, the change id, the task id unless the mode is `base`, whether all checks passed, and for each check its name, whether it passed, its exit code, its duration and either its output or the scenarios it found missing. The runner SHALL run every check of the mode even after one fails, so the result holds all the evidence.
+The gates runner SHALL run for one task of a change in `red` or `green` mode, or a commit with no task in `base` mode, and SHALL return a result that passes the `gates-result` schema: the mode, the change id, the task id unless the mode is `base`, whether all checks passed, and for each check its name, whether it passed, its exit code, its duration and either its output or the scenarios it found missing. The runner SHALL run every check of the mode even after one fails, to hold all the evidence.
 
 #### Scenario: Green gates pass on a finished task
 - **WHEN** the green gates run for a task whose tests pass, in a worktree where typecheck, lint, strict validation and coverage also pass

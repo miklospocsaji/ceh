@@ -153,7 +153,7 @@ When the test author's gates find every test of the task passing and ran the gre
 - **THEN** its tests are committed without the tick, and the next build is the implementer's
 
 ### Requirement: A resumed execution enters where the work item stopped
-On resume, Intake SHALL adopt the work item, storing the new execution's ARN. The execution SHALL enter the state for the work item's state, or `stopped_in`. Up to the build, that is:
+On resume, Intake SHALL adopt the work item, storing the new execution's ARN. The execution SHALL enter by the work item's state, or `stopped_in`. Up to the build:
 
 | State | Entry |
 | --- | --- |
@@ -163,7 +163,7 @@ On resume, Intake SHALL adopt the work item, storing the new execution's ARN. Th
 | `design`, `design-review` | Design |
 | `awaiting-design-approval` | AwaitDesignApproval |
 | `plan` | Plan |
-| `build` | BuildTasks, with the unfinished tasks; or Design, when the design was never checked (see "Resume checks a design that never was") |
+| `build` | BuildTasks (unfinished tasks), or Design if never checked |
 
 #### Scenario: Resume during the build skips finished tasks
 - **WHEN** a work item aborted in `build` with tasks 1.1 and 1.2 done is resumed

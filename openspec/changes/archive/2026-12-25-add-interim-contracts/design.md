@@ -120,4 +120,14 @@ Terms: an **interim form** is a contract as the design leaves it, looser than th
 
 ## Proof run
 
-To be filled from #60: whether the check failed on its old design, the interim forms the new design lists, the tasks that finished them, and the check's time.
+`vocab` issue #60, a `large` change whose first design made two fields of a contract in use required. Its build had escalated with no task done. `/resume` with guidance on 25 December 2026, on the stack deployed from `45aae42`:
+
+- **Back to Design:** Adopt entered Design, and the reply said that the design is checked first and that a new one needs a new approval.
+- **Old design (`9ebd0ce9`):** the check failed on typecheck and on 50 of 364 unit tests, in about 7 minutes. It tolerated no scenario, since no tests were committed.
+- **New design (`e8a7c0af`):** the architect's first attempt made both fields optional and listed them as I1 and I2, with the code and the seven web test files that must change first. It passed the check, and the owner approved it.
+- **Plan:** the planner gave both forms to task 1.2, before the web tasks that read the fields.
+- **Task 1.1:** the test author, which had failed three attempts on the old design, passed the red gate on its first.
+- **Task 1.2:** the test author updated the seven test files. The implementer returned the fields from the API and wrote both final forms in `app/contracts/src/browse.ts`, changing only those fields and their comments. Each needed one attempt.
+- **The rest:** all 12 tasks were built with no escalation, the review approved in round 1, QA was `clean`, and the change reached acceptance at 15:21 the same day.
+
+Not shown by this run: a new design that fails its check, a check that crashes, tolerated tests of a returned design, and a refused contract patch. The tests cover these.
