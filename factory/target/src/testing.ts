@@ -89,7 +89,7 @@ export const TEST_TARGET_CONFIG = {
         { fill: { label: "Email address", value: "{username}" } },
         { fill: { label: "Password", value: "{password}" } },
         { click: { role: "button", name: "Sign in" } },
-        { wait: { origin: "https://test.vocab.logtion.app", text: "{username}" } },
+        { wait: { origin: "https://test.vocab.logtion.app", text: "Trajectories" } },
       ],
     },
     files: [

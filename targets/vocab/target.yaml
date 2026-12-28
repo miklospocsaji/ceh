@@ -148,7 +148,9 @@ qa:
       - fill: { label: Email address, value: "{username}" }
       - fill: { label: Password, value: "{password}" }
       - click: { role: button, name: Sign in }
-      - wait: { origin: https://test.vocab.logtion.app, text: "{username}" }
+      # The home page's heading, which only a signed-in user sees. Not the email address: vocab's
+      # design keeps it in a closed menu (its ADR 0009), and the wait is for visible text.
+      - wait: { origin: https://test.vocab.logtion.app, text: Trajectories }
   # Files QA may upload, in qa-files/ beside this file (add-qa-files). A file with a fixture is a
   # copy of that anonymised fixture of vocab's (its ADR 0005). kindle-one-more-lookup.db and
   # kindle-rare-lookups.db are written by qa-files/make.ts (add-qa-skip-check). None is named
