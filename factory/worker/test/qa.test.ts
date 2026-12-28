@@ -285,7 +285,7 @@ describe("factory-qa: the scripted sign-in", () => {
       'read {"label":"Email address"}',
       'read {"label":"Password"}',
       'click {"role":"button","name":"Sign in"}',
-      `wait {"origin":"https://test.vocab.logtion.app","text":"qa@example.com"}`,
+      'wait {"origin":"https://test.vocab.logtion.app","text":"Trajectories"}',
     ]);
     // Nothing was lost, so nothing is waited for or logged.
     expect(run.sleeps).toEqual([]);
@@ -304,6 +304,14 @@ describe("factory-qa: the scripted sign-in", () => {
     expect(session?.item.prompt).toContain("start signed in");
     // The web URL is the image's target's, not the input's.
     expect(session?.item.prompt).toContain(testTarget().environments.test.web);
+  });
+
+  it("puts the username into the text a wait step waits for", async () => {
+    const start = "https://test.vocab.logtion.app";
+    const steps = [...(testTarget().qa.login?.steps ?? []).slice(0, -1), { wait: { text: "Hello {username}" } }];
+    await writeInput();
+    const run = await qa({ target: testTarget({ qa: { ...testTarget().qa, login: { start, steps } } }) });
+    expect(run.browser.calls.at(-1)).toBe('wait {"text":"Hello qa@example.com"}');
   });
 
   it("Scenario: Failed sign-in names its step", async () => {
