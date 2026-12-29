@@ -23,8 +23,8 @@ The earlier failures in a build input SHALL be the role's own, since its last su
 - **THEN** the implementer's next input holds its own failure, and no earlier one
 
 ### Requirement: A returned task names the tests that passed already
-When a task goes back to its test author, the input SHALL hold the tests that the red gate had accepted as passing already in the test author's last passed attempt, by file and scenario, and an empty list when there were none.
+When a task goes back to its test author, the input SHALL hold the tests that the red gate had accepted as passing already in the test author's last passed attempt, by file, scenario and name, and an empty list when there were none.
 
 #### Scenario: Returned test author's input names the accepted tests
 - **WHEN** a task whose red gate accepted one test as passing already is sent back with `test-defect`
-- **THEN** the test author's input names that test's file and scenario
+- **THEN** the test author's input names that test's file, scenario and name

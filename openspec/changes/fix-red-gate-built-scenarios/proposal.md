@@ -23,7 +23,7 @@ Attempt 3 shows a second fault. Every attempt starts from the same commit withou
 - **A task may be partly built.** The red gate accepts tests of the task that pass already, if the test author declares each one with its file, its scenario and the reason, and at least one other test of the task fails as today. A passing test that is not declared still fails the gate.
 - **Corrected tests can't use this to get weaker.** When a task went back to its test author for a `test-defect`, a declaration counts only for a test that had passed already before the implementer ran.
 - **Review checks the declared tests.** The reviewer gets the list the gate accepted, and checks that each test proves its scenario on the change as built.
-- **A test belongs to a scenario by its whole title.** Today the gate looks for the scenario's title anywhere in the test's name, so task 1.5's "Delete asks for confirmation" also claims the practice test "Delete asks for confirmation in the page". Now the title must be the scenario's, with nothing after it but a case in brackets, such as "(phone)".
+- **A test belongs to a scenario by its whole title.** Today the gate looks for the scenario's title anywhere in the test's name, so task 1.5's "Delete asks for confirmation" also claims the practice test "Delete asks for confirmation in the page". Now the title must be the scenario's, with nothing after it but a case in brackets, such as "(phone)". The design check tolerates the failing tests of an unfinished task by the same rule.
 - **A retried build role sees its earlier failures.** Beside the last failure, its prompt holds up to 3 earlier ones, shortened, that no later success has settled. This is for the test author and the implementer.
 - **Vitest's report folder is no stray file.** The build container's clone ignores `.vitest/` at its root, so the folder neither fails the diff check nor gets into a patch.
 
@@ -33,7 +33,7 @@ Attempt 3 shows a second fault. Every attempt starts from the same commit withou
 - **Handing a failed attempt's patch to the next one.** The next session writes its tests again; the evidence says what to avoid.
 - **Earlier failures for the roles in the worker** (proposal author, architect, planner, reviewer) and for QA. No run has needed them.
 - **More attempts for a role.** The limit stays 3.
-- **Changing the coverage check or the design check's tolerated titles.** Coverage only asks that a scenario has a test, and the design check already compares whole titles.
+- **Changing the coverage check.** It only asks that a scenario has a test.
 - **Fix rounds and contract tasks.** Their gates let the task's tests pass already.
 - **Owner steps, and capabilities without lists.** #69 showed those too. They are a change of their own, described in `ceh-utils/20261228-next-steps.md`, beside this repository.
 

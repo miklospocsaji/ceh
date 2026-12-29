@@ -19,6 +19,13 @@ After every session of a role that can write, the runner SHALL list every path t
 - **WHEN** a build session leaves `.vitest/json/output.json` in a clone whose repository has no ignore rule for it
 - **THEN** the diff check passes, and the attempt's patch does not hold the file
 
+### Requirement: Implementers build only their task's scenarios
+The implementer's prompt SHALL say to build only the task's scenarios: a scenario of a later task is that task's, even in a file this task also writes, and its test author needs tests that still fail.
+
+#### Scenario: Implementer is told to leave later tasks' scenarios alone
+- **WHEN** the implementer's system prompt is rendered for a target
+- **THEN** it says to build only this task's scenarios, leaving a later task's alone even in a file this task also writes
+
 ## ADDED Requirements
 
 ### Requirement: Test author declares tests that pass already
@@ -34,6 +41,13 @@ The test author's prompt SHALL say to look for existing tests of the task's scen
 #### Scenario: Test author is told to declare what passes already
 - **WHEN** the test author is loaded for the `vocab` target
 - **THEN** its prompt names the list and says when a test belongs in it, that at least one test must fail, and that a case goes in brackets after the scenario's title
+
+### Requirement: Returned test author sees the accepted tests
+When a task goes back to its test author, its prompt SHALL list the tests that the red gate had accepted as passing already, each with its file and name, or say that there were none. It SHALL say that only these may be declared again, unless the implementer's patch is empty or the task finishes an interim form.
+
+#### Scenario: Returned prompt lists the accepted tests
+- **WHEN** a test author gets a task back whose input names one accepted test
+- **THEN** its prompt names that test's file and name, and says that every other corrected test must fail again
 
 ### Requirement: Retried build roles see their earlier failures
 When a build role's input holds earlier failures beside the last one, its prompt SHALL show them after the last one, oldest first, each with its reason and fenced as untrusted data. It SHALL say that the checkout holds none of those attempts' files, and that the next result must avoid all of the causes.
@@ -56,3 +70,10 @@ The reviewer's input folder SHALL hold, for each task, the tests its red gate ac
 #### Scenario: Reviewer is told to check declared tests
 - **WHEN** the reviewer is loaded for the `vocab` target
 - **THEN** its prompt names the file with the accepted tests, and says that one which does not prove its scenario is a `test` finding
+
+### Requirement: Accepted tests outlast fix rounds
+The reviewer's list of accepted tests SHALL come from each task's last passed red gate under its current plan that ran outside a fix round, since a fix round accepts no declarations.
+
+#### Scenario: Accepted tests outlast a fix round
+- **WHEN** a task's red gate accepted a test as passing already, and its test author then passed again in a fix round
+- **THEN** the next review's input folder still names that test under the task

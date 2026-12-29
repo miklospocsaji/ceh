@@ -157,6 +157,74 @@ describe("step", { timeout: 60_000 }, () => {
     expect((await listTasks(f.db.pool, workItem.id)).find((task) => task.taskId === "1.1")?.status).toBe("pending");
   });
 
+  describe("the failures before the last one", () => {
+    const failedRed = (output: string): FakeBuildStep => ({ ...TESTS, outcome: "failed", reason: "red", output });
+    const strayFile: FakeBuildStep = { files: { ...TESTS.files, "package.json": "{}\n" }, outcome: "failed", reason: "diff-check" };
+
+    it("Scenario: Third attempt sees both failures", async () => {
+      await plannedWorkItem(f);
+      const h = harness([failedRed(RED_OUTPUT), strayFile, TESTS, CODE]);
+
+      expect((await buildTask(h, "1.1")).at(-1)?.kind).toBe("done");
+
+      const [first, second, third] = h.build.calls.map((call) => call.input.evidence);
+      expect(first).toBeUndefined();
+      expect(second?.reason).toBe("red");
+      expect(second).not.toHaveProperty("earlier");
+      expect(third?.reason).toBe("diff-check");
+      expect(third?.evidence).toContain("package.json");
+      expect(third?.evidence).not.toContain(RED_OUTPUT);
+      expect(third?.earlier).toEqual([{ reason: "red", evidence: second?.evidence }]);
+      expect(third?.earlier?.[0]?.evidence).toContain(RED_OUTPUT);
+    });
+
+    it("Scenario: Settled failures are left out", async () => {
+      await plannedWorkItem(f);
+      const h = harness([failedRed(RED_OUTPUT), TESTS, failedGreen(), CODE], [classified("bug", BUG_EVIDENCE)]);
+
+      expect((await buildTask(h, "1.1")).at(-1)?.kind).toBe("done");
+
+      expect(h.build.calls.map((call) => call.next.role)).toEqual(["test-author", "test-author", "implementer", "implementer"]);
+      expect(h.build.calls[2]?.input).not.toHaveProperty("evidence");
+      const evidence = h.build.calls[3]?.input.evidence;
+      expect(evidence?.evidence).toContain(GREEN_OUTPUT);
+      expect(evidence).not.toHaveProperty("earlier");
+    });
+
+    it("Scenario: Escalation quotes only the last failure", async () => {
+      await plannedWorkItem(f);
+      const h = harness([failedRed("the first red output"), strayFile, failedRed("the last red output")]);
+
+      expect((await buildTask(h, "1.1")).at(-1)).toMatchObject({ kind: "escalate", reason: "test-author attempts" });
+
+      const body = f.forge.comments.at(-1)?.body ?? "";
+      expect(body).toContain("the last red output");
+      expect(body).not.toContain("the first red output");
+      expect(body).not.toContain("package.json");
+    });
+
+    it("cuts each earlier failure to 4 KB, and gives the last one in full", async () => {
+      await plannedWorkItem(f);
+      const long = (mark: string) => `${mark}\n${"0123456789abcde\n".repeat(600)}`;
+      const h = harness([failedRed(long("first")), failedRed(long("second")), TESTS, CODE]);
+
+      await buildTask(h, "1.1");
+
+      const whole = h.build.calls[1]?.input.evidence?.evidence ?? "";
+      const third = h.build.calls[2]?.input.evidence;
+      expect(third?.evidence).toContain("second");
+      expect(third?.evidence).not.toContain("[cut:");
+      expect(third?.evidence.length).toBe(whole.length + 1);
+      const earlier = third?.earlier?.[0]?.evidence ?? "";
+      const kept = earlier.slice(0, earlier.lastIndexOf("[cut:"));
+      expect(earlier).toMatch(/\[cut: the first \d+ of \d+ bytes\]$/);
+      expect(whole.startsWith(kept)).toBe(true);
+      expect(kept).toContain("first");
+      expect(kept.length).toBeGreaterThan(4000);
+      expect(kept.length).toBeLessThanOrEqual(4096);
+    });
+  });
+
   describe("escalating on the test author", () => {
     const TEST_NOTES = "The branch does not compile without its tests.\n```\n@everyone\n";
     const failedRed = (over: Partial<FakeBuildStep> = {}): FakeBuildStep => ({ ...TESTS, outcome: "failed", reason: "red", output: RED_OUTPUT, ...over });

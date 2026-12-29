@@ -52,9 +52,8 @@ async function redWith(first: string, imports = "describe, expect, it"): Promise
     `import { ${imports} } from "vitest";`,
     'import { subtract } from "../src/subtract.ts";',
     "",
-    "const LIMIT = 100;",
-    "const never = () => new Promise<void>(() => undefined);",
-    "",
+    // Only where they are used: the fixture's typecheck refuses unused locals.
+    ...(first.includes("LIMIT") ? ["const LIMIT = 100;", "const never = () => new Promise<void>(() => undefined);", ""] : []),
     first,
     "",
     'describe("subtract", () => {',
@@ -68,6 +67,21 @@ async function redWith(first: string, imports = "describe, expect, it"): Promise
   return dir;
 }
 const SLOW = 'it("Scenario: Subtracts two numbers", never, LIMIT);';
+
+const SUBTRACT_TEST = "app/demo/test/subtract.test.ts";
+const OLDER_TEST = "app/demo/test/older.test.ts";
+/** A test that passes against the stub, as one of behaviour that is there already does. */
+const passing = (title: string) => `it("${title}", () => {\n  expect(1 + 1).toBe(2);\n});`;
+/** A test that fails on an assertion. */
+const failing = (title: string) => `it("${title}", () => {\n  expect(1 + 1).toBe(3);\n});`;
+const PASSES = passing("Scenario: Subtracts two numbers");
+/** What a test author declares for a passing test of the first scenario. */
+const declared = { file: SUBTRACT_TEST, scenario: "Subtracts two numbers", reason: "An earlier change built it." };
+
+/** Adds a second test file to a worktree, with these tests. */
+async function addOlder(dir: string, ...tests: string[]): Promise<void> {
+  await writeFile(join(dir, OLDER_TEST), `import { expect, it } from "vitest";\n\n${tests.join("\n\n")}\n`);
+}
 
 describe("runGates", { timeout: 120_000 }, () => {
   it("Scenario: Green gates pass on a finished task", async () => {
@@ -187,6 +201,177 @@ describe("runGates", { timeout: 120_000 }, () => {
       { file: "app/demo/test/subtract.test.ts", name: "subtract Scenario: Subtracts two numbers", problem: "passed" },
       { file: "app/demo/test/subtract.test.ts", name: "subtract Scenario: Refuses non-finite numbers", problem: "passed" },
     ]);
+    expect(red.output).toContain("A test that rightly passes already must be declared in `alreadyPassing`");
+    expect(red.alreadyPassing).toEqual([]);
+  });
+
+  it("Scenario: Partly built task passes the red gate", async () => {
+    // Even with `acceptBuilt`: one test fails, so there is something to build.
+    const result = await runGates({ worktree: await redWith(PASSES), changeId, task, mode: "red", acceptBuilt: true, mayPass: [declared], ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result).toMatchObject({ mode: "red", passed: true });
+    const red = checkOf(result, "red");
+    expect(red).toMatchObject({ passed: true, missing: [], tests: [] });
+    expect(red.alreadyPassing).toEqual([{ ...declared, name: "Scenario: Subtracts two numbers" }]);
+    expect(red.output).toContain("declared");
+    expect(red.output).not.toContain("each fails while it runs");
+    expect(red.output).not.toContain("matches no passing test");
+  });
+
+  it("Scenario: Older test with the same scenario may be declared", async () => {
+    const dir = await redWith(failing("Scenario: Subtracts two numbers"));
+    await addOlder(dir, PASSES);
+    const result = await runGates({ worktree: dir, changeId, task, mode: "red", mayPass: [{ ...declared, file: OLDER_TEST }], ...TARGET_GATES });
+    expect(result).toMatchObject({ mode: "red", passed: true });
+    expect(checkOf(result, "red").alreadyPassing).toEqual([{ ...declared, file: OLDER_TEST, name: "Scenario: Subtracts two numbers" }]);
+  });
+
+  it("Scenario: Declaration covers only its own file", async () => {
+    const dir = await redWith(PASSES);
+    await addOlder(dir, PASSES);
+    const result = await runGates({ worktree: dir, changeId, task, mode: "red", mayPass: [declared], ...TARGET_GATES });
+    expect(result.passed).toBe(false);
+    const red = checkOf(result, "red");
+    expect(red.tests).toEqual([{ file: OLDER_TEST, name: "Scenario: Subtracts two numbers", problem: "passed" }]);
+    expect(red.output).toContain(`Passes already, but must fail until the task is built: ${OLDER_TEST} > Scenario: Subtracts two numbers`);
+    expect(red.output).not.toContain(`${SUBTRACT_TEST} >`);
+    // Another test of the task fails, so there is something to build.
+    expect(red.output).not.toContain("nothing to build");
+  });
+
+  it("Scenario: Declared test that fails is no harm", async () => {
+    const result = await runGates({ worktree: await worktree("red"), changeId, task, mode: "red", mayPass: [declared], ...TARGET_GATES });
+    expect(result).toMatchObject({ mode: "red", passed: true });
+    const red = checkOf(result, "red");
+    expect(red.alreadyPassing).toEqual([]);
+    expect(red.output).toContain(`Declared as passing already, but matches no passing test of this task: ${SUBTRACT_TEST}, scenario: Subtracts two numbers`);
+  });
+
+  it("Scenario: Declaring every test does not pass the red gate", async () => {
+    const mayPass = task.scenarios.map((scenario) => ({ ...declared, scenario }));
+    const dir = await worktree("green");
+    const refused = await runGates({ worktree: dir, changeId, task, mode: "red", mayPass, ...TARGET_GATES });
+    expect(GatesResult.parse(refused)).toEqual(refused);
+    expect(refused).toMatchObject({ mode: "red", passed: false });
+    expect(checkOf(refused, "red")).toMatchObject({ passed: false, tests: [] });
+    expect(checkOf(refused, "red").output).toContain("No test of this task fails, so there is nothing to build");
+
+    // Where the task may count as built already, declaring its tests takes nothing away.
+    const built = await runGates({ worktree: dir, changeId, task, mode: "red", acceptBuilt: true, mayPass, ...TARGET_GATES });
+    expect(built).toMatchObject({ mode: "green", passed: true });
+    expect(checkOf(built, "red").alreadyPassing?.map((test) => test.scenario)).toEqual(task.scenarios);
+  });
+
+  it("Scenario: Task without scenarios passes the red gate", async () => {
+    // Not "built already", even with `acceptBuilt`: its source files still need the implementer.
+    const result = await runGates({ worktree: await worktree("green"), changeId, task: { ...task, scenarios: [] }, mode: "red", acceptBuilt: true, ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result).toMatchObject({ mode: "red", passed: true });
+    const red = checkOf(result, "red");
+    expect(red).toMatchObject({ passed: true, missing: [], tests: [], alreadyPassing: [] });
+    expect(red.output).toContain("The task has no scenarios");
+    expect(red.output).not.toContain("nothing to build");
+    expect(red.output).not.toContain("fails while it runs");
+  });
+
+  it("does not say that nothing is to build when a missing test, a load error or a timeout explains the failure", async () => {
+    const first = { ...task, scenarios: ["Subtracts two numbers"] };
+    const nothing = "nothing to build";
+    // Without the task's failing test, so that no test of the task fails validly.
+    const only = async (test: string) => {
+      const dir = await worktree("red");
+      await rm(join(dir, SUBTRACT_TEST));
+      await addOlder(dir, test);
+      return dir;
+    };
+    const timeout = await runGates({ worktree: await only('it("Scenario: Subtracts two numbers", () => new Promise<void>(() => undefined), 100);\n\nit("adds", () => {\n  expect(1 + 1).toBe(2);\n});'), changeId, task: first, mode: "red", ...TARGET_GATES });
+    expect(checkOf(timeout, "red")).toMatchObject({ passed: false, tests: [{ problem: "timeout" }] });
+    expect(checkOf(timeout, "red").output).not.toContain(nothing);
+    const missing = await runGates({ worktree: await only(PASSES), changeId, task: { ...task, scenarios: [...first.scenarios, "Multiplies two numbers"] }, mode: "red", mayPass: [{ ...declared, file: OLDER_TEST }], ...TARGET_GATES });
+    expect(checkOf(missing, "red")).toMatchObject({ passed: false, missing: ["Multiplies two numbers"], tests: [] });
+    expect(checkOf(missing, "red").output).not.toContain(nothing);
+    const loadError = await worktree("red", "red-load-error");
+    await addOlder(loadError, ...task.scenarios.map((title) => passing(`Scenario: ${title}`)));
+    const unloaded = await runGates({ worktree: loadError, changeId, task, mode: "red", mayPass: task.scenarios.map((scenario) => ({ ...declared, file: OLDER_TEST, scenario })), ...TARGET_GATES });
+    expect(checkOf(unloaded, "red")).toMatchObject({ passed: false, missing: [], tests: [{ problem: "load-error" }] });
+    expect(checkOf(unloaded, "red").output).not.toContain(nothing);
+  });
+
+  it("after a return, a declared test counts only if its file, scenario and name were accepted before", async () => {
+    const names = ["Scenario: Subtracts two numbers (desktop)", "Scenario: Subtracts two numbers (phone)"];
+    const dir = await redWith(names.map(passing).join("\n"));
+    const run = (acceptedBefore: { file: string; scenario: string; name: string }[]) =>
+      runGates({ worktree: dir, changeId, task, mode: "red", mayPass: [declared], acceptedBefore, ...TARGET_GATES });
+    const accepted = names.map((name) => ({ file: SUBTRACT_TEST, scenario: "Subtracts two numbers", name }));
+
+    const result = await run(accepted.slice(0, 1));
+    expect(result.passed).toBe(false);
+    const red = checkOf(result, "red");
+    expect(red.tests).toEqual([{ file: SUBTRACT_TEST, name: names[1], problem: "passed" }]);
+    expect(red.alreadyPassing).toEqual([{ ...declared, name: names[0] }]);
+    expect(red.output).toContain(`Passes already, but must fail until the task is built: ${SUBTRACT_TEST} > Scenario: Subtracts two numbers (phone)`);
+    expect(red.output).toContain("declared, but not accepted before the task came back, and must fail again");
+    expect(red.output).not.toContain("must be declared");
+    expect(red.output).not.toContain("(desktop)");
+    expect(red.output).not.toContain("matches no passing test");
+
+    expect(checkOf(await run([]), "red").tests).toHaveLength(2);
+    // Control: with both accepted before, the other scenario's failing test is enough.
+    expect(await run(accepted)).toMatchObject({ mode: "red", passed: true });
+    // An accepted test still has to be declared again, and the hint does not promise that any other may be.
+    const undeclared = await runGates({ worktree: dir, changeId, task, mode: "red", acceptedBefore: accepted, ...TARGET_GATES });
+    expect(undeclared.passed).toBe(false);
+    expect(checkOf(undeclared, "red").output).toContain("only a test accepted before then may be declared");
+  });
+
+  it("a fix round ignores the declarations and what was accepted before", async () => {
+    const result = await runGates({ worktree: await worktree("green"), changeId, task, mode: "red", fixRound: true, mayPass: [declared, { ...declared, file: OLDER_TEST }], acceptedBefore: [], ...TARGET_GATES });
+    expect(result).toMatchObject({ mode: "red", fixRound: true, passed: true });
+    const red = checkOf(result, "red");
+    expect(red).not.toHaveProperty("alreadyPassing");
+    expect(red.output).not.toContain("eclared");
+  });
+
+  it("redacts the accepted tests, then cuts each reason to 500 characters", async () => {
+    const title = `Subtracts with ${apiKey}`;
+    const reason = `${"x".repeat(495)}${apiKey}`;
+    const dir = await redWith(passing(`Scenario: ${title}`));
+    const secretTask = { ...task, scenarios: [title, "Refuses non-finite numbers"] };
+    const result = await runGates({ worktree: dir, changeId, task: secretTask, mode: "red", mayPass: [{ file: SUBTRACT_TEST, scenario: title, reason }], secrets: [apiKey], ...TARGET_GATES });
+    expect(result.passed).toBe(true);
+    expect(checkOf(result, "red").alreadyPassing).toEqual([
+      { file: SUBTRACT_TEST, name: "Scenario: Subtracts with [redacted]", scenario: "Subtracts with [redacted]", reason: `${"x".repeat(495)}[reda` },
+    ]);
+    // A cut before the redaction would leave the start of the key.
+    expect(JSON.stringify(result)).not.toContain(apiKey.slice(0, 5));
+  });
+
+  it("Scenario: Longer title is another scenario's test", async () => {
+    const dir = await worktree("red");
+    await addOlder(dir, passing("Scenario: Subtracts two numbers in the page"));
+    const result = await runGates({ worktree: dir, changeId, task, mode: "red", ...TARGET_GATES });
+    expect(result).toMatchObject({ mode: "red", passed: true });
+    // Nor does it prove the shorter scenario.
+    const alone = await redWith(passing("Scenario: Subtracts two numbers in the page"));
+    expect(checkOf(await runGates({ worktree: alone, changeId, task, mode: "red", ...TARGET_GATES }), "red")).toMatchObject({ passed: false, missing: ["Subtracts two numbers"], tests: [] });
+  });
+
+  it("Scenario: Case in brackets belongs to the scenario", async () => {
+    const dir = await redWith(["phone", "desktop"].map((name) => failing(`Scenario: Subtracts two numbers (${name})`)).join("\n"));
+    const result = await runGates({ worktree: dir, changeId, task, mode: "red", ...TARGET_GATES });
+    expect(result).toMatchObject({ mode: "red", passed: true });
+    expect(checkOf(result, "red")).toMatchObject({ missing: [], tests: [] });
+  });
+
+  it("gives a test to the scenario with its exact title, not to one that it would be a case of", async () => {
+    const both = { ...task, scenarios: [...task.scenarios, "Subtracts two numbers (phone)"] };
+    const only = await runGates({ worktree: await redWith(failing("Scenario: Subtracts two numbers (phone)")), changeId, task: both, mode: "red", ...TARGET_GATES });
+    expect(checkOf(only, "red")).toMatchObject({ passed: false, missing: ["Subtracts two numbers"], tests: [] });
+  });
+
+  it.each(["Subtracts two numbers (phone) (dark)", "Subtracts two numbers (phone) again", "Subtracts two numbers(phone)", "Subtracts two numbers ()"])("does not take %s for a case of the scenario", async (title) => {
+    const result = await runGates({ worktree: await redWith(passing(`Scenario: ${title}`)), changeId, task, mode: "red", ...TARGET_GATES });
+    expect(checkOf(result, "red")).toMatchObject({ missing: ["Subtracts two numbers"], tests: [] });
   });
 
   it("Scenario: Weakened test is refused", async () => {
@@ -381,6 +566,17 @@ describe("runGates", { timeout: 120_000 }, () => {
     expect(unit).toMatchObject({ passed: false, tests: [{ file: "app/demo/test/alike.test.ts", name: `${block} ${title}`, problem: "failed" }] });
     expect(unit.output).not.toContain("Tolerated");
   };
+
+  it("Scenario: Case in brackets of an unbuilt task does not fail the base gates", async () => {
+    const dir = await worktree("green");
+    await failingTest(dir, "words", "Scenario: Words are listed (phone)");
+    const result = await runGates({ worktree: dir, changeId, mode: "base", toleratedScenarios: ["Words are listed"], ...TARGET_GATES });
+    expect(GatesResult.parse(result)).toEqual(result);
+    expect(result.passed).toBe(true);
+    const unit = checkOf(result, "unit");
+    expect(unit).toMatchObject({ passed: true, exitCode: 1, tests: [] });
+    expect(unit.output).toContain("Tolerated, since it is a committed test of an unfinished task: app/demo/test/alike.test.ts > words Scenario: Words are listed (phone)\n");
+  });
 
   it("Scenario: Title that only begins alike is not tolerated", async () => {
     await expectRefused("words", "Scenario: Words are listed by book");

@@ -133,7 +133,7 @@ describe("/question at acceptance (task 4.4)", { timeout: 60_000 }, () => {
     expect(model).toBe(roles.reviewer.model);
     expect(call?.item.prompt).toContain("what happens to an empty file?");
     expect(call?.item.prompt).toContain(`${call?.item.inputDir ?? "?"}/README.md`);
-    expect(seen).toEqual(["README.md", "diff.patch", "issue.md", "tasks.json"]);
+    expect(seen).toEqual(["README.md", "already-passing.json", "diff.patch", "issue.md", "tasks.json"]);
     expect(existsSync(call?.item.inputDir ?? "/")).toBe(false);
     const replies = repliesOn();
     expect(replies).toHaveLength(1);

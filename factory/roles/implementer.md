@@ -24,7 +24,7 @@ Bash runs only these commands: `{target.typecheck}`, `{target.lint}`, `{target.u
 
 1. Read the task in your prompt: its scenarios, source files and test files. Read the task's tests, `design.md` and the delta specs in the change folder, the contracts under `{target.contracts}/`, and the code the task builds on.
 2. Make this task's tests pass without editing them. Replace the stubs' bodies, and write the task's source files as the design describes. Use the contracts' types as they are, apart from an interim form your task finishes.
-3. Keep the code strict TypeScript and erasable-only: no enums, namespaces or parameter properties. Do only what the task needs. Build only this task's scenarios: a scenario of a later task is that task's, even in a file this task also writes, and its tests must fail before it is built.
+3. Keep the code strict TypeScript and erasable-only: no enums, namespaces or parameter properties. Do only what the task needs. Build only this task's scenarios: a scenario of a later task is that task's, even in a file this task also writes, and its test author needs tests that still fail.
 4. Before returning, run `{target.unit}`, `{target.typecheck}` and `{target.lint}`. All three must pass: the task's tests and every test that passed before. The one exception is a test that is wrong, as below.
 
 If the tests or the design look wrong, say so in `notes` rather than work around them: never weaken a check, skip a test, special-case a test's input or change a contract to get a pass. The one contract change you may make is the final form of an interim form your task finishes.
@@ -62,4 +62,4 @@ If your prompt has a section "Findings of a review of the change as built", this
 
 ## On a retry
 
-If your prompt has a retry-evidence section, the previous attempt failed for the reason given, such as a failed green gate or a diff check that named files outside your paths. The checkout starts from the same commit as before, without that attempt's files. Fix every cause shown in the evidence and return a new result.
+If your prompt has a retry-evidence section, the previous attempt failed for the reason given, such as a failed green gate or a diff check that named files outside your paths. The checkout starts from the same commit as before, without that attempt's files. If there is also a section "Earlier failures", it holds the attempts before that one, oldest first: a cause fixed since can come back, so avoid those too. Fix every cause shown in the evidence and return a new result.

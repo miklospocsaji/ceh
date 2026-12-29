@@ -31,6 +31,8 @@ export interface RetryEvidence {
   /** The failure reason of the previous attempt, such as `invalid-change`. */
   reason: string;
   evidence: string;
+  /** A build role's failures before that one, oldest first (fix-red-gate-built-scenarios); only `renderTaskPrompt` shows them. */
+  earlier?: readonly { reason: string; evidence: string }[] | undefined;
 }
 
 export interface PromptInput {
@@ -193,15 +195,44 @@ export interface ReturnedTask {
   notes: string;
   /** The implementer's patch, or its start; empty when it changed nothing. */
   patch: string;
+  /** The tests the red gate had accepted as passing already before the implementer ran; inputs written before fix-red-gate-built-scenarios have none. */
+  alreadyPassing?: readonly { file: string; scenario: string; name: string }[] | undefined;
 }
 
-function returnedSections(returned: ReturnedTask): string[] {
+/**
+ * The tests accepted before the return, and what may be declared now (fix-red-gate-built-scenarios,
+ * decision 4). `limited` is the condition under which the gate accepts only these.
+ */
+function acceptedSections(accepted: NonNullable<ReturnedTask["alreadyPassing"]>, limited: boolean): string[] {
+  const list =
+    accepted.length === 0
+      ? "Before the implementer ran, the red gate accepted no test of this task as passing already."
+      : `Before the implementer ran, the red gate accepted some tests of this task as passing already.\n${untrusted(
+          "list of accepted tests",
+          accepted.map(({ file, scenario, name }) => `- file: ${file}\n  name: ${name}\n  scenario: ${scenario}`).join("\n"),
+          "accepted-tests",
+          "the files and names of tests",
+        )}`;
+  if (!limited) {
+    return [list, "You are not limited to these tests, since the implementer's patch is empty or this task finishes an interim form: declare in `alreadyPassing` any test of this task that rightly passes already."];
+  }
+  return [
+    list,
+    accepted.length === 0
+      ? "So no test may be declared in `alreadyPassing` now: every corrected test must fail again without the implementer's code."
+      : "Only these tests may be declared in `alreadyPassing` again. Leave each in its file and with its name, and declare it again if it still passes. Every other corrected test must fail again without the implementer's code.",
+  ];
+}
+
+function returnedSections(returned: ReturnedTask, { fixRound, finishes }: { fixRound: boolean; finishes: boolean }): string[] {
   return [
     "## Your tests came back",
     "The tests of this task are committed. An implementer wrote the task's code, its gates failed on your tests, and the failure classifier found the tests wrong, not the code. The checkout holds your tests and none of that code. Correct the tests to prove what their scenario says, not to fit the patch. The scenario, not the patch, says what to prove. If the tests are right, change nothing and say why in `notes`. The implementer's patch is then checked again on your tests.",
     untrusted("failed checks and the classifier's evidence", returned.evidence, "returned-evidence", "evidence about the failure"),
     returned.notes.trim() === "" ? "The implementer left no notes." : untrusted("implementer's notes", returned.notes, "implementer-notes", "a claim about the tests to check"),
     returned.patch.trim() === "" ? "The implementer's patch is empty: it changed no file." : untrusted("implementer's patch", returned.patch, "implementer-patch", "the code your tests met, for reference"),
+    // In a fix round the red gate ignores declarations, and a test of the task may pass.
+    ...(fixRound ? [] : acceptedSections(returned.alreadyPassing ?? [], returned.patch.trim() !== "" && !finishes)),
   ];
 }
 
@@ -214,7 +245,7 @@ function interimFormSections({ role, forms }: NonNullable<TaskPromptInput["finis
     fence(entries.join("\n\n")),
     role === "implementer"
       ? "Write the final form of each in its contract file, together with the task's code. Make exactly that change to the contract and no other: nothing else in the file may change, and no other contract. If the file has the final form already, as it can in a fix round, leave it."
-      : "The contract stays interim during your session, and is never yours to change: this task's implementer writes the final form. First bring the existing test data in line with the final form, while the interim form still allows both: after this task, only the final form compiles. Then write the task's tests. If they pass at once, that is fine: an implementer still runs. In a fix round the contract may have its final form already.",
+      : "The contract stays interim during your session, and is never yours to change: this task's implementer writes the final form. First bring the existing test data in line with the final form, while the interim form still allows both: after this task, only the final form compiles. Then write the task's tests. If they all pass at once, that is fine: an implementer still runs. In a fix round the contract may have its final form already.",
   ];
 }
 
@@ -273,13 +304,25 @@ export function renderTaskPrompt(input: TaskPromptInput): string {
       untrusted("list of QA findings", renderQaFindings(qaFindings), "qa-findings", "findings about the app to check and fix"),
     );
   }
-  if (returned !== undefined) sections.push(...returnedSections(returned));
+  if (returned !== undefined) {
+    const fixRound = reviewFindings !== undefined || qaFindings !== undefined;
+    sections.push(...returnedSections(returned, { fixRound, finishes: finishes !== undefined && finishes.forms.length > 0 }));
+  }
   if (evidence !== undefined) {
     sections.push(
       "## Retry evidence",
       `The previous attempt failed with reason \`${evidence.reason}\`. Fix the cause before returning a result.`,
       untrusted("evidence from the previous attempt", evidence.evidence, "retry-evidence", "evidence about the failure"),
     );
+    if (evidence.earlier !== undefined && evidence.earlier.length > 0) {
+      sections.push(
+        "## Earlier failures",
+        "Attempts before that one failed too, oldest first below. The checkout holds none of those attempts' files. Your next result must avoid all of the causes, these and the last one: a cause fixed in one attempt can come back in the next.",
+        ...evidence.earlier.map(
+          (failure, i) => `### Earlier failure ${String(i + 1)}\nIt failed with reason \`${failure.reason}\`.\n\n${untrusted("evidence from an earlier attempt", failure.evidence, "earlier-evidence", "evidence about the failure")}`,
+        ),
+      );
+    }
   }
   return `${sections.join("\n\n")}\n`;
 }

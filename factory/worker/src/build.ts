@@ -16,13 +16,15 @@
  *    model credential. The error names the variable, never its value.
  * 2. Read `input.json` from the store; check it, load its target (which must be the image's,
  *    `FACTORY_TARGET`), and check that the role runs in the build container.
- * 3. Clone the branch with no token into `<home>/work`, check out `baseCommit`, and run the
- *    target's install command there, online, with no credential in its environment.
+ * 3. Clone the branch with no token into `<home>/work`, check out `baseCommit`, have the clone
+ *    ignore Vitest's report folder (fix-red-gate-built-scenarios, decision 7), and run the target's
+ *    install command there, online, with no credential in its environment.
  * 4. Run the role, recording its messages to `messages.jsonl` rather than the ledger.
  * 5. Run the diff check against `baseCommit`, from the input and never from the clone's HEAD.
  * 6. If the session and the diff check passed, run the gates: red after the test author, green
  *    after the implementer and after the test author of a contract task, a task with no source
- *    files (add-contract-tasks), with the model credential's value redacted.
+ *    files (add-contract-tasks), with the model credential's value redacted. The red gate gets the
+ *    tests that the test author declared as passing already (fix-red-gate-built-scenarios).
  * 7. Write `patch.diff`, `gates.json` (if the gates ran), `messages.jsonl` and, last,
  *    `outcome.json`, next to the input key. The model credential's value is redacted from what the
  *    role returned, since its notes can reach other roles and the issue (add-test-defect-route).
@@ -34,7 +36,9 @@
  *
  * A task that came back to its test author (add-test-defect-route) has `returned` in its input: the
  * session's prompt holds it, and corrected tests that all pass are refused, not taken as a task
- * built already, unless the implementer's patch was empty.
+ * built already, unless the implementer's patch was empty. Under the same condition, a declared
+ * test may pass only if the red gate had accepted it before the task came back
+ * (fix-red-gate-built-scenarios, decision 4).
  *
  * A task that finishes an interim form of a contract (add-interim-contracts) has `finishes` in its
  * input: the prompt holds the forms, the implementer's guard and diff check allow their contract
@@ -45,10 +49,10 @@
  * 2 on bad input.
  */
 import { execFile } from "node:child_process";
-import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join, posix, relative, sep } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { BuildOutcome, CodeReviewFinding, InterimForm, PlanResult, QaBuildFindings, type GatesResult } from "@ceh/factory-artifacts";
+import { BuildOutcome, CodeReviewFinding, InterimForm, PlanResult, QaBuildFindings, TestResult, type GatesResult } from "@ceh/factory-artifacts";
 import { redact, redactValue, runGates as defaultRunGates, targetGates, type RunGatesOptions } from "@ceh/factory-gates";
 import {
   AttemptFailed,
@@ -90,6 +94,8 @@ export const FACTORY_CREDENTIALS = [
 /** The model credentials, whose values are redacted from the gates' output and from errors. */
 export const MODEL_CREDENTIALS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
 
+/** Vitest's JSON reporter writes `.vitest/json/output.json`; only the clone's root folder is ignored. */
+const VITEST_REPORTS = "/.vitest/";
 const TASK_STUBS = "{taskStubs}";
 /** The target a build image was built for, set by its `build.Dockerfile`. */
 const TARGET_VAR = "FACTORY_TARGET";
@@ -101,6 +107,9 @@ const CHANGE_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const ISSUE_NUMBER = /^[1-9]\d{0,9}$/;
 const TASK_ID = /^\d{1,4}(\.\d{1,4}){1,4}$/;
 
+/** One failed attempt: the gate result, the classification or the diff check. */
+const Failure = z.strictObject({ reason: z.string().min(1), evidence: z.string() });
+
 /** `input.json`: what the worker hands one build container run. */
 export const BuildInput = z.strictObject({
   /** The target the work item belongs to: a folder under `targets/` in the image. */
@@ -111,8 +120,8 @@ export const BuildInput = z.strictObject({
   /** Cloned with no token. */
   cloneUrl: z.string().min(1),
   task: PlanResult.shape.tasks.element,
-  /** The evidence of the role's earlier attempts: the gate result, the classification, the diff check. */
-  evidence: z.strictObject({ reason: z.string().min(1), evidence: z.string() }).optional(),
+  /** The role's last failed attempt and, in `earlier`, up to 3 before it (fix-red-gate-built-scenarios, decision 6). */
+  evidence: Failure.extend({ earlier: z.array(Failure).max(3).optional() }).optional(),
   /** Green gates: the scenario titles of every task done so far, this one included. */
   coveredSoFar: z.array(z.string()).optional(),
   /** The text of the `/resume` that started the execution, for the first build after it (add-work-item-resume). */
@@ -123,8 +132,19 @@ export const BuildInput = z.strictObject({
   qaFindings: QaBuildFindings.optional(),
   /** In a fix round: the red gate runs in its fix-round form. */
   fixRound: z.literal(true).optional(),
-  /** For the test author, when its tests were labelled `test-defect` (add-test-defect-route): the implementer's failed attempt, bounded. */
-  returned: z.strictObject({ evidence: z.string(), notes: z.string(), patch: z.string() }).optional(),
+  /**
+   * For the test author, when its tests were labelled `test-defect` (add-test-defect-route): the
+   * implementer's failed attempt, bounded, and the tests that the red gate had accepted as passing
+   * already before it (fix-red-gate-built-scenarios). Inputs written before that field lack it.
+   */
+  returned: z
+    .strictObject({
+      evidence: z.string(),
+      notes: z.string(),
+      patch: z.string(),
+      alreadyPassing: z.array(z.strictObject({ file: z.string(), scenario: z.string(), name: z.string() })).optional(),
+    })
+    .optional(),
   /** The interim forms the task finishes, by the accepted plan and design (add-interim-contracts). */
   finishes: z.array(InterimForm).min(1).optional(),
 });
@@ -137,7 +157,7 @@ export const DesignCheckInput = z.strictObject({
   branch: BuildInput.shape.branch,
   baseCommit: BuildInput.shape.baseCommit,
   cloneUrl: BuildInput.shape.cloneUrl,
-  /** The scenario titles of unfinished tasks whose tests are committed: a test named with exactly one of them may fail. */
+  /** The scenario titles of unfinished tasks whose tests are committed: a test that belongs to one of them (its exact title, or that and one case in brackets) may fail. */
   toleratedScenarios: z.array(z.string().min(1)),
 });
 export type DesignCheckInput = z.infer<typeof DesignCheckInput>;
@@ -389,11 +409,7 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
       changeId,
       task: { id: task.id, scenarios: task.scenarios, coveredSoFar: input.coveredSoFar },
       mode,
-      ...(input.fixRound === true && mode === "red" ? { fixRound: true } : {}),
-      // A task an earlier task built: its test author's passing tests run the green checks (add-contract-tasks).
-      // Not for corrected tests, which must fail again without the patch, if it changed anything (add-test-defect-route, decision 6);
-      // but always for a task that finishes an interim form, which is never done without its implementer (add-interim-contracts, decision 4).
-      ...(mode === "red" && input.fixRound !== true && (input.returned === undefined || input.returned.patch.trim() === "" || input.finishes !== undefined) ? { acceptBuilt: true } : {}),
+      ...(mode === "red" ? redOptions(input, roleResult) : {}),
       secrets,
       ...targetGates(target),
     });
@@ -430,6 +446,20 @@ async function build(deps: BuildDeps, target: Target, role: Role, input: BuildIn
   await store.put(key("outcome.json"), `${JSON.stringify(outcome, null, 2)}\n`);
   deps.out(`factory-build: ${role.name}${patch === undefined ? "" : " (gates only)"} for task ${task.id} of ${changeId}: ${outcome.outcome}${reason === undefined ? "" : ` (${reason})`}\n`);
   return BUILD_EXIT.ok;
+}
+
+/** What the red gate is told beside the task: its fix-round form, or which of the task's tests may pass already. */
+function redOptions(input: BuildInput, roleResult: unknown): Pick<RunGatesOptions, "fixRound" | "acceptBuilt" | "mayPass" | "acceptedBefore"> {
+  if (input.fixRound === true) return { fixRound: true };
+  const { returned } = input;
+  const tested = TestResult.safeParse(roleResult);
+  const mayPass = tested.success ? tested.data.alreadyPassing : [];
+  // Corrected tests must fail again without the patch, if it changed anything (add-test-defect-route, decision 6). Their
+  // author has seen that patch, so a declaration counts only for a test accepted before (fix-red-gate-built-scenarios,
+  // decision 4). Not for a task that finishes an interim form, which is never done without its implementer (add-interim-contracts, decision 4).
+  if (returned !== undefined && returned.patch.trim() !== "" && input.finishes === undefined) return { mayPass, acceptedBefore: returned.alreadyPassing ?? [] };
+  // A task an earlier task built: its test author's passing tests run the green checks (add-contract-tasks).
+  return { mayPass, acceptBuilt: true };
 }
 
 /** A design's check: the `base` gates on the input's commit, with no session (add-interim-contracts, decision 6). */
@@ -475,6 +505,7 @@ async function checkout(deps: BuildDeps, target: Target, input: CloneInput): Pro
   const { env } = deps;
   const worktree = join(deps.home, "work");
   await clone(input, worktree, env);
+  await ignoreReports(worktree);
   const installStarted = performance.now();
   await (deps.install ?? ((dir: string, command: string) => install(dir, command, env)))(worktree, target.commands.install);
   const installMs = Math.round(performance.now() - installStarted);
@@ -500,6 +531,21 @@ async function clone(input: CloneInput, worktree: string, env: Record<string, st
   const options = { env: toolEnv(env), maxBuffer: MAX_BUFFER };
   await run("git", ["clone", "--quiet", "--no-checkout", "--branch", input.branch, "--", input.cloneUrl, worktree], options);
   await run("git", ["checkout", "--quiet", "--detach", input.baseCommit], { ...options, cwd: worktree });
+}
+
+/**
+ * Has the clone ignore Vitest's report folder, whatever the target's own ignore rules say
+ * (fix-red-gate-built-scenarios, decision 7): a report left there must neither fail the diff check
+ * nor get into the patch. It hides no source, since what is ignored is never committed.
+ */
+async function ignoreReports(worktree: string): Promise<void> {
+  const file = join(worktree, ".git/info/exclude");
+  await mkdir(dirname(file), { recursive: true });
+  const existing = await readFile(file, "utf8").catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  });
+  await writeFile(file, `${existing}${existing === "" || existing.endsWith("\n") ? "" : "\n"}${VITEST_REPORTS}\n`);
 }
 
 /**
