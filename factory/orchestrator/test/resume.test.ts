@@ -341,6 +341,29 @@ describe("the /resume guidance", { timeout: 60_000 }, () => {
   });
 });
 
+describe("the failures before a /resume (fix-red-gate-built-scenarios)", { timeout: 120_000 }, () => {
+  it("Scenario: Resumed test author sees every failure", async () => {
+    await inTheCloud(await plannedWorkItem(f));
+    const failedRed = (output: string): FakeBuildStep => ({ ...TESTS, outcome: "failed", reason: "red", output });
+    const strayFile: FakeBuildStep = { files: { ...TESTS.files, "package.json": "{}\n" }, outcome: "failed", reason: "diff-check" };
+    const before = builds.create([failedRed("the first red output"), strayFile, failedRed("the last red output")]);
+    expect((await buildTask(f, before, "1.1")).at(-1)).toMatchObject({ kind: "escalate", workItem: { state: "escalated", stoppedIn: "build" } });
+
+    entered(await resume(GUIDANCE));
+    const after = builds.create([TESTS, CODE]);
+    expect((await buildTask(f, after, "1.1")).at(-1)?.kind).toBe("done");
+
+    const input = after.build.calls[0]?.input;
+    expect(after.build.calls[0]?.next.role).toBe("test-author");
+    expect(input?.ownerGuidance).toBe(GUIDANCE);
+    expect(input?.evidence?.reason).toBe("red");
+    expect(input?.evidence?.evidence).toContain("the last red output");
+    expect(input?.evidence?.earlier?.map((failure) => failure.reason)).toEqual(["red", "diff-check"]);
+    expect(input?.evidence?.earlier?.[0]?.evidence).toContain("the first red output");
+    expect(input?.evidence?.earlier?.[1]?.evidence).toContain("package.json");
+  });
+});
+
 describe("resuming a return to the test author (add-test-defect-route)", { timeout: 120_000 }, () => {
   const NOTES = "The fetch mock has no base URL.";
   const DEFECT = classified("test-defect", "The mock throws for any code.");

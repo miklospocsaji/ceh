@@ -11,7 +11,7 @@ import { design } from "../src/design.ts";
 import { plan } from "../src/plan.ts";
 import { review } from "../src/review.ts";
 import { step } from "../src/step.ts";
-import { buildTask, classified, CODE, currentWorkItem, SOURCE, TEST_FILE, TESTS, useBuildHarness, type Harness } from "./build-harness.ts";
+import { ACCEPTED, accepting, buildTask, classified, CODE, currentWorkItem, SOURCE, TEST_FILE, TESTS, useBuildHarness, type Harness } from "./build-harness.ts";
 import type { FakeBuildStep } from "./fake-build-runner.ts";
 import { createFakeRoleRunner, type FakeStep } from "./fake-role-runner.ts";
 import { builtWorkItem, finding, reviewed } from "./review-fixture.ts";
@@ -71,6 +71,41 @@ describe("a test defect", { timeout: 120_000 }, () => {
     expect((await attemptsOf("implementer"))[0]).toMatchObject({ outcome: "failed", failureReason: "green", classification: { kind: "test-defect", evidence: DEFECT } });
   });
 
+  it("Scenario: Returned test author's input names the accepted tests", async () => {
+    await plannedWorkItem(f);
+    // Sent back twice: the second time with what the corrected tests' own red gate accepted.
+    const other = { ...ACCEPTED, name: `${ACCEPTED.name} (phone)` };
+    const h = builds.create([accepting(TESTS, ACCEPTED, other), failedGreen(), accepting(corrected("one"), ACCEPTED), failsAgain(), corrected("two"), PASSES], [TEST_DEFECT, TEST_DEFECT]);
+
+    expect((await run(h)).at(-1)?.kind).toBe("done");
+
+    expect(runs(h).filter((entry) => entry === "test-author session")).toHaveLength(3);
+    const { file, scenario, name } = ACCEPTED;
+    expect(h.build.calls[0]?.input).not.toHaveProperty("returned");
+    expect(h.build.calls[2]?.input.returned?.alreadyPassing).toEqual([
+      { file, scenario, name },
+      { file, scenario, name: other.name },
+    ]);
+    expect(h.build.calls[4]?.input.returned?.alreadyPassing).toEqual([{ file, scenario, name }]);
+  });
+
+  it("gives a returned test author an empty list when no test was accepted, or its gates can't be read", async () => {
+    await plannedWorkItem(f);
+    const h = builds.create([TESTS, failedGreen(), corrected("one"), failsAgain(), corrected("two"), PASSES], [TEST_DEFECT, TEST_DEFECT]);
+    // The first gates result is an older one, with no list. The second is broken in the ledger before the task goes back.
+    for (let i = 0; i < 4; i += 1) {
+      expect((await step(h.ctx, await currentWorkItem(f), "1.1")).kind).toBe("build");
+      await h.build.runBuild({ changeId: CHANGE_ID, taskId: "1.1" });
+    }
+    await f.db.pool.query(`UPDATE attempts SET gates = '{"mode":"unknown"}'::jsonb WHERE role = 'test-author'`);
+
+    expect((await run(h)).at(-1)?.kind).toBe("done");
+
+    expect(runs(h).filter((entry) => entry === "test-author session")).toHaveLength(3);
+    expect(h.build.calls[2]?.input.returned?.alreadyPassing).toEqual([]);
+    expect(h.build.calls[4]?.input.returned?.alreadyPassing).toEqual([]);
+  });
+
   it("Scenario: Test defect on the last attempt does not escalate", async () => {
     await plannedWorkItem(f);
     const h = builds.create([TESTS, failedGreen(), failedGreen(), failedGreen(), corrected(), PASSES], [BUG, BUG, TEST_DEFECT]);
@@ -97,6 +132,7 @@ describe("a test defect", { timeout: 120_000 }, () => {
     expect(returned?.reviewFindings).toEqual([mine]);
     expect(returned?.fixRound).toBe(true);
     expect(returned?.returned?.notes).toBe(NOTES);
+    expect(returned?.returned?.alreadyPassing).toEqual([]);
   });
 
   it("Scenario: Repeated step sends a task back once", async () => {

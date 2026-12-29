@@ -159,6 +159,8 @@ export function createFakeBuildRunner(store: ArtifactStore, steps: FakeBuildStep
           changeId,
           taskId,
           passed: !failed,
+          // As the real gates mark it: the red gate's fix-round form, which accepts no declaration.
+          ...(mode === "red" && input.fixRound === true ? { fixRound: true as const } : {}),
           checks: scripted.checks ?? [
             {
               name: mode === "red" ? "red" : "unit",

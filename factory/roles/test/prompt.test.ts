@@ -255,6 +255,58 @@ describe("renderTaskPrompt", () => {
       expect(outside).toMatch(/The implementer left no notes/);
       expect(outside).toMatch(/The implementer's patch is empty/);
     });
+
+    describe("the tests accepted before the return (fix-red-gate-built-scenarios)", () => {
+      const accepted = { file: "app/api/test/count.test.ts", scenario: "Words are counted", name: `count > Scenario: Words are counted (${INJECTION})` };
+      const LIMIT = /Only these tests may be declared in `alreadyPassing` again/;
+      const AGAIN = /[Ee]very other corrected test must fail again/;
+
+      it("Scenario: Returned prompt lists the accepted tests", () => {
+        const { fences, outside } = parse(renderTaskPrompt({ ...task, returned: { ...returned, alreadyPassing: [accepted] } }));
+        // The name comes from agent-written code.
+        expect(outside).not.toContain(INJECTION);
+        expect(holding(fences, accepted.name)).toHaveLength(1);
+        expect(holding(fences, accepted.name)[0]?.content).toContain(accepted.file);
+        expect(outside).toMatch(LIMIT);
+        expect(outside).toMatch(AGAIN);
+      });
+
+      it("says that there were none, also for an input written before the list existed", () => {
+        for (const input of [returned, { ...returned, alreadyPassing: [] }]) {
+          const { outside } = parse(renderTaskPrompt({ ...task, returned: input }));
+          expect(outside).toMatch(/accepted no test of this task as passing already/);
+          expect(outside).toMatch(/every corrected test must fail again/);
+        }
+      });
+
+      it("has no such limit with an empty patch, or in a task that finishes an interim form", () => {
+        const form = { id: "I1", file: "app/contracts/src/browse.ts", interim: "optional", final: "required", waitsFor: "`listWords`" };
+        for (const input of [
+          { ...task, returned: { ...returned, patch: "", alreadyPassing: [accepted] } },
+          { ...task, returned: { ...returned, alreadyPassing: [accepted] }, finishes: { role: "test-author", forms: [form] } },
+        ]) {
+          const { fences, outside } = parse(renderTaskPrompt(input));
+          expect(holding(fences, accepted.file)).toHaveLength(1);
+          expect(outside).toMatch(/not limited to these tests/);
+          expect(outside).not.toMatch(LIMIT);
+          expect(outside).not.toMatch(AGAIN);
+        }
+      });
+
+      it("leaves the list and the limit out in a fix round, where declarations mean nothing", () => {
+        const back = { ...task, returned: { ...returned, alreadyPassing: [accepted] } };
+        for (const input of [
+          { ...back, reviewFindings: [] },
+          { ...back, qaFindings: { scenarios: [], findings: [] } },
+        ]) {
+          const prompt = renderTaskPrompt(input);
+          expect(prompt).toMatch(/^## Your tests came back$/m);
+          expect(prompt).not.toContain(accepted.file);
+          expect(prompt).not.toMatch(LIMIT);
+          expect(prompt).not.toMatch(AGAIN);
+        }
+      });
+    });
   });
 
   it("fences the retry evidence as untrusted data, on retries only", () => {
@@ -263,6 +315,38 @@ describe("renderTaskPrompt", () => {
     expect(outside).toContain("green");
     expect(outside).not.toContain(INJECTION);
     expect(untrusted(fences).map((fence) => fence.content)).toContain(INJECTION);
+  });
+
+  it("Scenario: Prompt shows every earlier failure", () => {
+    const RED = `Passes already, but must fail until the task is built. ${INJECTION}`;
+    const DIFF = "Changed outside the role's paths: .vitest/json/output.json";
+    const OLDEST = "Failed to load: count.test.ts";
+    const render = (earlier: { reason: string; evidence: string }[]) => renderTaskPrompt({ ...task, evidence: { reason: "diff-check", evidence: DIFF, earlier } });
+    const prompt = render([{ reason: "red", evidence: RED }]);
+    const { fences, outside } = parse(prompt);
+    const [last, earlier] = ["Retry evidence", "Earlier failures"].map((title) => prompt.split(/^## /m).find((text) => text.startsWith(title)) ?? "");
+    expect(last).toContain("`diff-check`");
+    expect(last).toContain(DIFF);
+    expect(last).not.toContain(RED);
+    expect(earlier).toContain("`red`");
+    expect(earlier).toContain(RED);
+    for (const text of [DIFF, RED]) {
+      expect(outside).not.toContain(text);
+      expect(untrusted(fences).filter((fence) => fence.content === text)).toHaveLength(1);
+    }
+    expect(earlier).toMatch(/holds none of those attempts' files/);
+    expect(earlier).toMatch(/avoid all of the causes/);
+    // After the last one, oldest first, each in a fence of its own.
+    const three = untrusted(parse(render([{ reason: "red", evidence: OLDEST }, { reason: "red", evidence: RED }])).fences);
+    expect(three.map((fence) => fence.content)).toEqual([DIFF, OLDEST, RED]);
+  });
+
+  it("Scenario: First retry shows one failure", () => {
+    for (const evidence of [{ reason: "red", evidence: "a test passed" }, { reason: "red", evidence: "a test passed", earlier: [] }]) {
+      const prompt = renderTaskPrompt({ ...task, evidence });
+      expect(untrusted(parse(prompt).fences).map((fence) => fence.content)).toEqual(["a test passed"]);
+      expect(prompt).not.toMatch(/earlier/i);
+    }
   });
 });
 

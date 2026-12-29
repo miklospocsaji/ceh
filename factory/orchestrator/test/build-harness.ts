@@ -6,6 +6,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { GateCheck } from "@ceh/factory-artifacts";
 import { findWorkItemByIssue, LedgerRecorder, type WorkItemRow } from "@ceh/factory-ledger";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { afterEach, beforeAll, beforeEach } from "vitest";
@@ -39,6 +40,13 @@ export const codeFor = (source: string): FakeBuildStep => ({ files: { [source]: 
 
 export const TESTS = testsFor(TEST_FILE, SOURCE, "Lookups are imported");
 export const CODE = codeFor(SOURCE);
+
+/** A test that the red gate accepted as passing already, with its author's reason. */
+export type Accepted = NonNullable<GateCheck["alreadyPassing"]>[number];
+export const ACCEPTED: Accepted = { file: "app/domain/test/older.test.ts", name: "lookups > Scenario: Lookups are imported", scenario: "Lookups are imported", reason: "The older test covers the parser, which exists." };
+
+/** A test author's build whose red gate passed and accepted `accepted`. */
+export const accepting = (build: FakeBuildStep, ...accepted: Accepted[]): FakeBuildStep => ({ ...build, checks: [{ name: "red", passed: true, exitCode: null, durationMs: 1, alreadyPassing: accepted }] });
 
 export const classified = (kind: string, evidence: string): FakeStep => ({ result: { kind, evidence } });
 

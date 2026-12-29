@@ -31,13 +31,19 @@
  * last session's notes and says how often the task went back; one on the test author's failed
  * attempts quotes its last session's notes first. `build-history.ts` has the counts.
  *
+ * The returned test author also gets the tests its red gate had accepted as passing already: once it
+ * has seen a patch that changed something, only those may be declared again (fix-red-gate-built-scenarios, decision 4).
+ *
+ * A retried session gets its role's last failure in full and up to MAX_EARLIER_FAILURES before it,
+ * each cut (fix-red-gate-built-scenarios, decision 6); an escalation quotes only the last.
+ *
  * Limits per task: MAX_TEST_AUTHOR_ATTEMPTS failed test author attempts, MAX_IMPLEMENTER_ATTEMPTS
  * implementer sessions and MAX_INFRA_FAILURES `infra` labels. Builds after `infra` and the
  * gates-only runs count toward neither role's limit.
  *
  * After a `/resume` (add-work-item-resume): an attempt closed `aborted` counts for nothing; a
  * resumed escalation's limits and last label start again from the `/resume`, while its committed
- * tests, the last failure's evidence and an unfinished return carry over; and the first session gets
+ * tests, the failures' evidence and an unfinished return carry over; and the first session gets
  * the `/resume` text in its `input.json`, never in the execution. A gates-only run gets none.
  *
  * A task a review reopened (add-reviewer, "Step after a reopen"): its limits count from the
@@ -71,7 +77,7 @@ import {
 import { CodeReviewResult, QaRunReport, type CodeReviewFinding, type QaBuildFindings } from "@ceh/factory-artifacts";
 import { AttemptFailed, isContractFile, isWritable, limitMessage, renderClassifierPrompt, replayMessages, writableFor, type RanAgain, type RetryEvidence, type ReturnedTask, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
-import { evidenceOf, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, MAX_TEST_RETURNS, repeatedFailures, replay, type History } from "./build-history.ts";
+import { acceptedTests, evidenceOf, MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS, MAX_TEST_RETURNS, repeatedFailures, replay, type History } from "./build-history.ts";
 import { isContractTask, nextBuildKey, taskPrefix, type ArtifactStore, type NextBuild } from "./build-io.ts";
 import { classificationOf } from "./design-flaw.ts";
 import { escalateWith } from "./escalation.ts";
@@ -410,8 +416,8 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
       const limit = limitMessage(ctx.testAuthor, h.testFailure?.failureReason ?? undefined);
       return escalate(`Task ${describe(task)}: the test author failed ${String(h.testFailures)} attempts.${limit === undefined ? "" : ` ${limit}`}`, h.evidence?.evidence ?? "", "test-author attempts", h.testFailure);
     }
-    const returned = h.returned === undefined ? undefined : await returnedTask(ctx.store, h.returned);
-    return writeBuild(ctx, item, task, worktree, { role: ctx.testAuthor.name, mode: "session", evidence: h.evidence, afterWait, fix, ...(returned === undefined ? {} : { returned }) });
+    const returned = h.returned === undefined ? undefined : await returnedTask(ctx.store, h.returned, h.testPassed);
+    return writeBuild(ctx, item, task, worktree, { role: ctx.testAuthor.name, mode: "session", evidence: retryEvidence(h), afterWait, fix, ...(returned === undefined ? {} : { returned }) });
   }
 
   const sessionPrefix = h.session?.storePrefix;
@@ -430,16 +436,23 @@ async function decide(ctx: StepContext, item: WorkItemRow, task: TaskRow, worktr
         : `Task ${describe(task)} failed in ${String(h.sessions)} implementer attempts; the last one stopped on a limit. ${limit} Its evidence:`;
     return escalate(summary, output, "implementer attempts");
   }
-  return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "session", evidence: h.evidence, afterWait, fix });
+  return writeBuild(ctx, item, task, worktree, { role: ctx.implementer.name, mode: "session", evidence: retryEvidence(h), afterWait, fix });
+}
+
+/** The last failure in full and, when there are any, the ones before it, cut: the start of a gate's output names what failed. */
+function retryEvidence(h: History): RetryEvidence | undefined {
+  if (h.evidence === undefined || h.earlier.length === 0) return h.evidence;
+  return { ...h.evidence, earlier: h.earlier.map(({ reason, evidence }) => ({ reason, evidence: cutStart(evidence, NOTES_LIMIT) })) };
 }
 
 /** What a returned task's test author gets: read from the store only here, so a missing object never changes the route. */
-async function returnedTask(store: ArtifactStore, returned: NonNullable<History["returned"]>): Promise<ReturnedTask> {
+async function returnedTask(store: ArtifactStore, returned: NonNullable<History["returned"]>, testPassed: AttemptRow | undefined): Promise<ReturnedTask> {
   const { attempt, session } = returned;
   return {
     evidence: evidenceOf(attempt, classificationOf(attempt)).evidence,
     notes: cutStart(await sessionNotes(store, session), NOTES_LIMIT),
     patch: cutStart(await store.get(`${session.storePrefix ?? ""}/patch.diff`), PATCH_LIMIT),
+    alreadyPassing: acceptedTests(testPassed?.gates).map(({ file, scenario, name }) => ({ file, scenario, name })),
   };
 }
 

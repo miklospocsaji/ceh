@@ -132,6 +132,11 @@ export const TestResult = z.strictObject({
   tests: z.array(z.strictObject({ file: text, scenario: text })),
   /** The new source files it stubbed. */
   stubs: z.array(text),
+  /**
+   * The task's tests that rightly pass before the task is built, each with why. The red gate checks
+   * them. Results stored before fix-red-gate-built-scenarios have none.
+   */
+  alreadyPassing: z.array(z.strictObject({ file: text, scenario: text, reason: text })).default([]),
   notes: z.string(),
 });
 export type TestResult = z.infer<typeof TestResult>;

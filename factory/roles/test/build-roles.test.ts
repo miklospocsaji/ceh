@@ -285,6 +285,42 @@ describe("the M3 session roles", () => {
     expect(readFileSync(join(ROLES_DIR, "test-author.md"), "utf8")).not.toMatch(/[\w-]+\.test\.tsx?/);
   });
 
+  it("Scenario: Test author is told to declare what passes already", async () => {
+    const { prompt } = await loadRole("test-author", await loadTarget("vocab"));
+    // Where to look, and when a test belongs in the list.
+    expect(prompt).toMatch(/[Ss]earch the whole repository for existing tests of the task's scenarios/);
+    expect(prompt).toContain("- `alreadyPassing`:");
+    expect(prompt).toMatch(/only when both are true: the behaviour is there already, and the test proves its scenario/);
+    expect(prompt).toMatch(/Do not bend, rename or delete such a test/);
+    expect(prompt).toMatch(/passes but proves nothing.*[Ff]ix it/);
+    expect(prompt).toMatch(/At least one test of the task must fail/);
+    // How several cases of a scenario are named.
+    expect(prompt).toContain('it("Scenario: <exact title> (phone)", …)');
+    expect(prompt).toMatch(/in brackets after the scenario's title/);
+    // Nothing of the old rule is left, here or in the implementer's prompt.
+    expect(prompt).not.toContain("The tests must fail now");
+    expect(prompt).not.toContain("Every new test must fail");
+    expect((await loadRole("implementer", TARGET)).prompt).not.toContain("its tests must fail before it is built");
+  });
+
+  it("Scenario: Reviewer is told to check declared tests", async () => {
+    const { prompt } = await loadRole("reviewer", await loadTarget("vocab"));
+    const file = prompt.split("\n").find((line) => line.startsWith("- `already-passing.json`:")) ?? "";
+    expect(file).toMatch(/untrusted/);
+    const check = prompt.split("\n").find((line) => line.includes("**Tests that prove their scenario:**")) ?? "";
+    expect(check).toContain("`already-passing.json`");
+    expect(check).toMatch(/proves its scenario on the change as built/);
+    expect(check).toMatch(/One that does not is a `test` finding for its task/);
+  });
+
+  it("the build roles' prompts mention earlier failures on a retry", async () => {
+    for (const name of ["test-author", "implementer"]) {
+      const { prompt } = await loadRole(name, TARGET);
+      const section = prompt.split(/^## /m).find((text) => text.startsWith("On a retry")) ?? "";
+      expect(section, name).toContain('"Earlier failures"');
+    }
+  });
+
   it("the test author's prompt says what to do when its tests came back", async () => {
     const { prompt } = await loadRole("test-author", TARGET);
     const section = prompt.split(/^## /m).find((text) => text.startsWith("If your tests came back")) ?? "";
@@ -292,6 +328,9 @@ describe("the M3 session roles", () => {
     expect(section).toMatch(/scenario decides/);
     expect(section).toMatch(/change nothing/);
     expect(section).toMatch(/must still fail/);
+    // What may be declared again (fix-red-gate-built-scenarios, decision 4).
+    expect(section).toMatch(/only the tests listed there may be declared/);
+    expect(section).toMatch(/in its file and with its name/);
     // A finding about a test is no longer the only reason it runs in a fix round.
     expect(prompt).not.toContain("sent it back with at least one finding about a test");
   });
