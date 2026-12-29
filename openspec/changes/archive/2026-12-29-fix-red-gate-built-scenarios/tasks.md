@@ -75,8 +75,9 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 6. Deploy and proof
 
-- [ ] 6.1 Ask the owner for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and nothing else. Record the commit and the time here.
-- [ ] 6.2 The owner comments the `/resume` of `design.md`, "Proof run", on `vocab` #69. Verify the points listed there for tasks 1.2 to 1.5 and Review, and fill in its results.
+- [x] 6.1 Ask the owner for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and nothing else. Record the commit and the time here.
+  - Deployed 29 December 2026, 12:18 (Budapest), from `96fc9ca`, with no execution running or paused. The diff showed new images in the 8 task definitions and nothing else; the stack is `UPDATE_COMPLETE`.
+- [x] 6.2 The owner comments the `/resume` of `design.md`, "Proof run", on `vocab` #69. Verify the points listed there for tasks 1.2 to 1.5 and Review, and fill in its results.
 
 ## Workflow follow-up
 

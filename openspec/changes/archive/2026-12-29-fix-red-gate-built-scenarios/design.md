@@ -119,4 +119,12 @@ To follow, for tasks 1.2 to 1.5 (`gates.json` and `input.json` of each test auth
 
 Also open on #69, and not part of this change: its approved proposal and design promise to add `navigation` to three lists of capabilities, which no build role can write. `vocab` #70 did that on `master`, and `tasks.md` leaves it to the owner under "Not in a task". If Review still reports it missing, merge `master` into the change branch and `/resume`.
 
-Results: to be filled in.
+Results, 29 December 2026 (execution `issue-69-resume-8183724802`): every point above holds. Tasks 1.2 to 1.5 each passed the red gate on the first test author attempt after the `/resume`, and each implementer passed on its first.
+- 1.2: attempt 4's input held the last failure and the 2 earlier ones. `auth.test.ts` is not in its patch, and its sign-out test was declared and accepted.
+- 1.3: 15 tests were declared: the upload tests, some of them edited, and "Practice controls are 44px high on a phone". "Trajectory page controls are 44px high on a phone" was not declared, so it had to fail, and the implementer ran. The three cases of "Refused upload leaves the table unchanged", such as "(API)", counted for their scenario.
+- 1.4: 5 tests were declared, among them the cases "(409)" and "(400)" of one scenario.
+- 1.5: 2 tests were declared. The practice test with the longer title was neither declared nor refused.
+- Review: `already-passing.json` held these tests per task. The first review approved, with one minor finding on test helpers copied between files; it did not report `navigation`.
+- Afterwards QA's verdict was `clean`, with no QA round, and the owner accepted the change. When this was written, the release to production was still running.
+
+Not shown: a return to the test author, so the limit on what may be declared after one is proven only by tests.
