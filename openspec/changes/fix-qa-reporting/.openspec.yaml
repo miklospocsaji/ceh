@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-25
+goal: "Say plainly in /status that QA ran, and keep the screenshots of skipped checks out of the QA report"
+x-complexity: small
