@@ -162,7 +162,7 @@ beforeEach(() => {
   git(root, "clone", remote, seed);
   write(seed, "README.md", "# vocab\n");
   write(seed, "openspec/config.yaml", "schema: spec-driven\n");
-  write(seed, "openspec/specs/vocab-import/spec.md", "# vocab-import\n\n## Purpose\nImporting Kindle lookups.\n\n## Requirements\n");
+  write(seed, "openspec/specs/vocab-import/spec.md", "# vocab-import\n\n## Purpose\nImporting Kindle lookups, so that the owner can practise them in the app.\n\n## Requirements\n");
   git(seed, "add", "-A");
   git(seed, "commit", "-m", "initial");
   git(seed, "push", "origin", "master");

@@ -35,7 +35,11 @@ After `openspec archive`, and before it commits or pushes, Release SHALL run Ope
 - **THEN** no branch `archive-<change-id>` is pushed, no pull request is opened, and the work item escalates naming the requirement
 
 ### Requirement: A merge stopped after the archive says how to go on
-When Release stops because a check on the archive commit failed or did not succeed in time, or because the head is no longer the archive commit, its comment SHALL say how to make a fix: reset the branch to the accepted commit, commit the fix there, push it and reply `/resume`. It SHALL give the commands with the branch and both commits filled in. For a check, it SHALL also say that running it again and replying `/resume` is enough when nothing has to change.
+When Release stops after the archive, because a check failed or did not succeed in time, GitHub refused the merge, or the head is not the archive commit, its comment SHALL say how to make a fix:
+- on the change branch: the filled-in commands that reset it to the accepted commit, then `/resume`
+- on a follow-up: fix the default branch, close the follow-up, then `/resume`
+
+For a check or a refused merge, it SHALL also say that `/resume` is enough once the cause is gone, if no commit has to change.
 
 #### Scenario: Failed check names both ways on
 - **WHEN** the archive commit's `check` fails
@@ -44,6 +48,14 @@ When Release stops because a check on the archive commit failed or did not succe
 #### Scenario: Push on the archive commit gets the reset commands
 - **WHEN** Release stops because the owner pushed a commit on top of the archive commit
 - **THEN** the comment gives the commands that reset the branch to the accepted commit, and does not say that `/resume` alone reviews the new head
+
+#### Scenario: Refused merge gets the reset commands
+- **WHEN** the checks succeeded and GitHub refuses the merge because of a conflict
+- **THEN** the comment quotes GitHub's message, says to reply `/resume` if nothing on the branch has to change, and otherwise gives the commands that reset the branch to the accepted commit and merge the default branch into it
+
+#### Scenario: Stopped follow-up is fixed on the default branch
+- **WHEN** a change was merged by hand, the follow-up pull request's `check` fails, and the owner fixes the default branch, closes the follow-up as its comment says and comments `/resume`
+- **THEN** a new follow-up pull request archives the change from the default branch's new head
 
 #### Scenario: Resume after a repeated check goes on with the release
 - **WHEN** the archive commit's `check` failed, passes when run again, and the owner comments `/resume`

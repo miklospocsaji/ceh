@@ -92,7 +92,7 @@ Both commands together took about half a second. They need only the `openspec/` 
 
    The rule of the archive stays the target's: a target that checks its specs without `--strict` would be stricter here than its own check. Today's only target uses `--strict`, and the factory already requires it of each change.
 
-6. **After the archive, a fix starts by dropping the archive commit.** Both comments of Merge name two ways:
+6. **After the archive, a fix starts by dropping the archive commit.** Merge's comments, three of them with the refused merge below, name two ways:
    - **The check only needs another run,** such as after a flaky test: run it again on GitHub, then `/resume`. The head is still the archive commit, so Release goes on. This works today.
    - **Something must change:** reset the branch to the accepted commit, commit the fix there, force-push with a lease, then `/resume`. The change has its active folder again, and the new head is reviewed, deployed, tested, accepted and archived as usual. The comment gives the commands with the branch and the commit filled in:
 
@@ -103,6 +103,10 @@ Both commands together took about half a second. They need only the `openspec/` 
      ```
 
    A merge by hand stays possible and is named as today.
+
+   Two cases were added with the owner on 29 December 2026, during the build:
+   - **GitHub refuses the merge** (a conflict or a protection rule). Its comment advised resolving it on the branch, which puts a commit on top of the archive commit, and decision 7 would refuse the `/resume`. It now names the same two ways: `/resume` alone if nothing on the branch has to change, and otherwise the commands, with `git merge origin/<default branch>` as the fix.
+   - **The follow-up pull request** after a merge by hand has no accepted commit to reset to, and a commit pushed to its branch only escalates again. Its comments say to fix the default branch, close the follow-up and `/resume`: Archive then opens a new one from the new head, as the code already did. A follow-up merged by hand needs a `/resume` too, since its close is ignored (`commands/pull-request.ts`).
 
    Alternatives: Adopt could revert the archive commit by itself. A fix pushed on top of it may have changed the main specs or the archived copy, and the revert would then conflict or lose it. Letting Review and QA read the archived folder would touch every reader of the change folder, and Archive would still have nothing to archive.
 

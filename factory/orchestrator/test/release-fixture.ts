@@ -7,9 +7,21 @@
 import { findWorkItemByIssue, type WorkItemRow } from "@ceh/factory-ledger";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { approveHead, changeIdOf, pushChange, pushChangeFolder, TARGET, type DeployFixture } from "./deploy-fixture.ts";
+import { delta, mainSpec, requirement, requirementText } from "./spec-text.ts";
 import { git } from "./work-item-fixture.ts";
 
 export const TICKED_TASKS = "## 1. Things\n\n- [x] 1.1 Show the thing\n- [x] 1.2 List the things\n";
+
+/** The requirement that `overlongOnceArchived` makes too long. */
+export const OVERLONG_REQUIREMENT = "Web app lists and creates trajectories";
+
+/** Files of a change that passes its own strict check, and whose requirement has 512 characters once archived, as `vocab` #69's had. */
+export function overlongOnceArchived(changeId: string): Record<string, string> {
+  return {
+    "openspec/specs/trajectories/spec.md": mainSpec("trajectories", [requirement(OVERLONG_REQUIREMENT, requirementText(408))]),
+    [`openspec/changes/${changeId}/specs/trajectories/spec.md`]: delta("MODIFIED", [requirement(OVERLONG_REQUIREMENT, requirementText(512))]),
+  };
+}
 
 export interface Accepted {
   workItem: WorkItemRow;

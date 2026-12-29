@@ -64,7 +64,7 @@ export { checkProd, RELEASED, releasedMarker } from "./check-prod.ts";
 export type { CheckProdContext, CheckProdOutcome } from "./check-prod.ts";
 export type { MergeContext, MergeOutcome } from "./merge.ts";
 export { handlePullRequestClosed } from "./commands/pull-request.ts";
-export { ARCHIVE_BRANCH_PREFIX, followUpBranch, ownerPushedAfterAcceptance, releasePullRequest } from "./release-pull-request.ts";
+export { ARCHIVE_BRANCH_PREFIX, changedAfterArchive, followUpBranch, ownerPushedAfterAcceptance, releasePullRequest } from "./release-pull-request.ts";
 export { describeReleaseStep, latestReleaseStep, recordReleaseStep } from "./release-step.ts";
 export type { ReleaseStep } from "./release-step.ts";
 export type { ReleasePullRequest } from "./release-pull-request.ts";

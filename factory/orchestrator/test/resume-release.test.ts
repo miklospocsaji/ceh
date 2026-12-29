@@ -4,6 +4,9 @@
  * done, a merged pull request entering Release from any state, an owner push in `releasing`
  * entering Review, and `/resume`'s answers.
  */
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { environmentStatus, listAttempts, openApproval } from "@ceh/factory-ledger";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -15,7 +18,7 @@ import { adopt, type AdoptContext } from "../src/intake.ts";
 import { merge } from "../src/merge.ts";
 import { prepareProd } from "../src/prepare-prod.ts";
 import { DEPLOY_ROLE } from "../src/prepare-test.ts";
-import { ownerPushedAfterAcceptance } from "../src/release-pull-request.ts";
+import { changedAfterArchive, ownerPushedAfterAcceptance } from "../src/release-pull-request.ts";
 import { freeTest, TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { changeIdOf, pushChange, TARGET, useDeployFixture } from "./deploy-fixture.ts";
 import { FakeEcsTasks, FakeExecutions } from "./fake-executions.ts";
@@ -59,6 +62,7 @@ function commandContext(): CommandContext {
     executions,
     ecsTasks,
     taskTokens: f.tokens,
+    changedAfterArchive: (item) => changedAfterArchive({ ...ctx, store: f.store, repo: base().repo }, item),
   };
 }
 
@@ -83,6 +87,82 @@ async function escalatedAfterMerge(): Promise<{ pr: number; archived: string; ma
   f.forge.comments.length = 0;
   return { pr, archived, master: git(f.remote, "rev-parse", "refs/heads/master") };
 }
+
+/** #40 accepted and archived, and its merge stopped by a failed check: the escalation's comment, and both commits. */
+async function stoppedByCheck(): Promise<{ comment: string; accepted: string; archived: string }> {
+  const { workItem, head: accepted } = await acceptedWorkItem(f, 40);
+  await archive(base(), workItem);
+  const archived = remoteHead(f, CHANGE);
+  f.forge.setChecks(archived, [{ ...check, state: "failure" }]);
+  expect(await merge({ ...base(), now: Date.now }, await current(f, 40))).toMatchObject({ kind: "escalate" });
+  executions.statuses.set(workItem.executionArn ?? "", "SUCCEEDED");
+  return { comment: commentsOn(40)[0] ?? "", accepted, archived };
+}
+
+/** Runs the commands a comment gives in a clone, with a commit of `file` where they say to make the fix. */
+function runCommands(comment: string, clone: string, file: string, content: string): void {
+  const lines = (/```\n([\s\S]*?)\n```/.exec(comment)?.[1] ?? "").split("\n");
+  expect(lines.filter((line) => line.startsWith("#"))).toHaveLength(1);
+  for (const line of lines) {
+    if (line.startsWith("#")) {
+      mkdirSync(dirname(join(clone, file)), { recursive: true });
+      writeFileSync(join(clone, file), content);
+      git(clone, "add", "-A");
+      git(clone, "commit", "--quiet", "-m", "fix");
+    } else execFileSync("bash", ["-c", line], { cwd: clone, stdio: "pipe" });
+  }
+}
+
+describe("going on after a merge stopped (fix-spec-length-at-release)", { timeout: 60_000 }, () => {
+  it("Scenario: Resume after a repeated check goes on with the release", async () => {
+    const { archived } = await stoppedByCheck();
+    // The newest run comes first.
+    f.forge.setChecks(archived, [check, { ...check, state: "failure" }]);
+
+    expect((await command("/resume")).outcome).toBe("applied");
+    expect(await adopt(adoptContext(), { issueNumber: 40, executionArn: NEW_EXECUTION })).toMatchObject({ kind: "entered", entry: "release" });
+    await acquireTestState({ db: f.db.pool, forge: f.forge, target: TARGET, taskTokens: f.tokens }, await current(f, 40), "release-token");
+    expect(await archive(base(), await current(f, 40))).toMatchObject({ kind: "advance" });
+    expect(await merge({ ...base(), now: Date.now }, await current(f, 40))).toMatchObject({ kind: "merged" });
+
+    expect(remoteHead(f, CHANGE)).toBe(archived);
+    const attempts = await listAttempts(f.db.pool, (await current(f, 40)).id);
+    expect(attempts.filter((attempt) => attempt.role === "reviewer")).toHaveLength(1);
+    expect(attempts.filter((attempt) => attempt.role === DEPLOY_ROLE)).toEqual([]);
+    expect(f.forge.forcedPushes).toEqual([]);
+  });
+
+  it("Scenario: Fix without the archive commit is reviewed", async () => {
+    const { comment, accepted } = await stoppedByCheck();
+    const clone = freshClone(f, "owner");
+    runCommands(comment, clone, `openspec/changes/${CHANGE}/note.md`, "Shorter.\n");
+    const fixed = remoteHead(f, CHANGE);
+    expect(git(f.remote, "rev-parse", `${fixed}^`)).toBe(accepted);
+
+    expect((await command("/resume")).outcome).toBe("applied");
+    const adoption = await adopt(adoptContext(), { issueNumber: 40, executionArn: NEW_EXECUTION });
+
+    expect(adoption).toMatchObject({ kind: "entered", entry: "review", workItem: { state: "reviewing" } });
+    expect(remoteHead(f, CHANGE)).toBe(fixed);
+    expect(git(f.remote, "ls-tree", "--name-only", fixed, `openspec/changes/${CHANGE}/`)).toContain("proposal.md");
+  });
+
+  it("refuses /resume after a push on the archive commit, and takes it once the reply's commands were run", async () => {
+    const { accepted } = await stoppedByCheck();
+    const pushed = pushChange(f, 40, "app/domain/src/late.ts", "export const late = true;\n");
+    f.forge.comments.length = 0;
+
+    expect((await command("/resume")).outcome).toBe("refused");
+    expect(executions.starts).toEqual([]);
+    expect(await current(f, 40)).toMatchObject({ state: "escalated" });
+    const [reply] = commentsOn(40);
+    expect(reply).toContain(accepted);
+    expect(reply).toContain(pushed);
+
+    runCommands(reply ?? "", freshClone(f, "owner"), "app/domain/src/late.ts", "export const late = true;\n");
+    expect((await command("/resume")).outcome).toBe("applied");
+  });
+});
 
 describe("resuming at acceptance and in Release (task 7.2)", { timeout: 60_000 }, () => {
   it("Scenario: Resume after an abort at acceptance deploys and asks again", async () => {
