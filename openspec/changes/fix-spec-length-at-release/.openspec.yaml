@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-29
+goal: "A change whose specs fail OpenSpec's strict check once archived is caught at the proposal, not at the release"
+x-complexity: large
