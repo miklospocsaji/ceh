@@ -4,9 +4,9 @@
 
 ### Requirement: `/status` names the rounds, `test` and the release
 `/status` SHALL also reply with:
-- the review rounds so far out of their limit, and the acceptance revisions out of 5
-- the verdict of the last ended QA run, or that there is no QA report yet, and then the QA fix rounds used out of their limit, never more than the limit
-- while the work item is `qa`, how many of the QA run's checks are settled and the number of its session
+- the review rounds out of their limit, and the acceptance revisions out of 5
+- the last QA verdict, or that there is no QA report yet, then the QA fix rounds used, at most the limit, out of it
+- in `qa`, how many of the QA run's checks are settled and its session's number
 - whether the work item holds `test`, with the web URL, or waits for it, with the issue that holds it
 - once released, the production web URL and commit
 

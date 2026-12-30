@@ -16,7 +16,12 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 3. Integration and deploy
 
-- [ ] 3.1 Run `pnpm check` and `pnpm gates coverage --change fix-qa-reporting --tests factory`. Verify that both pass, and record the results here.
+- [ ] 3.1 Run `pnpm check`, `pnpm gates coverage --change fix-qa-reporting --tests factory`, and the check of the specs as archived, from the repository's root. Verify that all three pass, and record the results here. The last one is needed because `pnpm check` doesn't see a MODIFIED requirement of over 500 characters until the change is archived:
+
+  ```
+  T=$(mktemp -d) && cp -r openspec "$T/" && O="$PWD/node_modules/.bin/openspec" && (cd "$T" && "$O" archive fix-qa-reporting --yes && "$O" validate --specs --strict)
+  ```
+
 - [ ] 3.2 Before the deploy, merge the latest `origin/master` into this branch and, if that brought anything in, run 3.1's commands again. Verify that `git merge-base --is-ancestor origin/master HEAD` succeeds after a `git fetch`, so that the deploy takes nothing back (design, "Migration Plan").
 - [ ] 3.3 Ask the owner for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and nothing else. Record the commit and the time here.
 
