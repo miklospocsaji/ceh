@@ -13,6 +13,16 @@ const GateTest = z.strictObject({
   problem: z.enum(["passed", "failed", "load-error", "missing", "timeout"]),
 });
 
+/** A test of the task that the red check accepted as passing already, since its author declared it. */
+const AcceptedTest = z.strictObject({
+  file: z.string(),
+  /** Its full name, as in `GateTest`. */
+  name: z.string(),
+  scenario: z.string(),
+  /** The test author's own words, so untrusted. */
+  reason: z.string(),
+});
+
 const GateCheck = z.strictObject({
   name: z.enum(GATE_CHECKS),
   passed: z.boolean(),
@@ -26,6 +36,8 @@ const GateCheck = z.strictObject({
   /** coverage and red: the scenario titles no test names. */
   missing: z.array(z.string()).optional(),
   tests: z.array(GateTest).optional(),
+  /** red, outside a fix round: the declared tests it accepted. Results stored before fix-red-gate-built-scenarios have none. */
+  alreadyPassing: z.array(AcceptedTest).optional(),
 });
 
 /**

@@ -34,7 +34,7 @@ const valid = {
       },
     ],
   },
-  test: { tests: [{ file: "app/domain/test/import.test.ts", scenario: "Import reads every word" }], stubs: ["app/domain/src/import.ts"], notes: "" },
+  test: { tests: [{ file: "app/domain/test/import.test.ts", scenario: "Import reads every word" }], stubs: ["app/domain/src/import.ts"], alreadyPassing: [], notes: "" },
   implementation: { summary: "Implemented the parser.", notes: "" },
   classification: { kind: "bug", evidence: "The unit check failed on an assertion in the task's own test." },
   outcome: {
@@ -258,5 +258,28 @@ describe("add-interim-contracts: interimForms and finishes", () => {
 
   it("refuses a design that uses an id twice", () => {
     expect(DesignResult.safeParse(design(form, { ...form, file: "app/contracts/src/word.ts" })).success).toBe(false);
+  });
+});
+
+describe("fix-red-gate-built-scenarios: alreadyPassing", () => {
+  const entry = { file: "app/web/test/auth.test.ts", scenario: "Sign out ends the Cognito session", reason: "signOut calls Cognito's logout already." };
+
+  it("Scenario: Stored test results stay readable", () => {
+    const stored = { tests: valid.test.tests, stubs: valid.test.stubs, notes: "" };
+    expect(TestResult.parse(stored)).toEqual({ ...stored, alreadyPassing: [] });
+  });
+
+  it("takes a file, a scenario and a reason for each test, none of them empty", () => {
+    expect(TestResult.parse({ ...valid.test, alreadyPassing: [entry] }).alreadyPassing).toEqual([entry]);
+    for (const key of Object.keys(entry)) {
+      expect(TestResult.safeParse({ ...valid.test, alreadyPassing: [{ ...entry, [key]: "" }] }).success, key).toBe(false);
+    }
+    expect(TestResult.safeParse({ ...valid.test, alreadyPassing: [{ ...entry, name: "x" }] }).success).toBe(false);
+  });
+
+  it("reaches the session's output format as a list with its default, as a plan's `finishes` does", () => {
+    const schema = z.toJSONSchema(TestResult, { target: "draft-07" });
+    expect(schema.required).toContain("alreadyPassing");
+    expect(schema.properties?.["alreadyPassing"]).toMatchObject({ type: "array", default: [], items: { type: "object", required: ["file", "scenario", "reason"] } });
   });
 });

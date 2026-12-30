@@ -3,7 +3,7 @@
 import type { GateCheck, GatesResult } from "@ceh/factory-artifacts";
 import type { AttemptRow } from "@ceh/factory-ledger";
 import { describe, expect, it } from "vitest";
-import { MAX_TEST_RETURNS, repeatedFailures, replay, type History } from "../src/build-history.ts";
+import { MAX_EARLIER_FAILURES, MAX_TEST_RETURNS, repeatedFailures, replay, type History } from "../src/build-history.ts";
 import { cutStart, NOTES_LIMIT } from "../src/evidence.ts";
 
 const ROLES = { testAuthor: "test-author", implementer: "implementer" };
@@ -111,6 +111,36 @@ describe("replay: a return to the test author", () => {
   it("names the last implementer session in any count, a gates-only run not among them", () => {
     expect(replayed([T, I("bug"), I("flaky"), I("bug")]).lastSession?.id).toBe("3");
     expect(replayed([T, I("test-defect"), T, I("bug")], at(10)).lastSession?.id).toBe("2");
+  });
+});
+
+describe("replay: the failures before the last one (fix-red-gate-built-scenarios, decision 6)", () => {
+  /** The labels' evidence, oldest first, the last failure at the end. */
+  const failures = (h: History) => [...h.earlier, ...(h.evidence === undefined ? [] : [h.evidence])].map((failure) => failure.evidence);
+
+  it("moves the last failure to the earlier ones when another follows, and keeps 3 of them", () => {
+    expect(MAX_EARLIER_FAILURES).toBe(3);
+    expect(replayed([T, I("bug")]).earlier).toEqual([]);
+    expect(failures(replayed([T, I("bug"), I("bug")]))).toEqual(["evidence 2", "evidence 3"]);
+    // Only a /resume allows as many: it keeps them all, and starts the counts again.
+    const resumed = replayed([T, I("bug"), I("bug"), I("bug"), I("bug"), I("bug")], at(3.5));
+    expect(failures(resumed)).toEqual(["evidence 3", "evidence 4", "evidence 5", "evidence 6"]);
+    expect(resumed.sessions).toBe(2);
+    expect(failures(replayed([T, I("bug"), I("bug")], at(10)))).toEqual(["evidence 2", "evidence 3"]);
+  });
+
+  it("leaves out `infra` failures, aborted attempts and a `flaky` one whose gates run again", () => {
+    expect(failures(replayed([T, I("bug"), I("infra"), I("aborted"), I("bug")]))).toEqual(["evidence 2", "evidence 5"]);
+    expect(failures(replayed([T, I("bug"), I("flaky"), I("bug")]))).toEqual(["evidence 2", "evidence 4"]);
+    // The second `flaky` counts as a bug, so it is one of them.
+    expect(failures(replayed([T, I("flaky"), I("flaky"), I("bug")]))).toEqual(["The failure classifier labelled the failure `flaky`: evidence 3", "evidence 4"]);
+  });
+
+  it("clears them on a success and on a return", () => {
+    expect(failures(replayed([red, red, T]))).toEqual([]);
+    expect(failures(replayed([red, red, T, I("bug")]))).toEqual(["evidence 4"]);
+    expect(failures(replayed([T, I("bug"), I("bug"), I("test-defect")]))).toEqual([]);
+    expect(replayed([T, I("bug"), I("bug"), I("test-defect"), red]).earlier).toEqual([]);
   });
 });
 

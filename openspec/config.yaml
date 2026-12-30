@@ -19,6 +19,7 @@ rules:
   specs:
     - 'Every requirement uses SHALL or MUST and has at least one "#### Scenario:" with WHEN/THEN.'
     - 'Scenario titles are unique within the change; tests reference them verbatim ("Scenario: <title>").'
+    - The text of an ADDED or a MODIFIED requirement, before its first scenario, has at most 500 characters; aim for 400. `openspec validate <id> --strict` does not check MODIFIED ones, which then fail once the change is archived. Move details into scenarios, or split the requirement.
     - Each scenario is observable and testable without reading the implementation.
     - A delta that creates a new capability starts with a "## Purpose" section; archive otherwise leaves a placeholder that fails strict validation.
   design:

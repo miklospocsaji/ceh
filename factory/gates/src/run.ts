@@ -13,6 +13,12 @@ export type GatesTask = {
   coveredSoFar?: readonly string[] | undefined;
 };
 
+/** A test author's claim that a test of its task rightly passes before the task is built. */
+type Declaration = { file: string; scenario: string; reason: string };
+
+/** A test that the red gate accepted as passing already before its task came back; `name` is its full name. */
+type AcceptedBefore = { file: string; scenario: string; name: string };
+
 type CommonOptions = {
   worktree: string;
   changeId: string;
@@ -38,16 +44,30 @@ type TaskGatesOptions = CommonOptions & {
    * one. The green checks then run on the same unit run, and their result is the gates' result.
    */
   acceptBuilt?: boolean | undefined;
+  /**
+   * Red mode, outside a fix round (fix-red-gate-built-scenarios): the tests that the test author
+   * declared as passing already. A passing test with a declaration for its file and scenario is
+   * accepted, as long as another test of the task fails.
+   */
+  mayPass?: readonly Declaration[] | undefined;
+  /**
+   * Set only for a task that came back to its test author, who has seen the implementer's patch and
+   * could weaken a test and declare it: a declared test then counts only if this list has its file,
+   * scenario and name. An empty list accepts none.
+   */
+  acceptedBefore?: readonly AcceptedBefore[] | undefined;
 };
 
 /** Base mode checks a commit as it is, with no task (add-interim-contracts, decision 7). */
 type BaseGatesOptions = CommonOptions & {
   mode: "base";
-  /** The scenario titles of unfinished tasks whose tests are committed: a test named with exactly one of them may fail. */
+  /** The scenario titles of unfinished tasks whose tests are committed: a test that belongs to one of them, as in the red check, may fail. */
   toleratedScenarios: readonly string[];
   task?: undefined;
   fixRound?: undefined;
   acceptBuilt?: undefined;
+  mayPass?: undefined;
+  acceptedBefore?: undefined;
 };
 
 export type RunGatesOptions = TaskGatesOptions | BaseGatesOptions;
@@ -84,45 +104,98 @@ function failedTests(files: readonly VitestFile[], skip: (test: VitestTest) => b
   );
 }
 
-function namesScenario(name: string, scenarios: readonly string[]): boolean {
-  return scenarios.some((title) => name.includes(`Scenario: ${title}`));
-}
+/** One case in brackets at the end of a test's title, such as ` (phone)`; the case may hold brackets of its own. */
+const CASE = /^ \((?:[^()]|\([^()]*\))+\)$/;
 
 /**
- * The red check: the task's tests exist and fail while they run, and nothing else fails. In its
- * fix-round form a test of the task may pass or fail; no test may fail to load and every other
- * test must still pass. In both forms a test of the task whose only failure is a timeout is
- * refused: it says nothing about what the test checks (add-test-defect-route, decision 12).
+ * Which of these scenarios a test belongs to, by the test's own title: `Scenario: <title>`, or
+ * that and one case in brackets. A title that only begins alike is another scenario's test. The
+ * exact match wins, since a scenario's own title may end in brackets.
  */
-function redCheck(files: VitestFile[] | null, scenarios: readonly string[], fixRound: boolean): GateCheck {
+function scenarioOf(test: VitestTest, scenarios: readonly string[]): string | undefined {
+  const exact = scenarios.find((title) => test.title === `Scenario: ${title}`);
+  return exact ?? scenarios.find((title) => test.title.startsWith(`Scenario: ${title}`) && CASE.test(test.title.slice(`Scenario: ${title}`.length)));
+}
+
+/** What the red check of a task is told beside its scenarios. */
+type RedOptions = {
+  fixRound: boolean;
+  mayPass: readonly Declaration[];
+  acceptedBefore: readonly AcceptedBefore[] | undefined;
+};
+
+/**
+ * The red check: the task's tests exist and fail while they run, and nothing else fails. A test that
+ * its author declared as passing already may pass, but one test of the task must fail, or there is
+ * nothing to build (fix-red-gate-built-scenarios); a task with no scenarios has no test to fail, so
+ * it passes and goes to its implementer. In its fix-round form a test of the task may pass
+ * or fail, and declarations mean nothing; no test may fail to load and every other test must still
+ * pass. In both forms a test of the task whose only failure is a timeout is refused: it says nothing
+ * about what the test checks (add-test-defect-route, decision 12).
+ */
+function redCheck(files: VitestFile[] | null, scenarios: readonly string[], { fixRound, mayPass, acceptedBefore }: RedOptions): GateCheck {
   const started = performance.now();
   if (files === null) {
     return { name: "red", passed: false, exitCode: null, durationMs: 0, output: "Vitest wrote no report; see the unit check's output.\n" };
   }
-  const isNew = (name: string) => namesScenario(name, scenarios);
-  const ran = files.flatMap((file) => file.tests.filter((test) => test.status !== "skipped"));
-  const missing = scenarios.filter((title) => !ran.some((test) => test.name.includes(`Scenario: ${title}`)));
-  const passedNew: GateTest[] = fixRound ? [] : files.flatMap((file) =>
-    file.tests.filter((test) => test.status === "passed" && isNew(test.name)).map((test) => ({ file: file.file, name: test.name, problem: "passed" as const })),
-  );
-  const timedOut = files.flatMap((file) => file.tests.filter((test) => test.timedOut === true && isNew(test.name)).map((test) => ({ file: file.file, name: test.name, failure: test.failure ?? "" })));
-  const timeouts: GateTest[] = timedOut.map(({ file, name }) => ({ file, name, problem: "timeout" }));
-  const tests = [...loadErrors(files), ...passedNew, ...timeouts, ...failedTests(files, (test) => isNew(test.name))];
+  const all = files.flatMap((file) => file.tests.map((test) => ({ file: file.file, test, scenario: scenarioOf(test, scenarios) })));
+  // The tests of the task, each with its scenario.
+  const own = all.flatMap(({ file, test, scenario }) => (scenario === undefined ? [] : [{ file, test, scenario }]));
+  const missing = scenarios.filter((title) => !own.some(({ test, scenario }) => scenario === title && test.status !== "skipped"));
+
+  const accepted: NonNullable<GateCheck["alreadyPassing"]> = [];
+  const undeclared: GateTest[] = [];
+  const refused: GateTest[] = [];
+  const passing = fixRound ? [] : own.filter(({ test }) => test.status === "passed");
+  for (const { file, test, scenario } of passing) {
+    const declaration = mayPass.find((entry) => entry.file === file && entry.scenario === scenario);
+    const problem: GateTest = { file, name: test.name, problem: "passed" };
+    if (declaration === undefined) undeclared.push(problem);
+    else if (acceptedBefore?.some((entry) => entry.file === file && entry.scenario === scenario && entry.name === test.name) === false) refused.push(problem);
+    else accepted.push({ file, name: test.name, scenario, reason: declaration.reason });
+  }
+  const unmatched = fixRound ? [] : mayPass.filter((entry) => !passing.some(({ file, scenario }) => entry.file === file && entry.scenario === scenario));
+
+  const timedOut = own.filter(({ test }) => test.timedOut === true);
+  const timeouts: GateTest[] = timedOut.map(({ file, test }) => ({ file, name: test.name, problem: "timeout" }));
+  const notLoaded = loadErrors(files);
+  const others = all.filter(({ test, scenario }) => test.status === "failed" && scenario === undefined);
+  const tests = [...notLoaded, ...undeclared, ...refused, ...timeouts, ...others.map(({ file, test }): GateTest => ({ file, name: test.name, problem: "failed" }))];
+  // A test that failed only by its timeout says nothing about the task, so it is no failure here.
+  // A task with no scenarios has no test of its own: that says nothing about whether it is built.
+  const nothingFails = !fixRound && scenarios.length > 0 && !own.some(({ test }) => test.status === "failed" && test.timedOut !== true);
 
   const lines: string[] = [];
+  const passesAlready = (test: GateTest) => `Passes already, but must fail until the task is built: ${test.file} > ${test.name}`;
   for (const title of missing) lines.push(`No test names the scenario: ${title}`);
   for (const file of files) if (file.loadError !== undefined) lines.push(`Failed to load: ${file.file}\n${file.loadError}`);
-  for (const test of passedNew) lines.push(`Passes already, but must fail until the task is built: ${test.file} > ${test.name}`);
-  for (const test of timedOut) lines.push(`Fails only by its timeout, and a timeout is not a failure of what the test checks: ${test.file} > ${test.name}\n${test.failure}`);
-  for (const file of files) {
-    for (const test of file.tests) {
-      if (test.status === "failed" && !isNew(test.name)) lines.push(`Fails, but is not a test of this task: ${file.file} > ${test.name}\n${test.failure ?? ""}`);
-    }
+  for (const test of undeclared) lines.push(passesAlready(test));
+  if (undeclared.length > 0) {
+    const returned = acceptedBefore === undefined ? "" : " Since this task came back, only a test accepted before then may be declared; any other must fail again.";
+    lines.push(`A test that rightly passes already must be declared in \`alreadyPassing\`, with its file, its scenario and a reason.${returned}`);
   }
-  const passed = missing.length === 0 && tests.length === 0;
+  // Not the hint above: its author did declare it, and would go round in circles.
+  for (const test of refused) lines.push(`${passesAlready(test)}\nIt was declared, but not accepted before the task came back, and must fail again.`);
+  for (const { file, test } of timedOut) lines.push(`Fails only by its timeout, and a timeout is not a failure of what the test checks: ${file} > ${test.name}\n${test.failure ?? ""}`);
+  for (const { file, test } of others) lines.push(`Fails, but is not a test of this task: ${file} > ${test.name}\n${test.failure ?? ""}`);
+  for (const entry of unmatched) lines.push(`Declared as passing already, but matches no passing test of this task: ${entry.file}, scenario: ${entry.scenario}`);
+  // Left out where something else explains why no test fails: it could be untrue there.
+  if (nothingFails && missing.length === 0 && notLoaded.length === 0 && timedOut.length === 0) lines.push("No test of this task fails, so there is nothing to build");
+  const passed = missing.length === 0 && tests.length === 0 && !nothingFails;
   if (passed && fixRound) lines.push(`In a fix round: every scenario of the task has a test that ran, every test file loads, and every other test passes.`);
+  else if (passed && scenarios.length === 0) lines.push("The task has no scenarios, so no test of it has to fail; every test file loads, and every test passes.");
+  else if (passed && accepted.length > 0) lines.push(`Every scenario of the task has a test. Those that pass already are declared (${String(accepted.length)}), the task's others fail while they run, and every other test passes.`);
   else if (passed) lines.push(`Every scenario of the task has a test, each fails while it runs, and every other test passes.`);
-  return { name: "red", passed, exitCode: null, durationMs: Math.round(performance.now() - started), output: `${lines.join("\n")}\n`, missing, tests };
+  return {
+    name: "red",
+    passed,
+    exitCode: null,
+    durationMs: Math.round(performance.now() - started),
+    output: `${lines.join("\n")}\n`,
+    missing,
+    tests,
+    ...(fixRound ? {} : { alreadyPassing: accepted }),
+  };
 }
 
 /**
@@ -133,15 +206,13 @@ function redCheck(files: VitestFile[] | null, scenarios: readonly string[], fixR
 const ERRORS_OUTSIDE_TESTS = /⎯ (?:Failed Suites \d+|Unhandled Errors) ⎯/;
 
 /**
- * The base gates' unit check: every test file loads, and no test fails except those whose own title
- * is exactly a tolerated scenario's. After a design flaw the branch can hold a task's tests without
+ * The base gates' unit check: every test file loads, and no test fails except those that belong
+ * to a tolerated scenario by the red check's rule (see `scenarioOf`). After a design flaw the branch can hold a task's tests without
  * its code. A failed run that no failed test explains is refused.
  */
 function baseUnitCheck(run: checks.UnitRun, files: VitestFile[] | null, scenarios: readonly string[]): GateCheck {
   if (files === null) return commandCheck("unit", run, false);
-  // Not the red check's `namesScenario`: an existing test's title may begin with a tolerated one.
-  const titles = new Set(scenarios.map((title) => `Scenario: ${title}`));
-  const mayFail = (test: VitestTest) => titles.has(test.title);
+  const mayFail = (test: VitestTest) => scenarioOf(test, scenarios) !== undefined;
   const tests = [...loadErrors(files), ...failedTests(files, mayFail)];
   const tolerated = failedTests(files, (test) => !mayFail(test));
   // Vitest exits with 1 when tests fail; any other code, or a signal, is not a test failure.
@@ -153,7 +224,10 @@ function baseUnitCheck(run: checks.UnitRun, files: VitestFile[] | null, scenario
   return { ...check, output: `${run.output}${lines.join("")}`, tests };
 }
 
-/** Replaces the secrets in every string of the result and cuts each output to 16 KB. */
+/** The most characters of a declared test's reason that the result keeps. */
+const REASON_LIMIT = 500;
+
+/** Replaces the secrets in every string of the result, and cuts each output to 16 KB and each reason to 500 characters. */
 function clean(result: GatesResult, secrets: readonly string[]): GatesResult {
   const hide = (text: string) => redact(text, secrets);
   return {
@@ -163,6 +237,17 @@ function clean(result: GatesResult, secrets: readonly string[]): GatesResult {
       ...(check.output === undefined ? {} : { output: boundOutput(hide(check.output)) }),
       ...(check.missing === undefined ? {} : { missing: check.missing.map(hide) }),
       ...(check.tests === undefined ? {} : { tests: check.tests.map((test) => ({ ...test, file: hide(test.file), name: hide(test.name) })) }),
+      ...(check.alreadyPassing === undefined
+        ? {}
+        : {
+            alreadyPassing: check.alreadyPassing.map((test) => ({
+              file: hide(test.file),
+              name: hide(test.name),
+              scenario: hide(test.scenario),
+              // Redacted first, so a cut can't leave part of a secret; by code points, so it never halves one.
+              reason: Array.from(hide(test.reason)).slice(0, REASON_LIMIT).join(""),
+            })),
+          }),
     })),
   };
 }
@@ -189,14 +274,16 @@ export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
   if (mode === "red") {
     // The unit run itself only has to produce a report: the red check judges its failures.
     results.push(commandCheck("unit", run, files !== null));
-    const red = redCheck(files, task.scenarios, options.fixRound === true);
-    // Built already: the red check refused only because the task's tests pass. It refuses for five
+    const red = redCheck(files, task.scenarios, { fixRound: options.fixRound === true, mayPass: options.mayPass ?? [], acceptedBefore: options.acceptedBefore });
+    // Built already: the red check refused only because the task's tests pass. It refuses for six
     // reasons: a scenario with no test, a file that does not load, a failing test outside the task,
-    // a test of the task that only timed out, or a passing test of the task. Its `tests` list the
-    // passing and the timed-out tests of the task but never the others that fail, which red wants, so "no test of the task fails" comes from the run's exit code.
-    // Once the red check refused, the run passed and no scenario misses a test, only the last
-    // reason is left. Some conditions below follow from others; each is kept, and marked, so the
-    // rule reads whole.
+    // a test of the task that only timed out, a passing test of the task that is not accepted, or no
+    // failing test of a task that has scenarios (one without passes, and stays red). Its `tests` list
+    // the problems, so neither the accepted tests nor the task's failing ones, which red wants: "no
+    // test of the task fails" comes from the run's exit code. Once the red check refused, the run
+    // passed and no scenario misses a test, only the last two reasons are left. With every test
+    // declared there is no listed problem at all, so an empty list is no objection. Some conditions
+    // below follow from others; each is kept, and marked, so the rule reads whole.
     const builtAlready =
       options.acceptBuilt === true &&
       // The caller asked for it: factory-build does, for a test author only.
@@ -210,8 +297,6 @@ export async function runGates(options: RunGatesOptions): Promise<GatesResult> {
       // No test of the whole run failed or failed to load, the task's own included.
       red.missing?.length === 0 &&
       // Every scenario of the task has a test that ran; the exit code says nothing about that.
-      (red.tests ?? []).length > 0 &&
-      // Redundant: follows from the refusal above with nothing missing.
       (red.tests ?? []).every((test) => test.problem === "passed");
     // Redundant: with exit code 0 no flag can be a failed test, a timeout or a load error.
     if (builtAlready) {

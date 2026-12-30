@@ -1,6 +1,6 @@
 # 0017 Review and fix rounds
 
-Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer; amended 2026-12-07 by add-qa-explorer, 2026-12-11 by add-acceptance-release, 2026-12-21 by add-test-defect-route and 2026-12-24 by upgrade-role-models)
+Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer; amended 2026-12-07 by add-qa-explorer, 2026-12-11 by add-acceptance-release, 2026-12-21 by add-test-defect-route, 2026-12-24 by upgrade-role-models and 2026-12-29 by fix-red-gate-built-scenarios)
 
 ## Context
 
@@ -83,3 +83,26 @@ Accepted risk: a classifier that believes wrong notes can have a right test weak
 ## Amendment 2026-12-24: the reviewer's model (upgrade-role-models)
 
 The reviewer runs `claude-opus-5-6` at `high` effort, as every role that writes or judges does (ADR 0021). Its budget goes from $1.50 to $3.00 a session, since the price per token doubles; its 25 turns stay. Its revision mode at acceptance runs at the same model and effort. The effort is one line in the role's YAML, like the limits (D9), and the question sessions' is in `factory/roles/overlays/question.yaml`.
+
+## Amendment 2026-12-29: a task may be partly built (fix-red-gate-built-scenarios)
+
+Until now the red gate, outside a fix round, allowed two kinds of task: one whose tests all fail, and one whose tests all pass because it is built already. A change that restyles or moves existing behaviour has tasks of a third kind, since OpenSpec carries a changed requirement's scenarios along, also those that stay true. `vocab` #69 escalated on such a task: its test author failed three attempts, although its tests were right. This replaces the rule that every test of a task must fail first. The fix-round form of the red gate stays as it is.
+
+- **The test author declares what passes already.** Its result lists each such test with its file, its scenario and a reason (`alreadyPassing`). The red gate accepts a passing test only with a declaration for its file and scenario, and only if at least one other test of the task fails while it runs, by more than a timeout. A passing test that is not declared still fails the gate. A task whose tests all pass still counts as built already, on the green gates. A task with source files but no scenarios has no test that could fail, so its red gate needs none and its implementer runs.
+- **After a return, only tests accepted before count.** A returned test author has seen the implementer's patch, and could weaken a test and then declare it. So a declared test may pass only if the task's red gate had accepted it before the implementer ran, by file, scenario and name. The name matters because one file can hold several cases of a scenario: an accepted desktop case must not cover a weakened phone case. An accepted test that is moved or renamed in a return is refused. As with a task built already, the limit does not hold when the implementer's patch was empty or the task finishes an interim form.
+- **A retried build role sees its earlier failures.** Every attempt starts from the same commit without the earlier attempts' files, so a cause fixed in one attempt can come back in the next, as it did on #69. Beside the last failure in full, the test author or implementer gets up to 3 earlier ones, each cut to 4 KB. A success or a return clears them, a `/resume` does not. `infra` failures, and `flaky` ones whose gates run again, are not among them. Escalations still quote only the last failure.
+- **Review checks the declared tests.** The input folder also holds `already-passing.json`: for each task, the tests its red gate accepted, with their reasons, from its last passed test author attempt outside a fix round. The reviewer checks that each one proves its scenario on the change as built, and reports one that does not as a `test` finding. The reasons are agent text, so they are untrusted.
+
+Rejected:
+
+- **Accept any passing test when another one fails.** A new test that asserts nothing passes too, and nobody would be told.
+- **Accept a passing test only in an unchanged file.** This refuses a test file that the task moves or extends, and a new test of behaviour that exists.
+- **Let the planner mark what is built, or put it into tasks of its own.** The planner runs no tests, so it would guess, and a wrong guess costs a re-plan. Tasks of their own would have source files that nobody needs to change.
+- **Rename the older test so that it names no scenario.** This costs the coverage of a scenario that stays true.
+
+Accepted risk: a test author can declare a weak test. At least one test of the task must still fail, the reason is recorded, and Review checks the test. The amendment of 2026-12-21 relies on corrected tests failing without the code; that now holds for all but the tests accepted before the return.
+
+Two more risks are accepted for returned tasks:
+
+- **A corrected test that rightly passes is refused.** A test of existing behaviour can fail at first only because its mock is wrong. Once corrected it passes, but it was never accepted before the return, so the gate refuses it, also after a `/resume`. The red gate before this amendment refused it too. Watch the real runs for it.
+- **A returned author drops a failing case.** If a scenario has an accepted passing test, the gate doesn't notice when another, failing case of it is deleted, skipped or renamed, as long as another scenario's test fails. Only Review could notice it.

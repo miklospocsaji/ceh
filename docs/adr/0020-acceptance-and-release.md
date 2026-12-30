@@ -47,6 +47,20 @@ Numbers in brackets are the decisions of the change's `design.md`.
 
     QA's `num_turns` above `maxTurns` is left for M4.5 (which did not take it up; it stays open).
 
+## Amendment, 29 December 2026 (fix-spec-length-at-release, decisions 5 to 7)
+
+`vocab` #69 failed its release on its archive commit: a MODIFIED requirement had 512 characters, and OpenSpec's strict check allows 500, but checks MODIFIED ones only in the main spec. The comment advised a push and `/resume`, which can't work once the change is archived: Review and QA read the active change folder.
+
+- **Archive checks the archived specs before it commits or pushes** (extends 8). It runs `openspec validate --specs --strict` with the factory's OpenSpec, on all specs and also for a follow-up pull request. A failure pushes nothing and escalates, naming each spec, requirement and length. The proposal is checked the same way in a temporary copy, so this should be rare.
+- **After the archive, a fix starts by dropping the archive commit** (extends 9). Merge's comments give the commands that reset the change branch to the accepted commit, for a fix or a conflict with the default branch. The new head is then reviewed, deployed to `test`, tested and accepted again. If no commit has to change, such as after a flaky check, `/resume` alone goes on.
+- **A follow-up pull request is fixed on the default branch.** The owner closes it and replies `/resume`, and Archive opens a new one from the new head. One merged by hand needs a `/resume` too.
+- **`/resume` is refused on a branch that was changed after its archive commit** and has no active change folder. The reply gives the same commands.
+
+Rejected:
+- **Reverting the archive commit in Adopt.** A fix on top of it may have changed the main specs or the archived copy, and the revert would conflict or lose it.
+- **Letting Review and QA read the archived folder.** It touches every reader of the change folder, and Archive would have nothing left to archive.
+- **Replacing the archive commit by hand,** as was done for #69. It skips Review and QA.
+
 ## Alternatives
 
 - **A deploy job in `vocab`'s CI** (against 1). It needs an OIDC role in `vocab`'s account, and it would run agent-written synth code holding deploy credentials, which ADR 0018 forbids.

@@ -9,8 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 import { archive } from "../src/archive.ts";
 import { MERGE_WAIT_LIMIT_MS, merge, type MergeContext } from "../src/merge.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
-import { changeIdOf, pushChange, TARGET, useDeployFixture } from "./deploy-fixture.ts";
-import { acceptedWorkItem, current, freshClone, remoteHead } from "./release-fixture.ts";
+import { acquireTestState } from "../src/acquire-test.ts";
+import { adopt } from "../src/intake.ts";
+import { changeIdOf, pushChange, pushDefault, TARGET, useDeployFixture } from "./deploy-fixture.ts";
+import { acceptedWorkItem, current, freshClone, overlongOnceArchived, OVERLONG_REQUIREMENT, remoteHead } from "./release-fixture.ts";
 import { BOT, git } from "./work-item-fixture.ts";
 
 const f = useDeployFixture("merge");
@@ -29,14 +31,19 @@ const commentsOn = (issueNumber: number) => f.forge.comments.filter((comment) =>
 const check = (state: CommitCheck["state"]): CommitCheck => ({ name: "check", source: "check-run", state, url: RUN_URL });
 
 /** #40 accepted and archived: returns the archive commit and its time. */
-async function archived(): Promise<{ pr: number; commit: string; at: number }> {
-  const { workItem, pr } = await acceptedWorkItem(f, 40);
+async function archived(): Promise<{ pr: number; commit: string; at: number; accepted: string }> {
+  const { workItem, pr, head: accepted } = await acceptedWorkItem(f, 40);
   const transition = await archive(handlerContext(), workItem);
   if (transition.kind !== "advance") throw new Error(`archive did not advance: ${JSON.stringify(transition)}`);
   const commit = remoteHead(f, CHANGE);
   const at = Number(git(f.remote, "log", "-1", "--format=%ct", commit)) * 1000;
-  return { pr, commit, at };
+  return { pr, commit, at, accepted };
 }
+
+/** The commands that reset the change branch, as a comment gives them. */
+const resetLines = (accepted: string, head: string, fix: string) =>
+  ["```", `git fetch origin && git switch -C ${CHANGE} ${accepted}`, fix, `git push --force-with-lease=${CHANGE}:${head} origin ${CHANGE}`, "```"].join("\n");
+const FIX = "# make the fix and commit it";
 
 describe("merge (task 6.2)", { timeout: 60_000 }, () => {
   it("Scenario: Merge waits for the target's checks", async () => {
@@ -98,6 +105,44 @@ describe("merge (task 6.2)", { timeout: 60_000 }, () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]).toContain("`check`");
     expect(comments[0]).toContain(RUN_URL);
+  });
+
+  it("Scenario: Failed check names both ways on", async () => {
+    const { commit, at, accepted } = await archived();
+    f.forge.setChecks(commit, [check("failure")]);
+
+    await merge(context(at + 60_000), await current(f, 40));
+
+    const [comment] = commentsOn(40);
+    expect(comment).toMatch(/run the check again on GitHub.*once it has succeeded, reply `\/resume`/);
+    expect(comment).toContain(resetLines(accepted, commit, FIX));
+    expect(comment).toMatch(/merge the pull request by hand/);
+  });
+
+  it("Scenario: Push on the archive commit gets the reset commands", async () => {
+    const { at, accepted } = await archived();
+    const pushed = pushChange(f, 40, "app/domain/src/late.ts", "export const late = true;\n");
+
+    await merge(context(at + 60_000), await current(f, 40));
+
+    const [comment] = commentsOn(40);
+    expect(comment).toContain(resetLines(accepted, pushed, FIX));
+    expect(comment).not.toMatch(/`\/resume`, which reviews the new head/);
+    // `/resume` comes only after the commands.
+    expect(comment?.indexOf("/resume")).toBeGreaterThan(comment?.indexOf("git push") ?? Infinity);
+  });
+
+  it("Scenario: Refused merge gets the reset commands", async () => {
+    const { commit, at, accepted } = await archived();
+    f.forge.setChecks(commit, [check("success")]);
+    vi.spyOn(f.forge, "mergePullRequest").mockRejectedValueOnce(new ForgeError("Pull Request is not mergeable", "failed", 405));
+
+    await merge(context(at + 60_000), await current(f, 40));
+
+    const [comment] = commentsOn(40);
+    expect(comment).toContain("Pull Request is not mergeable");
+    expect(comment).toMatch(/nothing on the branch has to change.*`\/resume`/);
+    expect(comment).toContain(resetLines(accepted, commit, `git merge origin/${TARGET.defaultBranch} # resolve the conflict and commit`));
   });
 
   it("Scenario: Owner push after the archive escalates", async () => {
@@ -180,6 +225,44 @@ describe("a merge by hand's follow-up (task 6.3)", { timeout: 60_000 }, () => {
     // Repeated, Merge finds the follow-up merged and goes on.
     expect(await merge(context(at + 120_000), await current(f, 40))).toMatchObject({ kind: "merged" });
     expect(f.forge.merges).toHaveLength(2);
+  });
+
+  it("Scenario: Follow-up archive that fails the strict check opens no pull request", async () => {
+    const { workItem, pr } = await acceptedWorkItem(f, 40, { files: overlongOnceArchived(CHANGE) });
+    await f.forge.mergeByHand(pr);
+
+    expect(await archive(handlerContext(), workItem)).toMatchObject({ kind: "escalate" });
+
+    expect(await f.forge.branchExists(FOLLOW_UP)).toBe(false);
+    expect(followUps()).toEqual([]);
+    expect(await current(f, 40)).toMatchObject({ state: "escalated", stoppedIn: "releasing" });
+    expect(commentsOn(40)[0]).toContain(`"${OVERLONG_REQUIREMENT}" has 512 characters`);
+  });
+
+  it("Scenario: Stopped follow-up is fixed on the default branch", async () => {
+    const { workItem, pr } = await acceptedWorkItem(f, 40);
+    await f.forge.mergeByHand(pr);
+    await archive(handlerContext(), workItem);
+    const stopped = followUps()[0]?.number ?? 0;
+    f.forge.setChecks(remoteHead(f, FOLLOW_UP), [check("failure")]);
+    expect(await merge(context(), await current(f, 40))).toMatchObject({ kind: "escalate" });
+
+    const [comment] = commentsOn(40);
+    expect(comment).toContain(`fix it on \`${TARGET.defaultBranch}\`, close pull request #${String(stopped)} without merging it, then reply \`/resume\``);
+    expect(comment).not.toContain("git switch");
+
+    const fixed = pushDefault(f, "app/domain/src/fix.ts", "export const fixed = true;\n");
+    f.forge.closePullRequest(stopped);
+    const executionArn = "arn:aws:states:eu-central-1:123456789012:execution:factory-work-item:issue-40-resume-77";
+    expect(await adopt({ db: f.db.pool, forge: f.forge, target: TARGET }, { issueNumber: 40, executionArn })).toMatchObject({ entry: "release" });
+    await acquireTestState({ db: f.db.pool, forge: f.forge, target: TARGET, taskTokens: f.tokens }, await current(f, 40), "release-token");
+    expect(await archive(handlerContext(), await current(f, 40))).toMatchObject({ kind: "advance" });
+
+    expect(followUps()).toHaveLength(2);
+    const again = remoteHead(f, FOLLOW_UP);
+    expect(git(f.remote, "rev-parse", `${again}^`)).toBe(fixed);
+    f.forge.setChecks(again, [check("success")]);
+    expect(await merge(context(), await current(f, 40))).toMatchObject({ kind: "merged" });
   });
 
   it("Scenario: Change archived by hand needs no follow-up", async () => {

@@ -51,7 +51,7 @@ const implementer = await loadRole("implementer", VOCAB);
 const testAuthor = await loadRole("test-author", VOCAB);
 const IMPLEMENTER_PATHS = writableFor(implementer, CHANGE_ID);
 const IMPLEMENTED: ImplementationResult = { summary: "Counted the words.", notes: "" };
-const TESTED: TestResult = { tests: [{ file: TEST, scenario: "Words are counted" }], stubs: [STUB], notes: "" };
+const TESTED: TestResult = { tests: [{ file: TEST, scenario: "Words are counted" }], stubs: [STUB], alreadyPassing: [], notes: "" };
 
 const recorder: Recorder = { record: () => Promise.resolve() };
 

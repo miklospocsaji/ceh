@@ -78,6 +78,14 @@ describe("GatesResult", () => {
     expect(GatesResult.safeParse({ ...valid, checks: [{ ...check("red"), tests }] }).success).toBe(true);
   });
 
+  it("lists the tests a red check accepted as passing already, and reads a stored result without them", () => {
+    const test = { file: "a.test.ts", name: "auth Scenario: Sign out", scenario: "Sign out", reason: "It is built." };
+    const at = (alreadyPassing: object[]) => ({ ...valid, checks: [{ ...check("red"), alreadyPassing }] });
+    expect(GatesResult.parse(at([test]))).toEqual(at([test]));
+    for (const key of Object.keys(test)) expect(GatesResult.safeParse(at([without(test, key)])).success, key).toBe(false);
+    expect(GatesResult.parse(valid).checks.at(-1)).not.toHaveProperty("alreadyPassing");
+  });
+
   it("rejects an unknown mode or test problem", () => {
     expect(GatesResult.safeParse({ ...valid, mode: "blue" }).success).toBe(false);
     const tests = [{ file: "a.test.ts", name: "x", problem: "slow" }];

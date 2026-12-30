@@ -12,7 +12,9 @@
  * 4. `openspec archive <change-id> --yes` with `TZ=UTC` (the folder's date is the archive's UTC
  *    date), `NO_COLOR=1`, `OPENSPEC_TELEMETRY=0` and stdin closed. A non-zero exit changes nothing
  *    and escalates, quoting the end of its error output.
- * 5. Commit `chore(<change-id>): archive the change` as the bot and push it, never forced.
+ * 5. OpenSpec's strict check on all archived specs (fix-spec-length-at-release, decision 5), which the
+ *    target's own check would otherwise fail after the push. A failure escalates, naming each problem.
+ * 6. Commit `chore(<change-id>): archive the change` as the bot and push it, never forced.
  *
  * Every escalation pushes nothing and frees `test`.
  *
@@ -21,14 +23,15 @@
  * the archive commit, force-pushed, and a pull request "Archive `<change-id>`" with `Refs #<n>`; an
  * open or merged follow-up is reused, and a default branch with no active folder needs none.
  */
-import { spawn } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { WorkItemRow } from "@ceh/factory-ledger";
 import { NotApplicable, type TaskTokens } from "./approval.ts";
+import { openspecArchive, renderSpecProblems, specProblems } from "./archived-specs.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
+import { exec, outputEnd } from "./exec.ts";
 import { FACTORY_GIT_IDENTITY, type GitIdentity } from "./git.ts";
 import type { HandlerContext, Transition } from "./handler.ts";
 import { approvedHead, requireHolder } from "./prepare-test.ts";
@@ -37,11 +40,7 @@ import { recordReleaseStep } from "./release-step.ts";
 
 export const RELEASING = "releasing";
 
-/** The factory's pinned OpenSpec, never one from the target's worktree. */
-const OPENSPEC = resolve(import.meta.dirname, "../../../node_modules/.bin/openspec");
 const OPENSPEC_PACKAGE = resolve(import.meta.dirname, "../../../node_modules/@fission-ai/openspec/package.json");
-/** How much of OpenSpec's error output an escalation quotes: its end. */
-const OUTPUT_LIMIT = 4 * 1024;
 
 export interface ArchiveContext extends HandlerContext {
   store: ArtifactStore;
@@ -163,14 +162,25 @@ export async function archiveIn(ctx: Pick<ArchiveContext, "committer" | "openspe
       body: `The target's \`package.json\` pins \`@fission-ai/openspec\` ${theirs}, and the factory archives with ${ours}. An archive by another version may merge the deltas differently, so pin the same version in both.`,
     };
   }
-  const result = await exec(ctx.openspec ?? OPENSPEC, ["archive", item.changeId, "--yes"], worktree, { TZ: "UTC", NO_COLOR: "1", OPENSPEC_TELEMETRY: "0" }, false);
-  if (result.code !== 0) {
+  const undo = async () => {
     await git(worktree, "reset", "--quiet", "--hard");
     await git(worktree, "clean", "--quiet", "-fd");
-    const output = tail(result.stderr.trim() === "" ? result.stdout : result.stderr);
+  };
+  const result = await openspecArchive(worktree, item.changeId, ctx.openspec);
+  if (result.code !== 0) {
+    await undo();
     return {
       reason: `openspec archive exited ${String(result.code)}`,
-      body: [`OpenSpec refused to archive it (\`openspec archive ${item.changeId} --yes\` exited ${String(result.code)}), and changed nothing. The end of its output:`, fence(output)].join("\n\n"),
+      body: [`OpenSpec refused to archive it (\`openspec archive ${item.changeId} --yes\` exited ${String(result.code)}), and changed nothing. The end of its output:`, fence(outputEnd(result))].join("\n\n"),
+    };
+  }
+  // Every spec counts, not only the change's: the target's own check would fail on each.
+  const problems = await specProblems(worktree, ctx.openspec);
+  if (problems.length > 0) {
+    await undo();
+    return {
+      reason: "the archived specs fail OpenSpec's strict check",
+      body: ["Once it is archived, the specs fail OpenSpec's strict check (`openspec validate --specs --strict`):", renderSpecProblems(problems)].join("\n\n"),
     };
   }
   const identity = ctx.committer ?? FACTORY_GIT_IDENTITY;
@@ -234,31 +244,4 @@ async function readIfExists(path: string): Promise<string | undefined> {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
   }
-}
-
-function tail(output: string): string {
-  return output.length <= OUTPUT_LIMIT ? output : output.slice(-OUTPUT_LIMIT);
-}
-
-interface Exec {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-/** Runs a program with stdin closed; rejects on a non-zero exit unless `check` is false. */
-function exec(program: string, args: string[], cwd: string, env: Record<string, string> = {}, check = true): Promise<Exec> {
-  return new Promise((done, failed) => {
-    const child = spawn(program, args, { cwd, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-    child.on("error", failed);
-    child.on("close", (code) => {
-      const result = { code: code ?? 1, stdout, stderr };
-      if (check && result.code !== 0) failed(new Error(`${program} ${args.join(" ")} exited ${String(result.code)}: ${stderr.trim()}`));
-      else done(result);
-    });
-  });
 }

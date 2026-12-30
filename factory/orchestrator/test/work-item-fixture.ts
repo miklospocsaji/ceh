@@ -22,6 +22,7 @@ import { FsStore } from "../../worker/src/store.ts";
 import { DESIGN_CHECK_ROLE, type ArtifactStore } from "../src/build-io.ts";
 import { CHANGE_FILES, createFakeRoleRunner, validResult, type FakeStep } from "./fake-role-runner.ts";
 import { testTarget } from "@ceh/factory-target/testing";
+import { mainSpec, requirement } from "./spec-text.ts";
 
 const TARGET = testTarget();
 
@@ -100,7 +101,7 @@ export function useWorkItemFixture(label: string): Fixture {
     git(f.root, "clone", f.remote, seed);
     write(seed, "README.md", "# vocab\n");
     write(seed, "openspec/config.yaml", "schema: spec-driven\n");
-    write(seed, "openspec/specs/vocab-import/spec.md", "# vocab-import\n\n## Purpose\nImporting Kindle lookups.\n\n## Requirements\n");
+    write(seed, "openspec/specs/vocab-import/spec.md", mainSpec("vocab-import", [requirement("Imports are listed")]));
     git(seed, "add", "-A");
     git(seed, "commit", "-m", "initial");
     git(seed, "push", "origin", "master");

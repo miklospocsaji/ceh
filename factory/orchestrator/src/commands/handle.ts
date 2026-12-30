@@ -33,6 +33,8 @@
  * A `/resume` with no text of a work item escalated after a `changes-requested` review is refused:
  * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer). So is one
  * of a work item escalated on a QA run's report (add-qa-explorer, `qaEscalation`).
+ * So is one of a work item stopped in `releasing` whose unmerged branch was changed after its archive
+ * commit: the reply gives the commands that reset it (fix-spec-length-at-release, decision 7).
  * An unknown verb is `unknown` in every state. `/resume` is "running" while DescribeExecution says
  * so, whatever the state; a work item in a running state whose execution ended (stopped or failed
  * outside the factory) can be resumed. A local run's work item, with no execution, answers `/abort`
@@ -70,6 +72,7 @@ import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
 import { qaEscalation } from "../check-qa.ts";
 import { resumeTarget } from "../intake.ts";
+import type { ResetCommands } from "../reset-commands.ts";
 import { reviewEscalation } from "../review.ts";
 import { freeTestLocked, TEST_ENVIRONMENT, type FreeOutcome } from "../test-environment.ts";
 import { ABORT_ERROR, clusterOf, latestOpenTask, resumeExecutionName, type EcsTasks, type Executions } from "./executions.ts";
@@ -92,6 +95,7 @@ import {
   questionBusyReply,
   questionLimitReply,
   questionNeedsTextReply,
+  resumeArchivedBranchReply,
   resumeClosedIssueReply,
   resumeFailedReply,
   releasingReply,
@@ -139,6 +143,12 @@ export interface CommandContext extends HandlerContext {
   env?: Record<string, string | undefined>;
   /** Step Functions' SendTaskSuccess, for handing a freed `test` to the next in its queue; absent in a local run. */
   taskTokens?: TaskTokens;
+  /**
+   * Whether the change branch was changed after its archive commit, with what resets it
+   * (fix-spec-length-at-release, decision 7). It needs a clone, so it is asked only for a `/resume` of
+   * a work item stopped in `releasing` whose pull request is not merged. Absent in a local run.
+   */
+  changedAfterArchive?: (workItem: WorkItemRow) => Promise<ResetCommands | undefined>;
 }
 
 /** A comment the task must not act on; the worker exits 2. */
@@ -459,7 +469,11 @@ async function decideResume(ctx: CommandContext, command: Command, workItem: Wor
   if (command.text === "" && (await reviewEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
   if (command.text === "" && (await qaEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command, "qa") };
   // Before the start: the new execution's Adopt changes what this reads.
-  const { uncheckedDesign } = await resumeTarget(ctx, workItem);
+  const { uncheckedDesign, source } = await resumeTarget(ctx, workItem);
+  if (source === "releasing" && ctx.changedAfterArchive !== undefined && (await ctx.forge.findMergedPullRequest(workItem.branch)) === undefined) {
+    const changed = await ctx.changedAfterArchive(workItem);
+    if (changed !== undefined) return { outcome: "refused", reply: resumeArchivedBranchReply(command, workItem, changed) };
+  }
   const design = uncheckedDesign ? ((await pendingDesignFlaw(ctx.db, workItem.id)) === undefined ? "unchecked" : "flawed") : undefined;
   try {
     await executions.start(resumeExecutionName(workItem.issueNumber, recorded.githubCommentId), JSON.stringify({ issueNumber: workItem.issueNumber, resume: true }));

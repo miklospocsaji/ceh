@@ -10,6 +10,7 @@ import type { WorkItemRow } from "@ceh/factory-ledger";
 import { NotApplicable } from "./approval.ts";
 import { git, isArchiveCommit } from "./archive.ts";
 import type { HandlerContext } from "./handler.ts";
+import type { ResetCommands } from "./reset-commands.ts";
 
 /** The branch a release's follow-up pull request archives a hand-merged change on (decision 18). */
 export const ARCHIVE_BRANCH_PREFIX = "archive-";
@@ -63,4 +64,23 @@ export async function ownerPushedAfterAcceptance(
   if (pr.headSha === accepted) return false;
   await git(ctx.repo, "fetch", "--quiet", "origin", `+refs/heads/${item.branch}:refs/remotes/origin/${item.branch}`);
   return !(accepted !== undefined && (await isArchiveCommit(ctx.repo, pr.headSha, item.changeId, accepted)));
+}
+
+/**
+ * Whether the change branch was changed after its archive commit (fix-spec-length-at-release,
+ * decision 7): its pull request is open, its head is neither the accepted commit nor that commit's
+ * archive commit, and the head no longer holds the active change folder. Review and QA read that
+ * folder, so such a head can't go on. Returns what the commands that reset the branch need.
+ */
+export async function changedAfterArchive(
+  ctx: Pick<HandlerContext, "db" | "forge" | "target"> & { store: ArtifactStore; repo: string },
+  item: WorkItemRow,
+): Promise<ResetCommands | undefined> {
+  if (!(await ownerPushedAfterAcceptance(ctx, item))) return undefined;
+  const accepted = await approvedHead(ctx, item);
+  if (accepted === undefined) return undefined;
+  // `ownerPushedAfterAcceptance` fetched the branch.
+  const head = await git(ctx.repo, "rev-parse", `refs/remotes/origin/${item.branch}`);
+  const active = (await git(ctx.repo, "ls-tree", "-d", "--name-only", head, `openspec/changes/${item.changeId}`)) !== "";
+  return active ? undefined : { branch: item.branch, accepted, head };
 }

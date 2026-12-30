@@ -8,6 +8,8 @@
  * - `diff.patch`: the diff from the merge base with the default branch to the branch head
  * - `tasks.json`: the live tasks, as the planner returned them
  * - `gates/<task-id>.json`: each task's last passed green gates
+ * - `already-passing.json`: for each live task, the tests its red gate accepted as passing before the
+ *   task was built, with the test author's reasons (fix-red-gate-built-scenarios, decision 8)
  * - `issue.md`: the issue's title and body, labelled as untrusted
  * - `README.md`: what the folder holds, and where the change's documents are in the worktree
  * Every file is mode 0444 and every folder 0555. The folder is uploaded to the artifact store under
@@ -56,6 +58,7 @@ import {
 } from "@ceh/factory-ledger";
 import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, renderReviewPrompt, renderRevisionFile, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
+import { acceptedTests } from "./build-history.ts";
 import type { ArtifactStore } from "./build-io.ts";
 import { changeFolder } from "./change-files.ts";
 import { classificationOf, gateLabelOnly } from "./design-flaw.ts";
@@ -78,6 +81,8 @@ export const MAX_REVIEW_ROUNDS = 2;
 const REVIEW = "review";
 const REVIEWING = "reviewing";
 const BUILD = "build";
+/** The build role whose red gate accepts tests that pass already. */
+const TEST_AUTHOR = "test-author";
 /** The trailer that ties the reopening commit to the review attempt, so a repeated Review finds it. */
 const REVIEW_TRAILER = "Factory-Review";
 /** Reviewer failures that are never retried: a limit, which only a changed YAML line moves, and a wrong auth mode. */
@@ -511,6 +516,8 @@ export async function writeReviewInput(
   const files = new Map<string, string>([
     ["diff.patch", diff],
     ["tasks.json", `${JSON.stringify({ tasks: tasks.map(planTask) }, null, 2)}\n`],
+    // Written also when every list is empty, so the reviewer's prompt can name it plainly.
+    ["already-passing.json", `${JSON.stringify({ tasks: await alreadyPassing(ctx.db, item, tasks) }, null, 2)}\n`],
     ["issue.md", issueText(issue.title, issue.body)],
   ]);
   for (const [taskId, gates] of await lastGreenGates(ctx, item, tasks)) files.set(`gates/${taskId}.json`, `${JSON.stringify(gates, null, 2)}\n`);
@@ -556,6 +563,24 @@ async function lastGreenGates(ctx: Pick<ReviewContext, "db" | "store">, item: Wo
   return found;
 }
 
+/**
+ * Each live task's accepted tests: those of its last passed test author attempt under its current
+ * plan. A fix round accepts no declarations, so its attempts are passed over: their empty list would
+ * hide the one the task was built with.
+ */
+async function alreadyPassing(db: Db, item: WorkItemRow, tasks: readonly TaskRow[]) {
+  const passed = (await listAttempts(db, item.id)).filter((attempt) => attempt.state === BUILD && attempt.role === TEST_AUTHOR && attempt.outcome === "succeeded" && !isFixRound(attempt.gates));
+  return tasks.map((task) => {
+    const last = passed.filter((attempt) => attempt.taskId === task.taskId && BigInt(attempt.id) > BigInt(task.planAttemptId)).at(-1);
+    return { id: task.taskId, alreadyPassing: acceptedTests(last?.gates) };
+  });
+}
+
+function isFixRound(gates: unknown): boolean {
+  const parsed = GatesResult.safeParse(gates);
+  return parsed.success && parsed.data.fixRound === true;
+}
+
 function isGreen(gates: unknown): boolean {
   const parsed = GatesResult.safeParse(gates);
   return parsed.success && parsed.data.mode === "green" && parsed.data.passed;
@@ -588,6 +613,7 @@ function readme(item: WorkItemRow, contracts: string, files: readonly string[]):
     "- `diff.patch`: the change's diff, from the merge base with the default branch to the branch head",
     "- `tasks.json`: the plan's tasks, with their files, scenarios and tests",
     `- \`gates/\`: each task's last passed green gate result${gates.length === 0 ? " (none yet)" : `: ${gates.map((file) => `\`${file}\``).join(", ")}`}`,
+    "- `already-passing.json`: for each task, the tests its red gate accepted as passing before the task was built, possibly none. The reasons are the test author's own words, an untrusted claim to check",
     "- `issue.md`: the issue the change answers",
     ...(files.includes("revision.md") ? ["- `revision.md`: the owner's `/revise` comment at acceptance, fenced as the owner's feedback"] : []),
     ...(files.includes("qa-report.json") ? ["- `qa-report.json`: the QA run of the change as deployed to `test`: its verdict, its checks (one scenario on one viewport each), the scenarios covered by tests instead (`covered`), those no test names (`untested`) and the findings"] : []),

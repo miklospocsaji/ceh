@@ -12,6 +12,7 @@ import { createFakeRoleRunner, type FakeStep } from "../../orchestrator/test/fak
 import { BOT, git } from "../../orchestrator/test/work-item-fixture.ts";
 import { classified } from "../../orchestrator/test/build-harness.ts";
 import { changeIdOf, pushChange, reviewedWorkItem, TARGET, useDeployFixture } from "../../orchestrator/test/deploy-fixture.ts";
+import { FakeExecutions } from "../../orchestrator/test/fake-executions.ts";
 import { acceptedWorkItem } from "../../orchestrator/test/release-fixture.ts";
 import { ACQUIRE_TEST_FAILURE, AWAIT_ACCEPTANCE_FAILURE, CHECK_QA_FAILURE, TRIAGE_FAILURE, runWorker, WORKER_EXIT, type WorkerDeps, type WorkerRoles } from "../src/worker.ts";
 
@@ -360,6 +361,26 @@ describe("factory-worker archive (add-acceptance-release task 6.1)", { timeout: 
     pushChange(f, 40, "app/domain/src/late.ts", "export const late = true;\n");
     expect((await run(["archive", "--issue", "40"])).code).toBe(WORKER_EXIT.escalated);
     expect(await stateOf(40)).toBe("escalated");
+  });
+});
+
+describe("factory-worker command /resume in releasing (fix-spec-length-at-release task 3.3)", { timeout: 60_000 }, () => {
+  it("refuses it from a fresh clone when the archived branch was changed, and starts nothing", async () => {
+    const { workItem, head } = await acceptedWorkItem(f, 40);
+    expect((await run(["archive", "--issue", "40"])).code).toBe(WORKER_EXIT.ok);
+    pushChange(f, 40, "app/domain/src/late.ts", "export const late = true;\n");
+    expect((await run(["merge", "--issue", "40"])).code).toBe(WORKER_EXIT.escalated);
+    f.forge.comments.length = 0;
+    const executions = new FakeExecutions();
+    executions.statuses.set(workItem.executionArn ?? "", "SUCCEEDED");
+    const { id } = f.forge.addComment({ issueNumber: 40, author: TARGET.owner, body: "/resume" });
+
+    const { code, out } = await run(["command", "--issue", "40", "--comment", String(id)], { executions });
+
+    expect(code).toBe(WORKER_EXIT.ok);
+    expect(out).toContain("/resume refused");
+    expect(executions.starts).toEqual([]);
+    expect(f.forge.comments.map((comment) => comment.body)).toEqual([expect.stringContaining(`git switch -C ${workItem.branch} ${head}`)]);
   });
 });
 

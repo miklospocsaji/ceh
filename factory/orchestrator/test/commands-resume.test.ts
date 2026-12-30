@@ -138,6 +138,34 @@ async function buildingTask12(workItem: WorkItemRow): Promise<string> {
   return attempt.id;
 }
 
+describe("/resume of a release stopped after its archive (fix-spec-length-at-release)", () => {
+  const CHANGED = { branch: CHANGE_ID, accepted: "a".repeat(40), head: "b".repeat(40) };
+
+  it("Scenario: Resume of an archived and changed branch is refused", async () => {
+    await stoppedIn("escalated", "releasing");
+
+    const outcome = await command("/resume", ISSUE, { changedAfterArchive: () => Promise.resolve(CHANGED) });
+
+    expect(outcome.outcome).toBe("refused");
+    expect(executions.starts).toEqual([]);
+    expect(await current()).toMatchObject({ state: "escalated", stoppedIn: "releasing" });
+    const [reply] = replies();
+    expect(reply).toContain(`git switch -C ${CHANGE_ID} ${CHANGED.accepted}`);
+    expect(reply).toContain(`git push --force-with-lease=${CHANGE_ID}:${CHANGED.head} origin ${CHANGE_ID}`);
+  });
+
+  it("starts an execution when the branch can go on, and asks only for a work item stopped in releasing", async () => {
+    const asked = vi.fn(() => Promise.resolve(undefined));
+    await stoppedIn("escalated", "releasing");
+    expect((await command("/resume", ISSUE, { changedAfterArchive: asked })).outcome).toBe("applied");
+    expect(asked).toHaveBeenCalledTimes(1);
+
+    await db.pool.query("UPDATE work_items SET stopped_in = 'build'");
+    expect((await command("/resume", ISSUE, { changedAfterArchive: asked })).outcome).toBe("applied");
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("/abort", () => {
   it("Scenario: Abort during the build stops the execution", async () => {
     const workItem = await workItemIn("build");

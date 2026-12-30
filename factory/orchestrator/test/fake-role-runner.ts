@@ -110,7 +110,7 @@ export const CHANGE_FILES = {
   metadata: "schema: spec-driven\ncreated: 2026-11-01\nx-complexity: small\n",
   spec: [
     "## Purpose",
-    "Importing Kindle lookups.",
+    "Importing Kindle lookups, so that the owner can practise them in the app.",
     "",
     "## ADDED Requirements",
     "",
@@ -125,7 +125,7 @@ export const CHANGE_FILES = {
   /** A requirement without a scenario, which strict validation rejects. */
   specWithoutScenario: [
     "## Purpose",
-    "Importing Kindle lookups.",
+    "Importing Kindle lookups, so that the owner can practise them in the app.",
     "",
     "## ADDED Requirements",
     "",

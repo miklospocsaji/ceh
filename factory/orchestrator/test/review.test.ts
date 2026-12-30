@@ -67,7 +67,7 @@ describe("review", { timeout: 120_000 }, () => {
     expect(calls[0]?.item.inputDir).toBe(inputDir);
     expect(calls[0]?.item.prompt).toContain(inputDir);
     expect(calls[0]?.item.prompt).toContain(remoteHead(f));
-    expect(during).toEqual({ dir: inputDir, files: ["README.md", "diff.patch", "gates", "issue.md", "tasks.json"], mode: 0o555 });
+    expect(during).toEqual({ dir: inputDir, files: ["README.md", "already-passing.json", "diff.patch", "gates", "issue.md", "tasks.json"], mode: 0o555 });
     // The artifact store holds the input folder and the review; the local folder is gone.
     const store = builds.store();
     expect(await store.exists(`work-items/${CHANGE_ID}/review/1/input/diff.patch`)).toBe(true);

@@ -11,6 +11,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { worktreePath } from "../src/git.ts";
 import { intake } from "../src/intake.ts";
 import { MAX_PROPOSAL_ATTEMPTS, proposal, type ProposalContext } from "../src/proposal.ts";
+import { delta, mainSpec, requirement, requirementText } from "./spec-text.ts";
 import { CHANGE_FILES, createFakeRoleRunner, validResult, type FakeStep } from "./fake-role-runner.ts";
 import { listTargets, loadTarget } from "@ceh/factory-target";
 import { testTarget } from "@ceh/factory-target/testing";
@@ -94,7 +95,7 @@ beforeEach(() => {
   git(root, "clone", remote, seed);
   write(seed, "README.md", "# vocab\n");
   write(seed, "openspec/config.yaml", "schema: spec-driven\n");
-  write(seed, "openspec/specs/vocab-import/spec.md", "# vocab-import\n\n## Purpose\nImporting Kindle lookups.\n\n## Requirements\n");
+  write(seed, "openspec/specs/vocab-import/spec.md", "# vocab-import\n\n## Purpose\nImporting Kindle lookups, so that the owner can practise them in the app.\n\n## Requirements\n");
   git(seed, "add", "-A");
   git(seed, "commit", "-m", "initial");
   git(seed, "push", "origin", "master");
@@ -186,6 +187,87 @@ describe("proposal", () => {
     expect(calls[1]?.evidence?.reason).toBe("invalid-result");
     expect(calls[1]?.evidence?.evidence).toContain("`practice`");
     expect(calls[1]?.evidence?.evidence).toContain("delta spec for `vocab-import`");
+  });
+
+  describe("the archived check (fix-spec-length-at-release)", () => {
+    const NAME = "Web app lists and creates trajectories";
+    const TRAJECTORIES = { ...validResult(CHANGE_ID), capabilities: ["trajectories"] };
+
+    /** Specs pushed to master before Intake branches from it. */
+    function seedSpecs(specs: Record<string, string>): void {
+      const seed = join(root, "seed");
+      for (const [capability, content] of Object.entries(specs)) write(seed, `openspec/specs/${capability}/spec.md`, content);
+      git(seed, "add", "-A");
+      git(seed, "commit", "-m", "specs");
+      git(seed, "push", "origin", "master");
+    }
+
+    const step = (spec: string): FakeStep => ({
+      files: { "proposal.md": CHANGE_FILES.proposal, ".openspec.yaml": CHANGE_FILES.metadata, "specs/trajectories/spec.md": spec },
+      result: TRAJECTORIES,
+    });
+
+    it("Scenario: Overlong modified requirement is retried", async () => {
+      seedSpecs({ trajectories: mainSpec("trajectories", [requirement(NAME, requirementText(408))]) });
+      const workItem = await workItemInProposal();
+      const branchHead = remoteHead(CHANGE_ID);
+      // The fake runner's own `openspec validate <id> --strict` passes on the first step, as the real one's did.
+      const { ctx, calls } = context([step(delta("MODIFIED", [requirement(NAME, requirementText(512))])), step(delta("MODIFIED", [requirement(NAME, requirementText(499))]))]);
+
+      expect(await proposal(ctx, workItem)).toMatchObject({ kind: "advance" });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.evidence?.reason).toBe("invalid-change");
+      for (const part of ["trajectories", NAME, "512", "500"]) expect(calls[1]?.evidence?.evidence).toContain(part);
+      expect(await listAttempts(db.pool, workItem.id)).toEqual([
+        expect.objectContaining({ n: 1, outcome: "failed", failureReason: "invalid-change" }),
+        expect.objectContaining({ n: 2, outcome: "succeeded" }),
+      ]);
+      // Only the second attempt was committed.
+      expect(git(remote, "rev-list", "--count", `${branchHead}..refs/heads/${CHANGE_ID}`)).toBe("1");
+    });
+
+    it("Scenario: Delta that the archive would refuse is retried", async () => {
+      seedSpecs({ trajectories: mainSpec("trajectories", [requirement(NAME)]) });
+      const workItem = await workItemInProposal();
+      const { ctx, calls } = context([step(delta("MODIFIED", [requirement("Nothing like it")])), step(delta("MODIFIED", [requirement(NAME)]))]);
+
+      expect(await proposal(ctx, workItem)).toMatchObject({ kind: "advance" });
+
+      expect(calls[1]?.evidence?.reason).toBe("invalid-change");
+      expect(calls[1]?.evidence?.evidence).toMatch(/MODIFIED failed for header .*Nothing like it/);
+    });
+
+    it("Scenario: Problem in another spec does not fail the proposal", async () => {
+      seedSpecs({ trajectories: mainSpec("trajectories", [requirement(NAME)]), other: mainSpec("other", [requirement("Other things", requirementText(600))]) });
+      const workItem = await workItemInProposal();
+      const { ctx, calls } = context([step(delta("MODIFIED", [requirement(NAME)]))]);
+
+      expect(await proposal(ctx, workItem)).toMatchObject({ kind: "advance" });
+      expect(calls).toHaveLength(1);
+    });
+
+    it("Scenario: Change without delta specs passes the archived check", async () => {
+      const workItem = await workItemInProposal();
+      const { ctx, calls } = context([
+        { files: { "proposal.md": CHANGE_FILES.proposal, ".openspec.yaml": `${CHANGE_FILES.metadata}skip_specs: true\n` }, result: { ...validResult(CHANGE_ID), capabilities: [] } },
+      ]);
+
+      expect(await proposal(ctx, workItem)).toMatchObject({ kind: "advance" });
+      expect(calls).toHaveLength(1);
+    });
+
+    it("Scenario: Archived check leaves no trace", async () => {
+      seedSpecs({ trajectories: mainSpec("trajectories", [requirement(NAME)]) });
+      const workItem = await workItemInProposal();
+      const { ctx } = context([step(delta("MODIFIED", [requirement(NAME, requirementText(450))]))]);
+
+      expect(await proposal(ctx, workItem)).toMatchObject({ kind: "advance" });
+
+      const changed = git(remote, "diff-tree", "--no-commit-id", "--name-only", "-r", remoteHead(CHANGE_ID)).split("\n").sort();
+      expect(changed).toEqual([`${CHANGE}/.openspec.yaml`, `${CHANGE}/proposal.md`, `${CHANGE}/specs/trajectories/spec.md`]);
+      expect(git(worktreePath(CHANGE_ID, home), "status", "--porcelain")).toBe("");
+    });
   });
 
   it("Scenario: Invalid proposal is retried with evidence", async () => {

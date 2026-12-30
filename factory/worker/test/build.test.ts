@@ -28,7 +28,7 @@ const PREFIX = (role: string) => `work-items/${CHANGE_ID}/tasks/1.1/${role}/1`;
 const INPUT_KEY = (role: string) => `${PREFIX(role)}/input.json`;
 
 const IMPLEMENTED: ImplementationResult = { summary: "Counted the words.", notes: "" };
-const TESTED: TestResult = { tests: [{ file: TEST, scenario: "Words are counted" }], stubs: [STUB], notes: "" };
+const TESTED: TestResult = { tests: [{ file: TEST, scenario: "Words are counted" }], stubs: [STUB], alreadyPassing: [], notes: "" };
 
 function role(name: string, overrides: Partial<Role> = {}): Role {
   const testAuthor = name === "test-author";
@@ -197,6 +197,18 @@ describe("BuildInput", () => {
     expect(BuildInput.safeParse({ ...input(), reviewFindings: [{ severity: "major", location: "x", summary: "y" }] }).success).toBe(false);
     expect(BuildInput.safeParse({ ...input(), fixRound: false }).success).toBe(false);
   });
+
+  it("accepts at most 3 earlier failures beside the last one, each with a reason", () => {
+    const failure = { reason: "red", evidence: "Passes already." };
+    const withEarlier = (earlier: unknown) => ({ ...input(), evidence: { ...failure, earlier } });
+    const three = withEarlier([failure, failure, failure]);
+    expect(BuildInput.parse(three)).toEqual(three);
+    // An input written before the field existed.
+    expect(BuildInput.parse({ ...input(), evidence: failure }).evidence).toEqual(failure);
+    expect(BuildInput.safeParse(withEarlier([failure, failure, failure, failure])).success).toBe(false);
+    expect(BuildInput.safeParse(withEarlier([{ ...failure, reason: "" }])).success).toBe(false);
+    expect(BuildInput.safeParse(withEarlier([{ ...failure, earlier: [] }])).success).toBe(false);
+  });
 });
 
 async function build(roleName: string, options: FakeOptions = {}, buildInput: unknown = input()): Promise<Fake & { code: number }> {
@@ -208,6 +220,42 @@ async function build(roleName: string, options: FakeOptions = {}, buildInput: un
 
 async function outcome(roleName: string): Promise<BuildOutcome> {
   return BuildOutcome.parse(JSON.parse(await store.get(`${PREFIX(roleName)}/outcome.json`)));
+}
+
+const DEMO_TEST = "app/demo/test/subtract.test.ts";
+const DEMO_SCENARIOS = ["Subtracts two numbers", "Refuses non-finite numbers"];
+
+/**
+ * One test author attempt at the gates' own fixture, with the real gates. Its task 1.2 is stubbed
+ * in `red` and built in `green`.
+ */
+async function buildDemo(overlay: "red" | "green", options: FakeOptions, overrides: Partial<BuildInput>): Promise<{ written: BuildOutcome; gates: GatesResult }> {
+  const fixture = await makeWorktree(overlay);
+  try {
+    git(work, "rm", "--quiet", "-r", "app/domain");
+    cpSync(fixture, work, { recursive: true, filter: (path) => !path.startsWith(join(fixture, "node_modules")) });
+    git(work, "add", "--all");
+    git(work, "commit", "--quiet", "--message", "the gates' fixture");
+    git(work, "push", "--quiet", remote, `HEAD:${CHANGE_ID}`);
+    const demo = input({
+      changeId: "add-demo",
+      baseCommit: git(work, "rev-parse", "HEAD"),
+      task: { id: "1.2", title: "Subtract", dependsOn: [], files: ["app/demo/src/subtract.ts"], scenarios: DEMO_SCENARIOS, tests: [DEMO_TEST], finishes: [] },
+      coveredSoFar: ["Adds two numbers", ...DEMO_SCENARIOS],
+      ...overrides,
+    });
+    await store.put(INPUT_KEY("test-author"), JSON.stringify(demo));
+    const { deps } = fake(options);
+    const install = (worktree: string) => {
+      cpSync(join(fixture, "node_modules"), join(worktree, "node_modules"), { recursive: true, verbatimSymlinks: true });
+      return Promise.resolve();
+    };
+    expect(await runBuild(["test-author", "--input", INPUT_KEY("test-author")], { ...deps, install, runGates: (gateOptions) => runGates({ ...gateOptions, ...TARGET_GATES }) })).toBe(BUILD_EXIT.ok);
+    const written = await outcome("test-author");
+    return { written, gates: GatesResult.parse(JSON.parse(await store.get(written.gates ?? ""))) };
+  } finally {
+    await removeWorktree(fixture);
+  }
 }
 
 beforeEach(() => {
@@ -952,9 +1000,26 @@ describe("factory-build: a returned task (add-test-defect-route)", () => {
     expect(result.gates[0]).not.toHaveProperty("fixRound");
   });
 
-  it("Scenario: Returned task with an empty patch may be built already", async () => {
+  it("asks the red gate to accept a task built already when it came back with an empty patch", async () => {
     const result = await build("test-author", { act }, input({ returned: { ...RETURNED, patch: "" } }));
     expect(result.gates[0]).toMatchObject({ mode: "red", acceptBuilt: true });
+  });
+
+  it("Scenario: Returned task with an empty patch may be built already", { timeout: 60_000 }, async () => {
+    // The fixture's task 1.2 is built, so the corrected tests all pass on the real gates.
+    const { written, gates } = await buildDemo(
+      "green",
+      {
+        act: (worktree) => {
+          write(worktree, DEMO_TEST, readFileSync(join(worktree, DEMO_TEST), "utf8").replace("subtract(3, 1)).toBe(2)", "subtract(5, 1)).toBe(4)"));
+        },
+      },
+      { returned: { ...RETURNED, patch: "" } },
+    );
+    expect(gates.checks.filter((check) => !check.passed)).toEqual([]);
+    expect(gates).toMatchObject({ mode: "green", passed: true });
+    expect(written).toMatchObject({ outcome: "passed" });
+    expect(await store.get(written.patch)).toContain("+    expect(subtract(5, 1)).toBe(4);");
   });
 
   it("keeps the fix-round form of the red gate in a fix round", async () => {
@@ -967,6 +1032,171 @@ describe("factory-build: a returned task (add-test-defect-route)", () => {
     expect(BuildInput.safeParse({ ...input(), returned: RETURNED }).success).toBe(true);
     expect(BuildInput.safeParse({ ...input(), returned: { ...RETURNED, messages: "" } }).success).toBe(false);
     expect(BuildInput.safeParse({ ...input(), returned: { evidence: "x", notes: "" } }).success).toBe(false);
+  });
+});
+
+describe("factory-build: tests declared as passing already (fix-red-gate-built-scenarios)", () => {
+  const DECLARED = { file: TEST, scenario: "Words are counted", reason: "An earlier task built it." };
+  const DECLARING = { ...TESTED, alreadyPassing: [DECLARED] };
+  const ACCEPTED = { file: TEST, scenario: "Words are counted", name: "Scenario: Words are counted" };
+  const RETURNED = { evidence: "Check `unit` failed (exit 1).", notes: "", patch: `diff --git a/${SOURCE} b/${SOURCE}\n+export const words = 1;\n` };
+  const FORM = { id: "I1", file: CONTRACT, interim: "`Translated` may be undefined", final: "`Translated` is a boolean", waitsFor: "`listWords` returns it" };
+
+  it("gives the red gate the session's declarations, and none when its result has no list", async () => {
+    const declaring = await build("test-author", { outcome: DECLARING });
+    expect(declaring.gates[0]).toMatchObject({ mode: "red", acceptBuilt: true, mayPass: [DECLARED] });
+    expect(declaring.gates[0]).not.toHaveProperty("acceptedBefore");
+    rmSync(join(home, "work"), { recursive: true, force: true });
+
+    const older = { tests: TESTED.tests, stubs: TESTED.stubs, notes: "" };
+    expect((await build("test-author", { outcome: older })).gates[0]).toMatchObject({ mode: "red", mayPass: [] });
+  });
+
+  it.each([
+    ["the list its input holds", { ...RETURNED, alreadyPassing: [ACCEPTED] }, [ACCEPTED]],
+    ["an empty one for an input without it", RETURNED, []],
+  ])("gives the red gate of a returned task what was accepted before: %s", async (_what, returned, acceptedBefore) => {
+    const result = await build("test-author", { outcome: DECLARING }, input({ returned }));
+    expect(result.err.join("")).toBe("");
+    expect(result.gates[0]).toMatchObject({ mode: "red", mayPass: [DECLARED], acceptedBefore });
+    expect(result.gates[0]).not.toHaveProperty("acceptBuilt");
+  });
+
+  it.each([
+    ["with an empty patch", { returned: { ...RETURNED, patch: "" } }],
+    ["that finishes an interim form", { returned: RETURNED, finishes: [FORM] }],
+  ])("lets every declaration count in a returned task %s", async (_what, overrides) => {
+    const result = await build("test-author", { outcome: DECLARING }, input(overrides));
+    expect(result.gates[0]).toMatchObject({ mode: "red", acceptBuilt: true, mayPass: [DECLARED] });
+    expect(result.gates[0]).not.toHaveProperty("acceptedBefore");
+  });
+
+  it.each<[string, string, Partial<BuildInput>]>([
+    ["a fix round", "test-author", { fixRound: true, returned: RETURNED }],
+    ["a contract task", "test-author", { task: { ...input().task, files: [] } }],
+    ["the implementer", "implementer", {}],
+  ])("gives the gates no declarations in the run of %s", async (_what, roleName, overrides) => {
+    const result = await build(roleName, roleName === "test-author" ? { outcome: DECLARING } : {}, input(overrides));
+    expect(result.gates).toHaveLength(1);
+    expect(result.gates[0]).not.toHaveProperty("mayPass");
+    expect(result.gates[0]).not.toHaveProperty("acceptedBefore");
+  });
+
+  it("puts the earlier failures and the tests accepted before the return in the prompt", async () => {
+    const accepted = { ...ACCEPTED, name: "Scenario: Words are counted (phone)" };
+    const evidence = { reason: "red", evidence: "The last failure.", earlier: [{ reason: "diff-check", evidence: "The first failure." }] };
+    const result = await build("test-author", {}, input({ returned: { ...RETURNED, alreadyPassing: [accepted] }, evidence }));
+    const prompt = result.sessions[0]?.item.prompt ?? "";
+    for (const text of ["The last failure.", "The first failure.", accepted.name]) expect(prompt).toContain(text);
+  });
+
+  it("refuses an accepted test with a key it does not know, or without its name", () => {
+    const withAccepted = (accepted: unknown) => ({ ...input(), returned: { ...RETURNED, alreadyPassing: [accepted] } });
+    expect(BuildInput.safeParse(withAccepted(ACCEPTED)).success).toBe(true);
+    expect(BuildInput.safeParse(withAccepted({ ...ACCEPTED, reason: "x" })).success).toBe(false);
+    expect(BuildInput.safeParse(withAccepted({ file: TEST, scenario: "Words are counted" })).success).toBe(false);
+  });
+
+  describe("on the real gates", { timeout: 60_000 }, () => {
+    const [SUBTRACTS = "", REFUSES = ""] = DEMO_SCENARIOS;
+    const PASSES = 'expect(typeof subtract).toBe("function")';
+    const FAILS = "expect(subtract(3, 1)).toBe(2)";
+    const demoTests = (...tests: [title: string, body: string][]) =>
+      `import { expect, it } from "vitest";\nimport { subtract } from "../src/subtract.ts";\n\n${tests.map(([title, body]) => `it("Scenario: ${title}", () => {\n  ${body};\n});\n`).join("\n")}`;
+    const declared = { file: DEMO_TEST, scenario: SUBTRACTS, reason: "It is a function already." };
+    /** The returned test author leaves these tests, and declares the first scenario for their file. */
+    const returnWith = (content: string, accepted: string[]) =>
+      buildDemo(
+        "red",
+        {
+          act: (worktree) => {
+            write(worktree, DEMO_TEST, content);
+          },
+          outcome: { tests: DEMO_SCENARIOS.map((scenario) => ({ file: DEMO_TEST, scenario })), stubs: [], alreadyPassing: [declared], notes: "" },
+        },
+        {
+          returned: {
+            evidence: "Check `unit` failed (exit 1).",
+            notes: "",
+            patch: "diff --git a/app/demo/src/subtract.ts b/app/demo/src/subtract.ts\n",
+            alreadyPassing: accepted.map((name) => ({ file: DEMO_TEST, scenario: SUBTRACTS, name })),
+          },
+        },
+      );
+    const redOf = (gates: GatesResult) => gates.checks.find((check) => check.name === "red");
+
+    it("Scenario: Weakened test cannot be declared", async () => {
+      const { written, gates } = await returnWith(demoTests([SUBTRACTS, PASSES], [REFUSES, FAILS]), []);
+      expect(written).toMatchObject({ outcome: "failed", reason: "red" });
+      expect(redOf(gates)).toMatchObject({ passed: false, tests: [{ file: DEMO_TEST, name: `Scenario: ${SUBTRACTS}`, problem: "passed" }], alreadyPassing: [] });
+      expect(redOf(gates)?.output).toContain(`${DEMO_TEST} > Scenario: ${SUBTRACTS}\nIt was declared, but not accepted before the task came back`);
+    });
+
+    it("Scenario: Accepted case does not cover another case", async () => {
+      const { written, gates } = await returnWith(demoTests([`${SUBTRACTS} (desktop)`, PASSES], [`${SUBTRACTS} (phone)`, PASSES], [REFUSES, FAILS]), [`Scenario: ${SUBTRACTS} (desktop)`]);
+      expect(written).toMatchObject({ outcome: "failed", reason: "red" });
+      expect(redOf(gates)?.tests).toEqual([{ file: DEMO_TEST, name: `Scenario: ${SUBTRACTS} (phone)`, problem: "passed" }]);
+      expect(redOf(gates)?.output).toContain("(phone)");
+      expect(redOf(gates)?.output).not.toContain("(desktop)");
+    });
+
+    it("Scenario: Test accepted before the return may still pass", async () => {
+      const { written, gates } = await returnWith(demoTests([SUBTRACTS, PASSES], [REFUSES, FAILS]), [`Scenario: ${SUBTRACTS}`]);
+      expect(written).toMatchObject({ outcome: "passed" });
+      expect(gates).toMatchObject({ mode: "red", passed: true });
+      expect(redOf(gates)?.alreadyPassing).toEqual([{ ...declared, name: `Scenario: ${SUBTRACTS}` }]);
+    });
+  });
+});
+
+describe("factory-build: Vitest's report folder (fix-red-gate-built-scenarios)", () => {
+  const REPORT = ".vitest/json/output.json";
+  const excludeFile = () => readFileSync(join(home, "work/.git/info/exclude"), "utf8");
+
+  it("Scenario: Vitest's report folder passes the diff check", async () => {
+    let atInstall = "";
+    await store.put(INPUT_KEY("implementer"), JSON.stringify(input()));
+    const { deps } = fake({
+      act: (worktree) => {
+        write(worktree, SOURCE, "export const words = 1;\n");
+        write(worktree, REPORT, "{}\n");
+      },
+    });
+    const install = () => {
+      atInstall = excludeFile();
+      return Promise.resolve();
+    };
+    expect(await runBuild(["implementer", "--input", INPUT_KEY("implementer")], { ...deps, install })).toBe(BUILD_EXIT.ok);
+
+    const written = await outcome("implementer");
+    expect(written).toMatchObject({ outcome: "passed", diffCheck: { passed: true, outside: [] } });
+    const patch = await store.get(written.patch);
+    expect(patch).toContain(`+++ b/${SOURCE}`);
+    expect(patch).not.toContain(".vitest");
+    expect(existsSync(join(home, "work", REPORT))).toBe(true);
+    expect(atInstall.split("\n")).toContain("/.vitest/");
+  });
+
+  it("still fails the diff check of such a folder that is not at the root", async () => {
+    await build("implementer", {
+      act: (worktree) => {
+        write(worktree, "app/.vitest/x", "{}\n");
+      },
+    });
+    expect(await outcome("implementer")).toMatchObject({ outcome: "failed", reason: "diff-check", diffCheck: { outside: ["app/.vitest/x"] } });
+  });
+
+  it.each([
+    ["keeps what the clone's exclude file holds, on a line of its own", "*.local", "*.local\n/.vitest/\n"],
+    ["makes the exclude file where git's template has none", undefined, "/.vitest/\n"],
+  ])("%s", async (_what, existing, expected) => {
+    // Git fills a clone's `.git/info` from its template folder.
+    const template = join(home, "template");
+    mkdirSync(template);
+    if (existing !== undefined) write(template, "info/exclude", existing);
+    write(home, ".gitconfig", `[init]\n\ttemplateDir = ${template}\n`);
+    expect((await build("implementer")).code).toBe(BUILD_EXIT.ok);
+    expect(excludeFile()).toBe(expected);
   });
 });
 
@@ -1019,7 +1249,7 @@ describe("factory-build: a task that finishes an interim form (add-interim-contr
     }
   });
 
-  it("Scenario: Corrected tests of a finishing task may pass at once", async () => {
+  it("asks the red gate to accept corrected tests of a finishing task that pass at once", async () => {
     const returned = { evidence: "Check `unit` failed (exit 1).", notes: "", patch: `diff --git a/${SOURCE} b/${SOURCE}\n+export const words = 1;\n` };
     const act = (worktree: string) => {
       write(worktree, TEST, "// corrected\n");
@@ -1029,47 +1259,26 @@ describe("factory-build: a task that finishes an interim form (add-interim-contr
     expect(await outcome("test-author")).toMatchObject({ outcome: "passed" });
   });
 
-  it("runs the green checks on corrected tests of a finishing task that all pass at once", { timeout: 60_000 }, async () => {
-    // The gates' own fixture, whose task 1.2 is built: the real typecheck, lint, unit, spec and coverage run on it.
-    const fixture = await makeWorktree("green");
-    try {
-      git(work, "rm", "--quiet", "-r", "app/domain");
-      cpSync(fixture, work, { recursive: true, filter: (path) => !path.startsWith(join(fixture, "node_modules")) });
-      git(work, "add", "--all");
-      git(work, "commit", "--quiet", "--message", "the gates' fixture");
-      git(work, "push", "--quiet", remote, `HEAD:${CHANGE_ID}`);
-      const test = "app/demo/test/subtract.test.ts";
-      const scenarios = ["Subtracts two numbers", "Refuses non-finite numbers"];
-      const corrected = finishing({
-        changeId: "add-demo",
-        baseCommit: git(work, "rev-parse", "HEAD"),
-        task: { id: "1.2", title: "Subtract", dependsOn: [], files: ["app/demo/src/subtract.ts", CONTRACT], scenarios, tests: [test], finishes: ["I1"] },
-        coveredSoFar: ["Adds two numbers", ...scenarios],
-        returned: { evidence: "Check `unit` failed (exit 1).", notes: "", patch: "diff --git a/app/demo/src/subtract.ts b/app/demo/src/subtract.ts\n" },
-      });
-      await store.put(INPUT_KEY("test-author"), JSON.stringify(corrected));
-      const { deps } = fake({
+  it("Scenario: Corrected tests of a finishing task may pass at once", { timeout: 60_000 }, async () => {
+    // The fixture's task 1.2 is built: the real typecheck, lint, unit, spec and coverage run on it.
+    const { written, gates } = await buildDemo(
+      "green",
+      {
         act: (worktree) => {
-          write(worktree, test, readFileSync(join(worktree, test), "utf8").replace("subtract(3, 1)).toBe(2)", "subtract(5, 1)).toBe(4)"));
+          write(worktree, DEMO_TEST, readFileSync(join(worktree, DEMO_TEST), "utf8").replace("subtract(3, 1)).toBe(2)", "subtract(5, 1)).toBe(4)"));
         },
-      });
-      const install = (worktree: string) => {
-        cpSync(join(fixture, "node_modules"), join(worktree, "node_modules"), { recursive: true, verbatimSymlinks: true });
-        return Promise.resolve();
-      };
-
-      expect(await runBuild(["test-author", "--input", INPUT_KEY("test-author")], { ...deps, install, runGates: (options) => runGates({ ...options, ...TARGET_GATES }) })).toBe(BUILD_EXIT.ok);
-
-      const written = await outcome("test-author");
-      const gates = GatesResult.parse(JSON.parse(await store.get(written.gates ?? "")));
-      expect(gates.checks.filter((check) => !check.passed)).toEqual([]);
-      expect(gates).toMatchObject({ mode: "green", passed: true });
-      expect(gates.checks.map((check) => check.name)).toEqual(["typecheck", "lint", "unit", "red", "spec", "coverage"]);
-      expect(written).toMatchObject({ outcome: "passed" });
-      expect(await store.get(written.patch)).toContain("+    expect(subtract(5, 1)).toBe(4);");
-    } finally {
-      await removeWorktree(fixture);
-    }
+      },
+      {
+        task: { id: "1.2", title: "Subtract", dependsOn: [], files: ["app/demo/src/subtract.ts", CONTRACT], scenarios: DEMO_SCENARIOS, tests: [DEMO_TEST], finishes: ["I1"] },
+        finishes: [FORM],
+        returned: { evidence: "Check `unit` failed (exit 1).", notes: "", patch: "diff --git a/app/demo/src/subtract.ts b/app/demo/src/subtract.ts\n" },
+      },
+    );
+    expect(gates.checks.filter((check) => !check.passed)).toEqual([]);
+    expect(gates).toMatchObject({ mode: "green", passed: true });
+    expect(gates.checks.map((check) => check.name)).toEqual(["typecheck", "lint", "unit", "red", "spec", "coverage"]);
+    expect(written).toMatchObject({ outcome: "passed" });
+    expect(await store.get(written.patch)).toContain("+    expect(subtract(5, 1)).toBe(4);");
   });
 
   it("keeps the fix-round form of the red gate in a fix round", async () => {
