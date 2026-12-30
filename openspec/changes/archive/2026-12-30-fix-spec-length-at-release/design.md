@@ -143,4 +143,9 @@ The next `vocab` issue after the deploy whose proposal modifies a requirement. T
 
 If no attempt fails, the check itself is proven only by tests; say so. Merge's new comments and the refused `/resume` need a failed release, so expect them to stay proven by tests too.
 
-Results: to be filled in.
+Results, from `vocab` issue #72 (pull request #73, change `add-split-the-trajectory-page-into`), started on 29 December 2026 at 23:06, after the deploy:
+- **The proposal:** the first proposal and the one after a `/revise` each passed on their first attempt.
+- **The requirements:** 3 ADDED and 6 MODIFIED, all within 500 characters; the MODIFIED ones have 213 to 487. "Web app lists and creates trajectories", which failed #69, has 487. Eight of the nine have more than the 400 the prompt aims for.
+- **The release:** Archive's check passed and it pushed `939cdd1`; `check` passed on that commit, and the factory merged #73 on 30 December 2026 at 10:59. The production deploy was still running when this was written.
+
+**Not shown,** so proven only by tests: a failed archived check, at the proposal or in Archive; Merge's new comments; and the refused `/resume`.

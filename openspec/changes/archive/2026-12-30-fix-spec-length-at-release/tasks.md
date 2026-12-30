@@ -65,4 +65,4 @@ T=$(mktemp -d) && cp -r openspec "$T/" && O="$PWD/node_modules/.bin/openspec" &&
 
 - [x] 6.1 Ask the owner for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused, and with `fix-red-gate-built-scenarios` in the branch. Verify that the diff shows new images and nothing else. Record the commit and the time here.
   - Deployed on 29 December 2026 at 23:05 (CET) from `8c4cd99`, with no execution running or paused. The diff showed new images in the eight task definitions and nothing else. A first try at 23:00 stopped on a full disk on the laptop, before it changed the stack.
-- [ ] 6.2 Follow the next `vocab` issue as `design.md`, "Proof run", says, and fill in its results.
+- [x] 6.2 Follow the next `vocab` issue as `design.md`, "Proof run", says, and fill in its results.
