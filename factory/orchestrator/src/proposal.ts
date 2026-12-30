@@ -1,6 +1,7 @@
 /**
  * Proposal: runs the proposal-author role on the work item's worktree until it produces a
- * change that passes `openspec validate --strict` and a result that passes its schema, then
+ * change that passes `openspec validate --strict`, also as it will be once archived
+ * (fix-spec-length-at-release), and a result that passes its schema, then
  * commits the change folder and pushes the branch. Failed attempts are retried with their
  * evidence, up to MAX_PROPOSAL_ATTEMPTS in a run; after that, or at once on an
  * `auth-mode-mismatch` (ADR 0006), the work item escalates and the issue gets a comment.
@@ -20,6 +21,7 @@ import { promisify } from "node:util";
 import { ProposalResult } from "@ceh/factory-artifacts";
 import { closeAttempt, listAttempts, openAttempt, setWorkItemState, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import { AttemptFailed, limitMessage, type RetryEvidence, type Role, type RunRole, type WorkItem } from "@ceh/factory-roles";
+import { archivedSpecProblems } from "./archived-specs.ts";
 import { changeFiles, currentSpecs, exists } from "./change-files.ts";
 import { renderEvidence } from "./evidence.ts";
 import { NO_WHAT_CHANGED, revisionRun, saysWhatChanged, stageFeedback, type AttemptFailure } from "./feedback.ts";
@@ -113,6 +115,14 @@ export async function proposal(ctx: ProposalContext, item: WorkItemRow): Promise
     if (mismatch !== undefined) {
       await closeAttempt(db, attempt.id, { outcome: "failed", failureReason: "invalid-result" });
       last = { reason: "invalid-result", evidence: mismatch };
+      continue;
+    }
+    // The runner's `openspec validate <id>` leaves out what only the archive shows, such as the
+    // length of a MODIFIED requirement (fix-spec-length-at-release, decision 4).
+    const archived = await archivedSpecProblems({ worktree, changeId: item.changeId });
+    if (archived !== undefined) {
+      await closeAttempt(db, attempt.id, { outcome: "failed", failureReason: "invalid-change" });
+      last = { reason: "invalid-change", evidence: archived };
       continue;
     }
     if (revision && !saysWhatChanged(result)) {

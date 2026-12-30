@@ -100,6 +100,18 @@ describe("proposal-author role", () => {
     expect(role.prompt).not.toMatch(/\b[Rr]un `openspec/);
   });
 
+  it("Scenario: Proposal author is told the limit for modified requirements", async () => {
+    const { prompt } = await loadRole(ROLE, TARGET);
+    const rule = prompt.split("\n").find((line) => line.includes("500 characters")) ?? "";
+    expect(rule).toMatch(/ADDED/);
+    expect(rule).toMatch(/MODIFIED/);
+    expect(rule).toMatch(/\b400\b/);
+    expect(rule).toMatch(/into its scenarios/);
+    expect(rule).toMatch(/split it/);
+    // Item 6 of "How to work": the check also runs on the archived specs.
+    expect(prompt).toMatch(/^6\. .*once (it is|they are) archived/m);
+  });
+
   it("may write proposal.md, delta specs and .openspec.yaml in its change folder", async () => {
     for (const path of [
       `${CHANGE}/proposal.md`,

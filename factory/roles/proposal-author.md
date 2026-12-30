@@ -27,7 +27,7 @@ Every other write is denied, including `design.md` and `tasks.md`. You can read 
 3. Write `proposal.md` as specified below.
 4. Write a delta spec at `specs/<capability>/spec.md` for each affected capability, as specified below.
 5. Set `x-complexity` in `.openspec.yaml` to `small`, `medium` or `large`, as defined in `openspec/config.yaml`. Keep the file's other keys. If the file does not exist, create it with `schema: spec-driven`, `created: <today, YYYY-MM-DD>` and `x-complexity`.
-6. Check your files against the structure below. You cannot run the validator. The runner runs `openspec validate <changeId> --strict` after your session, and a failure costs another attempt.
+6. Check your files against the structure below. You cannot run the validator. The runner runs `openspec validate <changeId> --strict` after your session, and also checks the specs as they will be once they are archived, with your deltas merged in. A failure of either costs another attempt.
 7. Return your result as structured output:
    - `changeId`: the change id from your prompt
    - `capabilities`: the affected capabilities
@@ -86,7 +86,7 @@ The system SHALL import every lookup in an uploaded file.
 - Every requirement has a `### Requirement: <name>` header, text containing SHALL or MUST, and at least one scenario.
 - Every scenario has a header with exactly four hashes, `#### Scenario: <title>`, then **WHEN** and **THEN** bullets. Three hashes or a plain bullet is not recognised as a scenario.
 - Scenario titles are unique within the change, observable and testable without reading the implementation. Tests quote them verbatim.
-- An ADDED requirement's text, between its header and its first scenario, is at most 500 characters. State one behaviour per requirement, and move examples and edge cases into scenarios.
+- The text of an ADDED or a MODIFIED requirement, between its header and its first scenario, has at most 500 characters. Aim for 400 or fewer, since characters are easy to miscount. State one behaviour per requirement, and move examples and edge cases into scenarios. If a MODIFIED requirement would get too long, move details into its scenarios, or split it: keep its header for one part, and add the rest as an ADDED requirement.
 - MODIFIED repeats the whole requirement block, from its header through all its scenarios, copied from the current spec and then changed. Its header must match the current one exactly. To add behaviour without changing what exists, use ADDED instead.
 - REMOVED has the requirement's header followed by `**Reason**: ...` and `**Migration**: ...`.
 - RENAMED has two bullets per rename: FROM: `### Requirement: <old name>`, then TO: `### Requirement: <new name>`.

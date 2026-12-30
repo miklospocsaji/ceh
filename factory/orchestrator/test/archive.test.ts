@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 import { archive, archiveSubject, type ArchiveContext } from "../src/archive.ts";
 import { TEST_ENVIRONMENT } from "../src/test-environment.ts";
 import { changeIdOf, pushChange, TARGET, useDeployFixture } from "./deploy-fixture.ts";
-import { acceptedWorkItem, current, freshClone, remoteFiles, remoteHead } from "./release-fixture.ts";
+import { acceptedWorkItem, current, freshClone, overlongOnceArchived, OVERLONG_REQUIREMENT, remoteFiles, remoteHead } from "./release-fixture.ts";
+import { mainSpec, requirement, requirementText } from "./spec-text.ts";
 import { BOT, git } from "./work-item-fixture.ts";
 
 const f = useDeployFixture("archive");
@@ -134,6 +135,24 @@ describe("archive (task 6.1)", { timeout: 60_000 }, () => {
     const [comment] = commentsOn(40);
     expect(comment).toMatch(/OpenSpec/);
     expect(comment).toMatch(/missing/);
+  });
+
+  it("Scenario: Archived specs that fail the strict check are not pushed", async () => {
+    // The second spec is none of the change's, but the target's own check would fail on it too.
+    const other = { "openspec/specs/other/spec.md": mainSpec("other", [requirement("Other things", requirementText(600))]) };
+    const { workItem, head } = await acceptedWorkItem(f, 40, { files: { ...overlongOnceArchived(CHANGE), ...other } });
+
+    const transition = await archive(context(), workItem);
+
+    expect(transition).toMatchObject({ kind: "escalate" });
+    expect(remoteHead(f, CHANGE)).toBe(head);
+    expect(remoteFiles(f, CHANGE)).toContain(`openspec/changes/${CHANGE}/proposal.md`);
+    expect(await current(f, 40)).toMatchObject({ state: "escalated", stoppedIn: "releasing" });
+    expect((await status()).holder).toBeUndefined();
+    const [comment] = commentsOn(40);
+    expect(comment).toContain(`trajectories: "${OVERLONG_REQUIREMENT}" has 512 characters`);
+    expect(comment).toContain('other: "Other things" has 600 characters');
+    expect(comment).toMatch(/Fix the change folder .*`\/resume`/);
   });
 
   it("refuses to archive when the target pins another OpenSpec, naming both versions", async () => {

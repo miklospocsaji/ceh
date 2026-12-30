@@ -117,6 +117,9 @@ export function pushChangeFolder(f: Fixture, issueNumber: number, options: Chang
   pushChange(f, issueNumber, `${folder}/proposal.md`, `# Proposal\n\nShow the thing of #${String(issueNumber)}.\n`);
   for (const [file, content] of Object.entries(options.files ?? {})) pushChange(f, issueNumber, file, content);
   const spec = [
+    "## Purpose",
+    "The things of the app, which its user sees, lists and renames.",
+    "",
     "## ADDED Requirements",
     "",
     ...(options.requirements ?? [CHANGE_SCENARIOS]).flatMap((titles, index) => [

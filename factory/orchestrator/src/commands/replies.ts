@@ -7,6 +7,7 @@
  */
 import type { AuthMode, WorkItemRow } from "@ceh/factory-ledger";
 import type { QaProgressEvent } from "../qa-run.ts";
+import { AFTER_RESET, resetCommands, type ResetCommands } from "../reset-commands.ts";
 import { KNOWN_VERBS, type Command, type KnownVerb } from "./parse.ts";
 
 /** How much of a command's first line a reply quotes. */
@@ -145,6 +146,16 @@ export function resumeRunningReply(command: Command, workItem: WorkItemRow): str
 /** `/resume` on a closed issue. */
 export function resumeClosedIssueReply(command: Command, workItem: WorkItemRow): string {
   return `${quote(command)}\n\nThis issue is closed, so the work item \`${workItem.changeId}\` was not resumed. Reopen the issue first, then reply \`/resume\`.`;
+}
+
+/** `/resume` in `releasing` on a branch changed after its archive commit (fix-spec-length-at-release, decision 7). */
+export function resumeArchivedBranchReply(command: Command, workItem: WorkItemRow, reset: ResetCommands): string {
+  return [
+    quote(command),
+    `The work item \`${workItem.changeId}\` was not resumed: \`${reset.branch}\` was changed after its archive commit. The change's folder is archived there, so the new head can't be reviewed. Reset the branch to the accepted commit and commit the fix there:`,
+    resetCommands(reset),
+    `${AFTER_RESET} Or merge the pull request by hand, which releases this head as it is.`,
+  ].join("\n\n");
 }
 
 /** `/resume` once the pull request is open. */
