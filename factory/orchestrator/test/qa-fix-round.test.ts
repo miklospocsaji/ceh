@@ -460,7 +460,7 @@ describe("resuming in and after QA (task 6.2)", { timeout: 120_000 }, () => {
     const item = await olderFormat();
     // Its status and its pull request's body ignore the old reports.
     expect((await owner("/status")).outcome).toBe("applied");
-    expect(f.forge.comments.at(-1)?.body).toContain("3 of 2 QA rounds, no QA report yet");
+    expect(f.forge.comments.at(-1)?.body).toContain("- QA: no QA report yet; 2 of 2 QA fix rounds used");
     expect(await renderPullRequestBody({ db: f.db.pool }, item)).toContain("QA rounds: 3. No QA report yet.");
     await f.db.pool.query("UPDATE environments SET holder = NULL, held_since = NULL");
     await f.db.pool.query("DELETE FROM environment_queue");

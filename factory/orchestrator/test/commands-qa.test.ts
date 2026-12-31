@@ -1,9 +1,9 @@
 /**
  * add-qa-explorer task 6.1 and add-qa-skip-check task 5.3: the owner's commands while QA runs. `qa` gets the busy reply,
- * `/status` names the QA rounds, the last QA verdict and how far the QA run is, and `/abort` stops the QA task, closes its
+ * `/status` names the last QA verdict, the QA fix rounds used and how far the QA run is, and `/abort` stops the QA task, closes its
  * attempt `aborted` and frees `test`.
  */
-import { closeAttempt, environmentStatus, findWorkItemByIssue, listAttempts, openAttempt, recordEvent, setQaRounds, type WorkItemRow } from "@ceh/factory-ledger";
+import { closeAttempt, environmentStatus, findWorkItemByIssue, listAttempts, openAttempt, recordEvent, setAttemptClassification, setQaRounds, type WorkItemRow } from "@ceh/factory-ledger";
 import { loadRole, type Role } from "@ceh/factory-roles";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { acquireTestState } from "../src/acquire-test.ts";
@@ -73,6 +73,8 @@ const checkOf = (over: object) => ({ scenario: "Thing is shown", viewport: "mobi
 const reportOf = (...checks: object[]) => ({ commit: "a".repeat(40), checks, covered: [], untested: [], findings: [] });
 /** The report of an earlier QA run that ended with issues. */
 const ISSUES_REPORT = reportOf(checkOf({ status: "fail", note: "missing" }));
+/** The report of a QA run that ended clean. */
+const CLEAN_REPORT = reportOf(checkOf({}));
 /** The report so far of a run that goes on. */
 const OPEN_REPORT = reportOf(checkOf({}), checkOf({ viewport: "desktop", settled: false, status: null, attempt: null }));
 
@@ -102,6 +104,14 @@ async function inQa(issueNumber = 40, options: { rounds?: number } = {}): Promis
   await openAttempt(f.db.pool, { workItemId: item.id, state: "qa", role: QA_ROLE, storePrefix: qaAttemptPrefix(item.changeId, rounds + 1) });
   executions.histories.set(executionOf(issueNumber), [submitted(QA_TASK)]);
   return current(issueNumber);
+}
+
+/** Ends the work item's running QA run with the report; returns its attempt's id. */
+async function endRun(item: WorkItemRow, result: object): Promise<string> {
+  const open = (await listAttempts(f.db.pool, item.id)).find((attempt) => attempt.role === QA_ROLE && attempt.endedAt === null);
+  if (open === undefined) throw new Error("no open QA attempt");
+  await closeAttempt(f.db.pool, open.id, { outcome: "succeeded", result });
+  return open.id;
 }
 
 describe("commands during QA (task 6.1)", { timeout: 60_000 }, () => {
@@ -136,8 +146,7 @@ describe("commands during QA (task 6.1)", { timeout: 60_000 }, () => {
 
     const [reply] = repliesOn(40);
     expect(reply).toContain("- State: `qa`");
-    expect(reply).toContain("1 of 2 QA rounds");
-    expect(reply).toContain("last QA verdict: `issues`");
+    expect(reply).toContain("- QA: last verdict `issues`; 1 of 2 QA fix rounds used");
     expect(reply).toMatch(/holds `test`, at /);
     expect(reply).toContain(TARGET.environments.test.web);
     expect(reply).toContain("Nothing waits for you");
@@ -158,7 +167,7 @@ describe("commands during QA (task 6.1)", { timeout: 60_000 }, () => {
     const [reply] = repliesOn(40);
     expect(reply).toContain("41 of 66 checks settled, session 3");
     // The run that goes on has no verdict: the last one is the first run's.
-    expect(reply).toContain("1 of 2 QA rounds, last QA verdict: `issues`");
+    expect(reply).toContain("- QA: last verdict `issues`; 1 of 2 QA fix rounds used");
   });
 
   it("shows no earlier run's progress, and none outside QA", async () => {
@@ -182,11 +191,38 @@ describe("commands during QA (task 6.1)", { timeout: 60_000 }, () => {
     expect(await replyIn("qa")).toContain("nothing to check in a browser");
   });
 
-  it("names no QA verdict before the first report", async () => {
+  it("Scenario: Status before the first QA report", async () => {
     await inQa(40);
     await command("/status", 40);
     const [reply] = repliesOn(40);
-    expect(reply).toContain("- QA: 0 of 2 QA rounds, no QA report yet");
+    expect(reply).toContain("- QA: no QA report yet; 0 of 2 QA fix rounds used");
+  });
+
+  it("Scenario: Status after a first clean QA run", async () => {
+    const item = await inQa(40);
+    await endRun(item, CLEAN_REPORT);
+    await f.db.pool.query("UPDATE work_items SET state = 'awaiting-acceptance' WHERE id = $1", [item.id]);
+
+    await command("/status", 40);
+
+    const [reply] = repliesOn(40);
+    expect(reply).toContain("- State: `awaiting-acceptance`");
+    expect(reply).toContain("- QA: last verdict `clean`; 0 of 2 QA fix rounds used");
+  });
+
+  it("Scenario: Status after the QA round limit", async () => {
+    // Two fix rounds, and the third report is a `bug` too: it counts, but starts no fix round.
+    const item = await inQa(40, { rounds: 2 });
+    const attempt = await endRun(item, ISSUES_REPORT);
+    await setAttemptClassification(f.db.pool, attempt, { kind: "bug", evidence: "fixable" });
+    await setQaRounds(f.db.pool, item.id, 3);
+    await f.db.pool.query("UPDATE work_items SET state = 'escalated', stopped_in = 'qa' WHERE id = $1", [item.id]);
+
+    await command("/status", 40);
+
+    const [reply] = repliesOn(40);
+    expect(reply).toContain("- State: `escalated`");
+    expect(reply).toContain("- QA: last verdict `issues`; 2 of 2 QA fix rounds used");
   });
 
   it("Scenario: Abort during QA stops the QA task", async () => {

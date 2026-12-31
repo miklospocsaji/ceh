@@ -315,7 +315,11 @@ export interface StatusFigures {
   tasks: { done: number; total: number } | undefined;
   /** The review rounds so far, and the limit (add-reviewer). */
   reviewRounds: { done: number; limit: number };
-  /** The QA rounds so far, the limit, the verdict of the last QA run that ended (add-qa-explorer), and how far the current run is, in `qa` only (add-qa-skip-check). */
+  /**
+   * The QA reports labelled `bug` so far, which is one more than the QA fix rounds after a report
+   * past the limit; the limit on fix rounds; the verdict of the last QA run that ended
+   * (add-qa-explorer); and how far the current run is, in `qa` only (add-qa-skip-check).
+   */
   qa: { rounds: number; limit: number; verdict: string | undefined; progress: QaProgressEvent | undefined };
   /** The limit the last failed attempt stopped on, as `limitMessage` names it; undefined if it stopped on none (D9). */
   limit?: string | undefined;
@@ -339,7 +343,7 @@ export function statusReply(figures: StatusFigures | undefined): string {
     `- Current step: ${step}`,
     `- Tasks: ${tasks === undefined ? "no plan yet" : `${String(tasks.done)} of ${String(tasks.total)} tasks done`}`,
     `- Review: ${String(reviewRounds.done)} of ${String(reviewRounds.limit)} review rounds`,
-    `- QA: ${String(qa.rounds)} of ${String(qa.limit)} QA rounds, ${qa.verdict === undefined ? "no QA report yet" : `last QA verdict: \`${qa.verdict}\``}`,
+    `- QA: ${qa.verdict === undefined ? "no QA report yet" : `last verdict \`${qa.verdict}\``}; ${String(Math.min(qa.rounds, qa.limit))} of ${String(qa.limit)} QA fix rounds used`,
     ...(qa.progress === undefined ? [] : [`- QA run: ${qaRunLine(qa.progress)}`]),
     ...(revisions === undefined ? [] : [`- Acceptance: ${String(revisions.done)} of ${String(revisions.limit)} revisions`]),
     ...(limit === undefined ? [] : [`- Last failure: ${limit}`]),

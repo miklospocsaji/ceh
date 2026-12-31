@@ -16,9 +16,9 @@
  *    third failed session in a row, the session limit): it escalates, and names the checks still open.
  * 5. The run ends with a verdict. The run's last attempt that succeeded carries it, which is an
  *    earlier one when a failed session ended the run: its id is in the comment's marker and the
- *    reopening commit's trailer, and it gets the label. The screenshots the settled checks name are
- *    copied to `qa-evidence/<128 random bits>/<viewport>-<k>.png`, and the run is posted on the
- *    pull request once.
+ *    reopening commit's trailer, and it gets the label. The screenshots the settled checks name,
+ *    but for skipped ones, are copied to `qa-evidence/<128 random bits>/<viewport>-<k>.png`, and
+ *    the run is posted on the pull request once.
  * 6. `clean`: the work item is `awaiting-acceptance` and keeps `test`, answer 0; AwaitAcceptance,
  *    next, asks the owner (add-acceptance-release).
  * 7. `issues`: the failure classifier labels the run once (`flaky` counts as `infra`;
@@ -63,7 +63,7 @@ import { ensureWorktree, resetToRemoteHead, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
 import { DEPLOYING_TEST } from "./prepare-test.ts";
 import { qaCheckKey, qaEvidenceKey, qaMessagesKey, qaOutcomeKey, qaPublishedKey, qaReportKey, qaScreenshotKey } from "./qa-io.ts";
-import { failuresBlock, findingsBlock, imageKey, openChecksBlock, qaMarker, reportBody, untrustedBlock, type QaSessionFigures } from "./qa-comment.ts";
+import { failuresBlock, findingsBlock, imageKey, openChecksBlock, qaMarker, reportBody, shownScreenshots, untrustedBlock, type QaSessionFigures } from "./qa-comment.ts";
 import { advance, failedSignInsInARow, qaRunReport, type QaAdvance, type QaEscalationReason, type QaScreenshotProblem, type QaSession } from "./qa-progress.ts";
 import { failedScenarios, lastQaRun, MAX_QA_ATTEMPTS, MAX_QA_ROUNDS, openQaAttempt, QA, QA_ROLE, qaAttemptNumber, qaAttempts, qaTasksToReopen, readQaInput, wasHandedOver, type QaStore } from "./qa-run.ts";
 import { AWAITING_ACCEPTANCE } from "./acceptance.ts";
@@ -441,8 +441,8 @@ function escalateReport(ctx: CheckQaContext, item: WorkItemRow, n: number, repor
 // Publishing
 
 /**
- * Copies the screenshots the run's settled checks name, and no other, each from the attempt that
- * took it, to `qa-evidence/<folder>/<viewport>-<k>.png` under a random folder; a repeated CheckQA
+ * Copies the screenshots the run's settled checks name, but for skipped ones, and no other
+ * (`shownScreenshots`), each from the attempt that took it, to `qa-evidence/<folder>/<viewport>-<k>.png` under a random folder; a repeated CheckQA
  * reuses the folder `published.json` records and copies the files again, since the worker can only
  * write there. Returns each one's URL, by `imageKey`.
  */
@@ -456,10 +456,11 @@ async function publish(ctx: CheckQaContext, item: WorkItemRow, n: number, progre
     const folder = (ctx.randomFolder ?? (() => randomBytes(16).toString("hex")))();
     const files = new Map<string, QaPublished["files"][number]>();
     const counters = new Map<string, number>();
-    for (const { attempt, viewport, settled, screenshots } of progress.checks) {
-      for (const name of screenshots) {
+    for (const check of progress.checks) {
+      const { attempt, viewport } = check;
+      for (const name of shownScreenshots(check)) {
         const image = imageKey(attempt, viewport, name);
-        if (!settled || attempt === null || files.has(image)) continue;
+        if (attempt === null || files.has(image)) continue;
         const k = (counters.get(viewport) ?? 0) + 1;
         counters.set(viewport, k);
         files.set(image, { attempt, viewport, name, file: `${viewport}-${String(k)}.png` });

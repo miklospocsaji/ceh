@@ -98,6 +98,12 @@ describe("the QA report's comment", () => {
     expect(body(run({}, ["A | B \\| C"]))).toMatch(/^\| A \\\| B \\\\\\\| C \| ✅ pass \| ✅ pass \|$/m);
   });
 
+  it("shows an image that a skipped and a passed check share once, with the pass", () => {
+    const text = body(run({ "One desktop": { status: "skipped", skipReason: "cannot-arrange", note: "No way", screenshots: ["same.png"] }, "Two desktop": { screenshots: ["same.png"] } }));
+    expect(text.match(/!\[/g)).toHaveLength(1);
+    expect(text).toContain("**desktop**, Two (pass):\n\n![desktop screenshot](https://e.invalid/same.png)");
+  });
+
   it("names the open checks and each failed session", () => {
     const progress = run({ "One mobile": { settled: false, status: "skipped", skipReason: "cannot-arrange", note: "No way" }, "Two mobile": { settled: false, status: null, note: "" } });
     const text = body(progress, { sessions: [{ attempt: 6, failure: null, turns: 40, costUsd: 0.5 }, { attempt: 7, failure: "login-failed", turns: undefined, costUsd: null }, { attempt: 8, failure: "max-turns", turns: 100, costUsd: 1.25 }] });

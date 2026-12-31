@@ -992,6 +992,45 @@ describe("CheckQA's report and screenshots (task 4.4)", { timeout: 60_000 }, () 
     expect(shown).toEqual(["R1 S1 desktop one", "R1 S1 desktop two", "R2 S1 desktop three", "R2 S1 mobile four"]);
   });
 
+  it("Scenario: Skipped check shows no screenshot", async () => {
+    const { pr } = await inQa(40, { requirements: requirementsOf(2) });
+    const names = ["wait-1.png", "wait-2.png", "wait-3.png", "wait-4.png"];
+    const skip = { ...skipped("not-observable", "Requests cannot be counted"), screenshots: names };
+    const over: Over = { "R1 S1 desktop": skip, "R1 S1 mobile": skip, "R1 S2 desktop": { screenshots: ["page-1.png"] } };
+    const shots = (["desktop", "mobile"] as const).flatMap((viewport) => [...names, "page-1.png"].map((name) => ({ viewport, name })));
+    await session(1, over, [], shots);
+    expect((await check()).kind).toBe("retry");
+    await session(2, over, [], shots);
+    expect((await check()).kind).toBe("clean");
+
+    const body = commentsOn(pr ?? 0)[0]?.body ?? "";
+    expect(body.match(/!\[/g)).toHaveLength(1);
+    expect(body).toMatch(/\*\*desktop\*\*, R1 S2 \(pass\):\n\n!\[/);
+    expect(body).toContain("| R1 S1 | ⏭️ skipped: no browser can observe it | ⏭️ skipped: no browser can observe it |");
+    for (const viewport of ["desktop", "mobile"]) expect(body).toContain(`- R1 S1 on ${viewport} (skipped as not-observable): Requests cannot be counted`);
+  });
+
+  it("Scenario: Screenshots of a skipped check are not published", async () => {
+    const { pr } = await inQa(40, { requirements: requirementsOf(2) });
+    const image = (text: string) => Buffer.concat([PNG, Buffer.from(text)]);
+    // The second session settles the skip, on both viewports, and the desktop pass.
+    const skips: Over = { "R1 S1 desktop": skipped("cannot-arrange"), "R1 S1 mobile": skipped("cannot-arrange") };
+    await session(1, { ...skips, "R1 S2 desktop": UNCHECKED });
+    expect((await check()).kind).toBe("retry");
+    await session(2, { ...skips, "R1 S1 desktop": { ...skipped("cannot-arrange"), screenshots: ["try.png", "shared.png"] }, "R1 S2 desktop": { screenshots: ["shared.png", "own.png"] } }, [], [
+      { viewport: "desktop", name: "try.png", bytes: image("try") },
+      { viewport: "desktop", name: "shared.png", bytes: image("shared") },
+      { viewport: "desktop", name: "own.png", bytes: image("own") },
+    ]);
+    expect((await check()).kind).toBe("clean");
+
+    const textOf = (file: string) => readFileSync(join(f.store.root, "qa-evidence", file)).subarray(PNG.length).toString();
+    expect(storeFiles("qa-evidence").map(textOf).sort()).toEqual(["own", "shared"]);
+    const body = commentsOn(pr ?? 0)[0]?.body ?? "";
+    const shown = [...body.matchAll(/, (R\d S\d) \((\w+)\):\n\n!\[[^\]]*\]\(https:\/\/d1234abcd\.cloudfront\.net\/([^)]+)\)/g)].map(([, scenario = "", status = "", file = ""]) => `${scenario} ${status} ${textOf(file)}`);
+    expect(shown).toEqual(["R1 S2 pass shared", "R1 S2 pass own"]);
+  });
+
   it("publishes with only write access to qa-evidence/, as the worker's role grants", async () => {
     // vocab #46: the worker may only put under qa-evidence/, so S3 refuses a HEAD there with a 403,
     // which the SDK reports as UnknownError. A repeated check copies the same files again instead

@@ -176,7 +176,7 @@ describe("commands at acceptance, in Release and after it (task 7.1)", { timeout
     const [reply] = repliesOn();
     expect(reply).toContain("`awaiting-acceptance`");
     expect(reply).toContain("1 of 5 revisions");
-    expect(reply).toContain("last QA verdict: `clean`");
+    expect(reply).toContain("last verdict `clean`");
     expect(reply).toContain(TARGET.environments.test.web);
     expect(reply).toMatch(/waits for your acceptance/);
   });
