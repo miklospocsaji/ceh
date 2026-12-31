@@ -556,9 +556,9 @@ With no work item, it SHALL say so and that labelling the issue `factory` starts
 
 ### Requirement: `/status` names the rounds, `test` and the release
 `/status` SHALL also reply with:
-- the review rounds and the QA rounds so far, each out of its limit, and the acceptance revisions out of 5
-- the verdict of the last ended QA run, if there is one
-- while the work item is `qa`, how many of the QA run's checks are settled and the number of its session
+- the review rounds out of their limit, and the acceptance revisions out of 5
+- the last QA verdict, or that there is no QA report yet, then the QA fix rounds used, at most the limit, out of it
+- in `qa`, how many of the QA run's checks are settled and its session's number
 - whether the work item holds `test`, with the web URL, or waits for it, with the issue that holds it
 - once released, the production web URL and commit
 
@@ -576,7 +576,7 @@ With no work item, it SHALL say so and that labelling the issue `factory` starts
 
 #### Scenario: Status during QA
 - **WHEN** the owner comments `/status` while the second QA run of a work item runs, after one QA fix round
-- **THEN** the reply names the state `qa`, 1 of 2 QA rounds, the last QA verdict `issues`, that the work item holds `test` with the web URL, and that nothing waits for the owner
+- **THEN** the reply names the state `qa`, the last QA verdict `issues`, 1 of 2 QA fix rounds used, that the work item holds `test` with the web URL, and that nothing waits for the owner
 
 #### Scenario: Status names the QA run's progress
 - **WHEN** the owner comments `/status` while the third session of a QA run with 66 checks runs, after the first two settled 41
@@ -585,6 +585,18 @@ With no work item, it SHALL say so and that labelling the issue `factory` starts
 #### Scenario: Status at acceptance
 - **WHEN** the owner comments `/status` while the work item awaits acceptance after one acceptance revision
 - **THEN** the reply names the state `awaiting-acceptance`, 1 of 5 revisions, the last QA verdict `clean`, the web URL, and that the factory waits for the owner's acceptance
+
+#### Scenario: Status after a first clean QA run
+- **WHEN** the owner comments `/status` while the work item awaits acceptance after one QA run, which ended `clean`
+- **THEN** the reply says "QA: last verdict `clean`; 0 of 2 QA fix rounds used"
+
+#### Scenario: Status before the first QA report
+- **WHEN** the owner comments `/status` before any QA run of the work item has ended
+- **THEN** the reply says "QA: no QA report yet; 0 of 2 QA fix rounds used"
+
+#### Scenario: Status after the QA round limit
+- **WHEN** the owner comments `/status` on a work item that escalated on its third QA report labelled `bug`
+- **THEN** the reply says "QA: last verdict `issues`; 2 of 2 QA fix rounds used"
 
 #### Scenario: Status while releasing
 - **WHEN** the owner comments `/status` while the release waits for the archive commit's checks
@@ -1411,7 +1423,7 @@ A work item SHALL have at most 2 QA fix rounds, counted as QA reports labelled `
 - **THEN** the work item is `escalated` with `stopped_in` `qa`, its `qa_rounds` is 3, `test` is free, no task is reopened, and the comment says the QA round limit was reached
 
 ### Requirement: Each QA report is posted on the pull request
-The report of every QA run that ends with a verdict SHALL be posted once on the pull request, as one comment with a table of the browser scenarios by viewport and their statuses, the scenarios covered by tests, the skipped and the open checks, the findings with their severity, each session's turns and estimated cost, and the screenshots as images. Findings and notes SHALL be fenced as untrusted data, and notes cut to fit GitHub's size limit.
+The report of every QA run that ends with a verdict SHALL be posted once on the pull request, as one comment with a table of the browser scenarios by viewport and their statuses, the scenarios covered by tests, the skipped and the open checks, the findings with their severity, each session's turns and estimated cost, and the screenshots of the settled checks that were not skipped as images. Findings and notes SHALL be fenced as untrusted data, and notes cut to fit GitHub's size limit.
 
 #### Scenario: QA report is posted on the pull request
 - **WHEN** QA reports two scenarios that pass on both viewports and one that fails on `mobile`, with three screenshots
@@ -1429,8 +1441,12 @@ The report of every QA run that ends with a verdict SHALL be posted once on the 
 - **WHEN** a QA run's notes alone are longer than GitHub allows for a comment
 - **THEN** the comment is posted, with its table and findings whole and its notes cut, and says that they were cut
 
+#### Scenario: Skipped check shows no screenshot
+- **WHEN** a QA run ends with one scenario skipped as `not-observable` on both viewports with four screenshots each, and one that passes with a screenshot
+- **THEN** the pull request's QA comment has one image, that of the pass, and still gives the skipped scenario's reason in the table and its notes
+
 ### Requirement: Screenshots are published only from the QA evidence prefix
-The worker SHALL publish only the screenshots that the settled checks of an ended QA run name, as PNG files under the artifact bucket's QA evidence prefix, at a path holding at least 128 random bits. A CloudFront distribution SHALL serve that prefix and nothing else of the bucket, and the bucket SHALL keep blocking public access.
+The worker SHALL publish only the screenshots that the settled checks of an ended QA run name, leaving out skipped checks, as PNG files under the artifact bucket's QA evidence prefix, at a path holding at least 128 random bits. A CloudFront distribution SHALL serve that prefix and nothing else of the bucket, and the bucket SHALL keep blocking public access.
 
 #### Scenario: Distribution serves only QA evidence
 - **WHEN** the factory stack is synthesised
@@ -1443,6 +1459,10 @@ The worker SHALL publish only the screenshots that the settled checks of an ende
 #### Scenario: Screenshots of every session are published
 - **WHEN** a QA run ends after two sessions whose settled checks name two screenshots each, one of them with the same file name in both sessions
 - **THEN** four images are published, and each is shown with the check it belongs to
+
+#### Scenario: Screenshots of a skipped check are not published
+- **WHEN** a QA run ends with a settled skip that names two screenshots, and a pass that names one of the same two and one of its own
+- **THEN** exactly the two that the pass names are published, and the QA comment shows them with the pass only
 
 ### Requirement: QA runs are recorded
 Each QA session SHALL be recorded as an attempt in state `qa`, role `qa-explorer`, with its messages, tokens and estimated cost, and its files in the artifact store. The result of an attempt that succeeded SHALL be its QA run's report so far. The execution's history SHALL hold no report, finding or screenshot.

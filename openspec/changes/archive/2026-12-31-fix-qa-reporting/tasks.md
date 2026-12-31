@@ -27,8 +27,8 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
   - Coverage: passes with `--tests factory --tests infra`. With `--tests factory` alone it fails on "Distribution serves only QA evidence", an unchanged scenario of a modified requirement, whose test is in `infra/test`.
   - The specs as archived: 3 modified requirements, and 3 of 3 specs valid.
 
-- [ ] 3.2 Before the deploy, merge the latest `origin/master` into this branch and, if that brought anything in, run 3.1's commands again. Verify that `git merge-base --is-ancestor origin/master HEAD` succeeds after a `git fetch`, so that the deploy takes nothing back (design, "Migration Plan").
-- [ ] 3.3 Ask the owner for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and nothing else. Record the commit and the time here.
+- [x] 3.2 Before the deploy, merge the latest `origin/master` into this branch and, if that brought anything in, run 3.1's commands again. Verify that `git merge-base --is-ancestor origin/master HEAD` succeeds after a `git fetch`, so that the deploy takes nothing back (design, "Migration Plan"). Done 31 December 2026: `origin/master` brought nothing in, and the check succeeded right before the deploy.
+- [x] 3.3 Ask the owner for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and nothing else. Record the commit and the time here. Done 31 December 2026: the diff showed new images in 8 task definitions and nothing else, and no execution was running or paused. Deployed `35488be` from 15:21 to 15:24 (CET), `UPDATE_COMPLETE`.
 
 ## Workflow follow-up
 
