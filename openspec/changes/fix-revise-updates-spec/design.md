@@ -184,12 +184,12 @@ Order for `vocab` #74, which stays aborted until then:
 
 | Point | Result |
 | --- | --- |
-| The execution enters Triage | |
-| One commit changes 80px in the delta spec, `proposal.md`, `tasks.md` and `docs/design-system.md`, with the values around it (79, 90, 100 and 120px) | |
-| No scenario title and no task changed | |
-| Tasks 1.4 and 1.5 are built with no finding that asks for 80px | |
-| Review does not ask for 80px | |
-| Acceptance is asked with the new distance on `test` | |
+| The execution enters Triage | Yes, from Adopt, on 1 January 2027 at 17:34 CET |
+| One commit changes 80px in the delta spec, `proposal.md`, `tasks.md` and `docs/design-system.md`, with the values around it (79, 90, 100 and 120px) | Yes, `28fe70a`: 80px became 120px, 79px became 119px, 90px became 130px and 100px became 140px. Triage also named `docs/design/app.js`, which no role may correct, as still saying 80px |
+| No scenario title and no task changed | Yes: only values, and the note of task 1.4 |
+| Tasks 1.4 and 1.5 are built with no finding that asks for 80px | Yes. 1.4 was reopened with one finding, which says to keep 120px; 1.5 was built without its earlier findings |
+| Review does not ask for 80px | Yes: `approve` in the first round, with one `minor` finding about a space in a CSS file |
+| Acceptance is asked with the new distance on `test` | Yes, at 19:57 CET, after a `clean` QA run that tried 119px and 120px |
 
 **Tests that a task breaks,** on the next `vocab` issue that renames or replaces something with existing tests. #74 is planned already, so it can't show this:
 

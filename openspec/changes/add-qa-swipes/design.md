@@ -121,10 +121,14 @@ On `vocab` #74, after its `/resume`:
 
 | Point | Result |
 | --- | --- |
-| The 15 swipe scenarios are checked on at least one viewport, or the note says why not | |
-| "Shorter swipe springs back" is tried 1px below each limit that the specs name by then (79px and 59px today) | |
-| "Moving card shows what the swipe says" has a screenshot of the held card | |
-| "Long answer scrolls inside the card" is tried by touch on `mobile` | |
-| "Interrupted swipe answers nothing" is tried by touch on `mobile` | |
-| No check is `blocked` for want of a tool | |
-| Turns and estimated cost per session, against 150 and $5.00 | |
+| The 15 swipe scenarios are checked on at least one viewport, or the note says why not | Yes: 14 passed. "Long answer scrolls inside the card" was skipped as `cannot-arrange`, with its reason |
+| "Shorter swipe springs back" is tried 1px below each limit that the specs name by then (79px and 59px today) | Yes, at 119px both ways and 59px down, on both viewports. 120px counted as a swipe |
+| "Moving card shows what the swipe says" has a screenshot of the held card | Yes, two on each viewport |
+| "Long answer scrolls inside the card" is tried by touch on `mobile` | Partly, in two sessions: no answer in the test data is longer than the card. A long sentence was scrolled to its end by touch, and the page stayed put |
+| "Interrupted swipe answers nothing" is tried by touch on `mobile` | Yes: a second press cancelled a touch held at 140px, and the card sprang back |
+| No check is `blocked` for want of a tool | None is `blocked`. "Button colours come with readable text" was skipped as `missing-tool` on both viewports, since QA can't switch to the dark theme, and the acceptance comment warned about it |
+| Turns and estimated cost per session, against 150 and $5.00 | Nine sessions of 24 to 41 model responses and $1.87 to $4.22, $24.39 in all. `num_turns` in the result (219 to 590) also counts tool calls, so it is not what the cap of 150 counts |
+
+The run was on 1 January 2027: 122 checks, 92 passed, 30 skipped, none failed, verdict `clean`. Sessions also used the press and release tools for quick repeated presses, such as a second press while an answer is saved.
+
+Left for later: QA can't switch the colour scheme, and can't make a request fail for a while or answer slowly.
