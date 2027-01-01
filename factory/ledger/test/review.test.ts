@@ -13,6 +13,7 @@ import {
   reopenTask,
   setReviewRounds,
   storePlan,
+  takeOverTasks,
   type PlanTaskInput,
 } from "../src/queries.ts";
 import { createTestDatabase, type TestDatabase } from "../src/testing.ts";
@@ -107,6 +108,32 @@ describe("reopenTask", () => {
     await reopenTask(db.pool, item.id, "1.2", review);
     const other = "fedcba9876543210fedcba9876543210fedcba98";
     expect(await markTaskDone(db.pool, item.id, "1.2", other)).toMatchObject({ status: "done", doneCommit: other, reopenedBy: review });
+  });
+});
+
+describe("takeOverTasks", () => {
+  it("gives an owner revision's mapping the pending tasks an older attempt reopened, and the named ones, once", async () => {
+    const item = await builtWorkItem();
+    const review = await attempt(item.id, "review", "reviewer", REVIEW);
+    await reopenTask(db.pool, item.id, "1.2", review);
+    const replan = await attempt(item.id, "plan", "planner");
+    await storePlan(db.pool, { workItemId: item.id, planAttemptId: replan, tasks: [task("1.1"), task("1.2"), task("2.1"), task("3.1"), task("3.2")] });
+    const mapping = await attempt(item.id, "reviewing", "reviewer", REVIEW);
+
+    const taken = await takeOverTasks(db.pool, item.id, mapping, ["1.1", "3.1"]);
+
+    // 1.1 is done, which only `reopenTask` changes, and 3.2 is new and not named.
+    expect(taken.map((t) => t.taskId)).toEqual(["1.2", "3.1"]);
+    const all = await listTasks(db.pool, item.id);
+    expect(Object.fromEntries(all.map((t) => [t.taskId, [t.status, t.reopenedBy]]))).toEqual({
+      "1.1": ["done", null],
+      "1.2": ["pending", mapping],
+      "2.1": ["done", null],
+      "3.1": ["pending", mapping],
+      "3.2": ["pending", null],
+    });
+    expect(await takeOverTasks(db.pool, item.id, mapping, ["3.1"])).toEqual([]);
+    expect(await reopenTask(db.pool, item.id, "1.2", mapping)).toMatchObject({ status: "pending", reopenedBy: mapping });
   });
 });
 

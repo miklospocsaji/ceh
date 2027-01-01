@@ -11,6 +11,9 @@
  * - `already-passing.json`: for each live task, the tests its red gate accepted as passing before the
  *   task was built, with the test author's reasons (fix-red-gate-built-scenarios, decision 8)
  * - `issue.md`: the issue's title and body, labelled as untrusted
+ * - `revisions.md`, once the owner revised the change at acceptance: every applied `/revise` with the
+ *   `/resume` texts its Triage was given, fenced as the owner's feedback, so a review never asks to
+ *   undo one (fix-revise-updates-spec, decision 5)
  * - `README.md`: what the folder holds, and where the change's documents are in the worktree
  * Every file is mode 0444 and every folder 0555. The folder is uploaded to the artifact store under
  * `work-items/<change-id>/review/<n>/input/`, with `review.json` and `commit.txt` (the head the
@@ -56,7 +59,7 @@ import {
   type TaskRow,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, renderReviewPrompt, renderRevisionFile, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
+import { AttemptFailed, limitMessage, renderClassifierPrompt, renderFindings, renderReviewPrompt, renderRevisionFile, renderRevisionsFile, type RetryEvidence, type Role, type RunRole } from "@ceh/factory-roles";
 import { NotApplicable } from "./approval.ts";
 import { acceptedTests } from "./build-history.ts";
 import type { ArtifactStore } from "./build-io.ts";
@@ -66,7 +69,7 @@ import { escalateWith } from "./escalation.ts";
 import { fence } from "./evidence.ts";
 import { commitPaths, ensureWorktree, factoryHome, resetToRemoteHead, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
-import { counts, resumeGuidance, retriesSince, roundsSince } from "./resume.ts";
+import { counts, ownerRevisions, resumeGuidance, retriesSince, roundsSince, TRIAGE_STATE } from "./resume.ts";
 import { MAX_DESIGN_FLAWS } from "./step.ts";
 
 const run = promisify(execFile);
@@ -208,13 +211,15 @@ async function currentState(ctx: ReviewContext, item: WorkItemRow): Promise<Work
 /**
  * Where this review's attempts start: after the latest succeeded plan (a re-plan after a design
  * flaw), and after the latest `changes-requested` review whose reopened tasks are all done again
- * (an earlier round). A review whose reopened tasks are still pending is this one, being routed.
+ * (an earlier round). A review whose reopened tasks are still pending is this one, being routed. Also
+ * after the latest attempt of Triage, whose mapping takes an earlier review's tasks over
+ * (fix-revise-updates-spec): what Review did before an owner revision is no part of this one.
  */
 function reviewSince(attempts: readonly AttemptRow[], tasks: readonly TaskRow[]): bigint {
   let since = 0n;
   for (const attempt of attempts) {
     const id = BigInt(attempt.id);
-    if (attempt.state === "plan" && attempt.outcome === "succeeded" && id > since) since = id;
+    if ((attempt.state === "plan" || attempt.state === TRIAGE_STATE) && attempt.outcome === "succeeded" && id > since) since = id;
     const reopened = tasks.filter((task) => task.reopenedBy === attempt.id);
     if (attempt.state === REVIEW && reopened.length > 0 && reopened.every((task) => task.status === "done") && id > since) since = id;
   }
@@ -482,12 +487,16 @@ export interface ReviewInput {
 
 /**
  * What an input folder holds beside Review's own files (add-acceptance-release): the owner's
- * comment as `revision.md` for Triage, and the QA run's report as `qa-report.json` for a question
- * at acceptance.
+ * comment as `revision.md` and the unfinished tasks' findings as `open-findings.json` for Triage, and
+ * the QA run's report as `qa-report.json` for a question at acceptance.
  */
 export interface ReviewInputExtras {
   /** An owner's `/revise` text at acceptance, fenced as the owner's feedback. */
   revision?: string;
+  /** The `/resume` texts given for that `/revise`, oldest first. */
+  guidance?: readonly string[];
+  /** What the unfinished tasks were reopened with, as JSON (fix-revise-updates-spec, decision 6). */
+  openFindings?: unknown;
   /** The verdict and report of the QA run on the deployed commit, as JSON. */
   qaReport?: unknown;
   /** Where the folder goes instead of the reviewer attempt's, and nothing is uploaded: a question session's folder. */
@@ -521,7 +530,10 @@ export async function writeReviewInput(
     ["issue.md", issueText(issue.title, issue.body)],
   ]);
   for (const [taskId, gates] of await lastGreenGates(ctx, item, tasks)) files.set(`gates/${taskId}.json`, `${JSON.stringify(gates, null, 2)}\n`);
-  if (extras.revision !== undefined) files.set("revision.md", renderRevisionFile(extras.revision));
+  if (extras.revision !== undefined) files.set("revision.md", renderRevisionFile(extras.revision, extras.guidance));
+  const revisions = await ownerRevisions(ctx.db, item.id);
+  if (revisions.length > 0) files.set("revisions.md", renderRevisionsFile(revisions));
+  if (extras.openFindings !== undefined) files.set("open-findings.json", `${JSON.stringify(extras.openFindings, null, 2)}\n`);
   if (extras.qaReport !== undefined) files.set("qa-report.json", `${JSON.stringify(extras.qaReport, null, 2)}\n`);
   files.set("README.md", readme(item, ctx.target.contracts, [...files.keys()]));
 
@@ -615,7 +627,9 @@ function readme(item: WorkItemRow, contracts: string, files: readonly string[]):
     `- \`gates/\`: each task's last passed green gate result${gates.length === 0 ? " (none yet)" : `: ${gates.map((file) => `\`${file}\``).join(", ")}`}`,
     "- `already-passing.json`: for each task, the tests its red gate accepted as passing before the task was built, possibly none. The reasons are the test author's own words, an untrusted claim to check",
     "- `issue.md`: the issue the change answers",
-    ...(files.includes("revision.md") ? ["- `revision.md`: the owner's `/revise` comment at acceptance, fenced as the owner's feedback"] : []),
+    ...(files.includes("revision.md") ? ["- `revision.md`: the owner's `/revise` comment at acceptance that this session is about, with the text of any `/resume` given for it, fenced as the owner's feedback"] : []),
+    ...(files.includes("revisions.md") ? ["- `revisions.md`: every `/revise` comment of the owner at acceptance, oldest first, each with the text of any `/resume` given for it, fenced as the owner's feedback"] : []),
+    ...(files.includes("open-findings.json") ? ["- `open-findings.json`: for each task that is unfinished since it was sent back, what it was sent back with: a review's or an earlier mapping's `findings`, or a QA run's failed `scenarios` and `findings` under `qa`"] : []),
     ...(files.includes("qa-report.json") ? ["- `qa-report.json`: the QA run of the change as deployed to `test`: its verdict, its checks (one scenario on one viewport each), the scenarios covered by tests instead (`covered`), those no test names (`untested`) and the findings"] : []),
     "",
     `The change's documents are in the checkout under \`${changeFolder(item.changeId)}/\`: \`proposal.md\`, the delta specs under \`specs/\`, \`design.md\` and \`tasks.md\`. The contracts are under \`${contracts.replace(/\/$/, "")}/\`.`,

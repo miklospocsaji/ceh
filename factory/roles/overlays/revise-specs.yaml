@@ -1,0 +1,9 @@
+# The limits of the proposal author's session that revises the specs for an owner's `/revise` at
+# acceptance (fix-revise-updates-spec, decision 14), with the overlay revise-specs.md. These lines
+# are the only place they are set: the session, the command handler's budget check and the limit
+# message all read them from here. A proposal keeps the limits in proposal-author.yaml, and the
+# effort is the proposal author's in both.
+# More turns than a proposal: a very small revision took 23 of a proposal's turns in the live run,
+# and a stop on the turn cap escalates at once.
+maxTurns: 60
+maxBudgetUsd: 3

@@ -11,6 +11,7 @@ import {
   PlanResult,
   QuestionAnswer,
   resultSchemas,
+  SpecRevisionResult,
   ReviewResult,
   TestResult,
 } from "../src/index.ts";
@@ -83,6 +84,30 @@ describe("role result schemas", () => {
   it("reject unknown keys", () => {
     expect(DesignResult.safeParse({ ...valid.design, extra: 1 }).success).toBe(false);
     expect(ClassificationResult.safeParse({ ...valid.classification, confidence: 0.9 }).success).toBe(false);
+  });
+});
+
+describe("SpecRevisionResult (fix-revise-updates-spec)", () => {
+  const revised = { changed: true, whatChanged: "The limit is 120px now.", notInSpecs: ["A new sound"], staleDocuments: [{ path: "docs/adr/0003-swipe.md", says: "swipe 80px" }] };
+  const unchanged = { changed: false, whatChanged: "", notInSpecs: [], staleDocuments: [] };
+
+  it("accepts a revision, and one that changed nothing", () => {
+    expect(resultSchemas["spec-revision-result"]).toBe(SpecRevisionResult);
+    for (const result of [revised, unchanged]) expect(SpecRevisionResult.parse(result)).toEqual(result);
+  });
+
+  it("needs to say what changed when something did", () => {
+    for (const whatChanged of ["", "  \n"]) expect(SpecRevisionResult.safeParse({ ...revised, whatChanged }).error?.issues[0]?.path).toEqual(["whatChanged"]);
+  });
+
+  it("refuses an unknown or a missing field, and a document without its path or what it says", () => {
+    expect(SpecRevisionResult.safeParse({ ...revised, openQuestions: [] }).success).toBe(false);
+    for (const key of Object.keys(revised)) expect(SpecRevisionResult.safeParse({ ...revised, [key]: undefined }).success, key).toBe(false);
+    for (const document of [{ path: "docs/a.md" }, { path: "", says: "80px" }, { path: "docs/a.md", says: "80px", line: 1 }]) expect(SpecRevisionResult.safeParse({ ...revised, staleDocuments: [document] }).success).toBe(false);
+  });
+
+  it("names every field in the JSON Schema the session gets", () => {
+    expect(z.toJSONSchema(SpecRevisionResult, { target: "draft-07" })).toMatchObject({ type: "object", additionalProperties: false, required: ["changed", "whatChanged", "notInSpecs", "staleDocuments"] });
   });
 });
 

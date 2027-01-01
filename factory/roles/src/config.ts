@@ -8,7 +8,7 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { resultSchemas } from "@ceh/factory-artifacts";
-import type { Target } from "@ceh/factory-target";
+import { revisionDocuments, type Target } from "@ceh/factory-target";
 import { escape } from "minimatch";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -18,6 +18,8 @@ const CHANGE_ID = "{changeId}";
 const TASK_STUBS = "{taskStubs}";
 /** A whole `writable` entry: the role's globs from the target. */
 const TARGET_WRITABLE = "{target.writable}";
+/** The role whose paths in the target's config are only for its mode at acceptance (`proposalRevisionRole`), so loading it gives it none of them. */
+const PROPOSAL_AUTHOR = "proposal-author";
 /** Any placeholder a target fills, resolved or not. */
 const TARGET_PLACEHOLDER = /\{target\.[^}]*\}/g;
 
@@ -207,7 +209,7 @@ export async function loadRole(name: string, target: Target, options: LoadRoleOp
   if (written.name !== name) {
     throw new RoleConfigError(name, "name", `${configPath} names the role ${written.name}`);
   }
-  const globs = target.writable[name];
+  const globs = name === PROPOSAL_AUTHOR ? undefined : target.writable[name];
   if (globs !== undefined && !written.writable.includes(TARGET_WRITABLE)) {
     throw new RoleConfigError(name, "writable", `target ${target.name} gives the role writable paths, but ${configPath} has no ${TARGET_WRITABLE} entry`);
   }
@@ -231,7 +233,7 @@ function checked(name: string, data: unknown): RoleConfig {
   throw new RoleConfigError(name, issue?.path.join(".") || "config", issue?.message ?? "invalid");
 }
 
-/** What each `{target.…}` placeholder stands for. A role's globs read as code spans, for the prompts. */
+/** What each `{target.…}` placeholder stands for. A role's globs, and the documents a revision may correct, read as code spans, for the prompts. */
 function targetValues(target: Target): Map<string, string> {
   const values = new Map([
     ["{target.name}", target.name],
@@ -240,12 +242,15 @@ function targetValues(target: Target): Map<string, string> {
     ["{target.typecheck}", target.commands.typecheck],
     ["{target.lint}", target.commands.lint],
     ["{target.unit}", target.commands.unit],
+    ["{target.revisionDocuments}", codeSpans(revisionDocuments(target)) || "no document"],
   ]);
   for (const [role, globs] of Object.entries(target.writable)) {
-    values.set(`{target.writable.${role}}`, globs.map((glob) => `\`${glob}\``).join(", "));
+    values.set(`{target.writable.${role}}`, codeSpans(globs));
   }
   return values;
 }
+
+const codeSpans = (paths: readonly string[]): string => paths.map((path) => `\`${path}\``).join(", ");
 
 /** `text` with its placeholders filled; one the target has no value for fails the load. */
 function fill(role: string, field: string, text: string, values: ReadonlyMap<string, string>): string {

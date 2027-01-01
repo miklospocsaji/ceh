@@ -226,8 +226,22 @@ const path = z.string().superRefine((value, ctx) => {
   if (problem !== undefined) ctx.addIssue({ code: "custom", message: `${value} ${problem}` });
 });
 
+/** A path with no wildcard, space or line break. */
+const PLAIN_PATH = /^[A-Za-z0-9@._/-]*$/;
 /** One file of the repository. It goes into QA's prompt, so it is a plain path: no wildcard, space or line break. */
-const literalPath = path.refine((value) => /^[A-Za-z0-9@._/-]*$/.test(value), "must be the plain path of one file");
+const literalPath = path.refine((value) => PLAIN_PATH.test(value), "must be the plain path of one file");
+
+/** The role whose `writable` entry lists documents, not globs: see `revisionDocuments`. */
+const PROPOSAL_AUTHOR = "proposal-author";
+/** The target's decisions: a revision never rewrites one. */
+const ADR_DIR = "docs/adr/";
+
+/** Why a path may not be a document that a revision at acceptance corrects (fix-revise-updates-spec, decision 2); undefined if it may. */
+function documentProblem(value: string): string | undefined {
+  if (!PLAIN_PATH.test(value) || !value.endsWith(".md")) return "must be the literal path of one Markdown file, with no wildcard";
+  if (value.startsWith(ADR_DIR)) return `must not be under ${ADR_DIR}`;
+  return undefined;
+}
 
 /** A time zone's IANA name. `Intl` also takes an offset such as `+01:00`, which is no name. */
 const timezone = z.string().superRefine((value, ctx) => {
@@ -308,7 +322,10 @@ export const TargetSchema = z
     coverageTestsDir: z.array(path).min(1),
     /** The architect's path, which no build role's globs may match; the implementer of a task that finishes an interim form may write that form's file (add-interim-contracts). */
     contracts: path,
-    /** The writable globs per role name; a `!` glob excludes what it matches. */
+    /**
+     * The writable globs per role name; a `!` glob excludes what it matches. Under `proposal-author`
+     * they are literal Markdown documents, which it may write only for a revision at acceptance.
+     */
     writable: z.record(z.string().regex(NAME, "must be a role name"), z.array(path).min(1)),
     /** The estimated model cost a work item may reach, in USD, per auth mode (ADR 0006): real money only in `api-key` mode. */
     budgetUsd: z.strictObject({ "api-key": z.number().positive(), subscription: z.number().positive() }),
@@ -354,6 +371,10 @@ export const TargetSchema = z
         message: `the test environment's branch ${target.environments.test.branch} is the default branch, which is never force-pushed`,
       });
     }
+    (target.writable[PROPOSAL_AUTHOR] ?? []).forEach((document, index) => {
+      const problem = documentProblem(document);
+      if (problem !== undefined) ctx.addIssue({ code: "custom", path: ["writable", PROPOSAL_AUTHOR, index], message: `${document} ${problem}` });
+    });
     // A probe file under the contracts path: no role's globs may match it.
     const probe = `${target.contracts.replace(/\/$/, "")}/contract.ts`;
     for (const [role, globs] of Object.entries(target.writable)) {
@@ -383,6 +404,15 @@ function matchesGlobs(file: string, globs: readonly string[]): boolean {
 /** Whether a repository-relative path is one of the target's browser tests (`qa.browserTests`). */
 export function isBrowserTest(target: Pick<Target, "qa">, file: string): boolean {
   return matchesGlobs(file, target.qa.browserTests);
+}
+
+/**
+ * The documents outside a change's folder that a revision at acceptance may correct
+ * (`writable.proposal-author`): literal paths, none if the target lists none. The proposal author
+ * may write them only in that mode, never for a proposal.
+ */
+export function revisionDocuments(target: Pick<Target, "writable">): readonly string[] {
+  return target.writable[PROPOSAL_AUTHOR] ?? [];
 }
 
 export class TargetConfigError extends Error {

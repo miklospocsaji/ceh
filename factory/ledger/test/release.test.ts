@@ -13,6 +13,7 @@ import {
   closeAttempt,
   createWorkItem,
   findOpenApproval,
+  latestApproval,
   openApproval,
   openAttempt,
   openQuestionAttempt,
@@ -106,6 +107,18 @@ describe("migration 0011", () => {
 
     expect(closed).toMatchObject({ id: opened.id, kind: "acceptance", state: "closed", outcome, resolvedBy: OWNER, taskToken: "t-acceptance" });
     expect(await findOpenApproval(db.pool, item.id)).toBeUndefined();
+  });
+
+  it("finds the latest approval of a kind, open or closed", async () => {
+    const item = await workItem();
+    expect(await latestApproval(db.pool, item.id, "acceptance")).toBeUndefined();
+    await openApproval(db.pool, { workItemId: item.id, taskToken: "t1", kind: "acceptance" });
+    await closeApproval(db.pool, item.id, OWNER, "revise");
+    const second = await openApproval(db.pool, { workItemId: item.id, taskToken: "t2", kind: "acceptance" });
+    expect(await latestApproval(db.pool, item.id, "acceptance")).toEqual(second);
+    await closeApproval(db.pool, item.id, OWNER, "aborted");
+    await openApproval(db.pool, { workItemId: item.id, taskToken: "t3", kind: "design" });
+    expect(await latestApproval(db.pool, item.id, "acceptance")).toMatchObject({ id: second.id, state: "closed" });
   });
 
   it.each<ApprovalOutcome>(["rejected", "merged-by-hand"])("refuses the outcome %s for a proposal or design approval, which no pull request closes", async (outcome) => {

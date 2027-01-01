@@ -16,6 +16,7 @@ import {
   migrate,
   openApproval,
   openAttempt,
+  recordComment,
   setAttemptClassification,
   closeAttempt,
   storePlan,
@@ -359,6 +360,110 @@ describe("/resume", () => {
       vi.spyOn(forge, "findMergedPullRequest").mockResolvedValue(merged);
       await command("/resume Keep it short");
       expect(replies().at(-1)).toContain(ORDINARY);
+    });
+  });
+
+  describe("of an acceptance /revise that Triage did not finish (fix-revise-updates-spec, decision 7)", () => {
+    const UNMAPPED = `The work item \`${CHANGE_ID}\` goes back to your \`/revise\` in a new execution. Your revision is finished first: it is written into the specs of the change, unless that is done already, and then mapped onto the plan's tasks.`;
+    const AFTER = "The change is then built, reviewed, deployed to `test` once that is free and checked by QA, and the factory asks for your acceptance again.";
+
+    const SPECS_STAY = ", but it does not change the specs. A value other than theirs belongs in a `/revise` at the next acceptance.";
+
+    /** Stopped after a `/revise` at acceptance, with Triage's succeeded attempts for it and, after them, a review that escalated. */
+    async function revised(stopped: string, triaged: ("proposal-author" | "reviewer")[], escalatedReview = false): Promise<WorkItemRow> {
+      const workItem = await stoppedIn(escalatedReview ? "escalated" : "aborted", stopped);
+      const revise = await recordComment(db.pool, { workItemId: workItem.id, repository: TARGET.repository, issueNumber: ISSUE, githubCommentId: 7000, author: OWNER, verb: "revise", body: "/revise 120px", outcome: "applied", stateMet: "awaiting-acceptance" });
+      for (const role of triaged) {
+        const attempt = await openAttempt(db.pool, { workItemId: workItem.id, state: "reviewing", role, commentIds: [revise?.id ?? ""] });
+        await closeAttempt(db.pool, attempt.id, { outcome: "succeeded", result: {} });
+      }
+      if (escalatedReview) {
+        const review = await openAttempt(db.pool, { workItemId: workItem.id, state: "review", role: "reviewer" });
+        await closeAttempt(db.pool, review.id, { outcome: "succeeded", result: { verdict: "changes-requested", findings: [{ severity: "major", location: "a.ts:1", summary: "The spec says 80px.", task: "1.1", kind: "code" }] } });
+        await setAttemptClassification(db.pool, review.id, { kind: "spec-ambiguity", evidence: "80px or 120px?" });
+      }
+      return workItem;
+    }
+
+    it("says that the revision is finished first, with the /resume text added to it", async () => {
+      await revised("build", ["reviewer"]);
+      expect((await command("/resume 120px")).outcome).toBe("applied");
+      expect(replies().at(-1)).toContain(`${UNMAPPED} Your text is added to it. ${AFTER}`);
+      expect(replies().at(-1)).not.toMatch(/resumes from|no finished task|as guidance/);
+    });
+
+    it("takes a /resume without text, also after an escalated review that would need it", async () => {
+      await revised("reviewing", ["reviewer"], true);
+      expect((await command("/resume")).outcome).toBe("applied");
+      expect(executions.starts).toHaveLength(1);
+      expect(replies().at(-1)).toContain(`${UNMAPPED} ${AFTER}`);
+    });
+
+    it("says that a mapped revision only has its tasks reopened, and who gets the text", async () => {
+      await revised("reviewing", ["proposal-author", "reviewer"]);
+      expect((await command("/resume Keep it smooth")).outcome).toBe("applied");
+      expect(replies().at(-1)).toContain(`The work item \`${CHANGE_ID}\` goes back to your \`/revise\` in a new execution. Your revision is mapped onto the plan already, so its tasks are reopened now. The next role gets your text as guidance${SPECS_STAY} ${AFTER}`);
+    });
+
+    it("Scenario: New value after the mapping is pointed to the next revise", async () => {
+      await revised("build", ["proposal-author", "reviewer"]);
+
+      expect((await command("/resume 130px")).outcome).toBe("applied");
+
+      expect(executions.starts).toHaveLength(1);
+      expect(replies().at(-1)).toContain(`The work item \`${CHANGE_ID}\` resumes from \`build\` in a new execution. The next role gets your text as guidance${SPECS_STAY} Nothing already approved is asked for again, and no finished task is built again.`);
+    });
+
+    it("says so, too, when the resume enters Design or a fix round on an escalated review", async () => {
+      const design = await revised("build", ["proposal-author", "reviewer"]);
+      const architect = await openAttempt(db.pool, { workItemId: design.id, state: "design", role: "architect" });
+      await closeAttempt(db.pool, architect.id, { outcome: "succeeded", result: { summary: "Swipe.", contracts: ["app/contracts/src/browse.ts"], adrNeeded: [], openQuestions: [] } });
+      await command("/resume 130px");
+      expect(replies().at(-1)).toMatch(/goes back to Design/);
+      expect(replies().at(-1)).toContain(SPECS_STAY);
+
+      await db.pool.query("TRUNCATE work_items, attempts, messages, events, approvals, tasks, comments CASCADE");
+      const review = await revised("reviewing", ["proposal-author", "reviewer"], true);
+      await closeAttempt(db.pool, (await openAttempt(db.pool, { workItemId: review.id, state: "build", role: "implementer", taskId: "1.1" })).id, { outcome: "succeeded" });
+      await command("/resume 130px");
+      expect(replies().at(-1)).toMatch(/resumes from `reviewing`/);
+      expect(replies().at(-1)).toContain(SPECS_STAY);
+    });
+
+    it("does not say so without text, for an unfinished revision, without a revision or on the way to Release", async () => {
+      const silent = async (text: string) => {
+        expect((await command(text)).outcome, text).toBe("applied");
+        expect(replies().at(-1)).not.toMatch(/does not change the specs|next acceptance/);
+        await db.pool.query("TRUNCATE work_items, attempts, messages, events, approvals, tasks, comments CASCADE");
+      };
+      await revised("build", ["proposal-author", "reviewer"]);
+      await silent("/resume");
+      await revised("reviewing", ["proposal-author", "reviewer"]);
+      await silent("/resume");
+      await revised("build", ["proposal-author"]);
+      await silent("/resume 130px");
+      await stoppedIn("aborted", "build");
+      await silent("/resume 130px");
+      await revised("releasing", ["proposal-author", "reviewer"]);
+      await silent("/resume 130px");
+      await revised("build", ["proposal-author", "reviewer"]);
+      const merged: PullRequestStatus = { number: 7, url: "https://github.com/x/y/pull/7", state: "closed", merged: true, mergeCommitSha: "1".repeat(40), headSha: "2".repeat(40), headRef: CHANGE_ID, baseRef: "master", head: CHANGE_ID, base: "master", title: "Import", body: "x" };
+      vi.spyOn(forge, "findMergedPullRequest").mockResolvedValue(merged);
+      await silent("/resume 130px");
+    });
+
+    it("keeps the reply of an ordinary resume once the mapping was applied", async () => {
+      await revised("build", ["proposal-author", "reviewer"]);
+      await command("/resume");
+      expect(replies().at(-1)).toContain("resumes from `build`");
+    });
+
+    it("still refuses a /resume without text on a review that escalated after the mapping was built", async () => {
+      const workItem = await revised("reviewing", ["proposal-author", "reviewer"], true);
+      await closeAttempt(db.pool, (await openAttempt(db.pool, { workItemId: workItem.id, state: "build", role: "implementer", taskId: "1.1" })).id, { outcome: "succeeded" });
+      expect((await command("/resume")).outcome).toBe("refused");
+      expect(replies().at(-1)).toContain("`/resume <what they should change>`");
+      expect(executions.starts).toEqual([]);
     });
   });
 

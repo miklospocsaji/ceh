@@ -4,10 +4,10 @@
  * work item holds `test`, its acceptance approval is open with a task token.
  */
 import { existsSync, readdirSync } from "node:fs";
-import { environmentStatus, findOpenApproval, findWorkItemByIssue, openApproval, type WorkItemRow } from "@ceh/factory-ledger";
+import { closeAttempt, environmentStatus, findOpenApproval, findWorkItemByIssue, openApproval, openAttempt, type WorkItemRow } from "@ceh/factory-ledger";
 import { LedgerRecorder, listAttempts } from "@ceh/factory-ledger";
-import { loadRole, type Role, type RunRole } from "@ceh/factory-roles";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { loadRole, specRevisionLimits, type Role, type RunRole } from "@ceh/factory-roles";
+import { beforeEach, describe, expect, it } from "vitest";
 import { acquireTestState } from "../src/acquire-test.ts";
 import { APPROVAL_OUTPUT, cloudApprover, cloudReviser } from "../src/approval.ts";
 import { handleCommand, type CommandContext } from "../src/commands/handle.ts";
@@ -26,7 +26,7 @@ let roles: { proposalAuthor: Role; architect: Role; reviewer: Role };
 let executions: FakeExecutions;
 let ecsTasks: FakeEcsTasks;
 
-beforeAll(async () => {
+beforeEach(async () => {
   roles = { proposalAuthor: await loadRole("proposal-author", TARGET), architect: await loadRole("architect", TARGET), reviewer: await loadRole("reviewer", TARGET) };
 });
 
@@ -105,6 +105,45 @@ describe("/approve at acceptance (task 4.2)", { timeout: 60_000 }, () => {
     expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ kind: "acceptance", taskToken: TOKEN });
     expect((await current()).state).toBe("awaiting-acceptance");
     expect(repliesOn()[0]).toMatch(/as built did not go through/);
+  });
+});
+
+describe("/revise at acceptance (fix-revise-updates-spec task 2.2)", { timeout: 60_000 }, () => {
+  /** The work item with this much estimated cost so far. */
+  async function costing(usd: number): Promise<WorkItemRow> {
+    const workItem = await awaitingAcceptance();
+    await f.db.pool.query("INSERT INTO attempts (work_item_id, state, role, n, outcome, ended_at, cost_usd_estimate) VALUES ($1, 'build', 'implementer', 1, 'succeeded', now(), $2)", [workItem.id, usd]);
+    return workItem;
+  }
+  const sessions = () => specRevisionLimits().maxBudgetUsd + roles.reviewer.maxBudgetUsd;
+
+  it("counts the budget of the proposal author's mode, not a proposal's, and the reviewer's together", async () => {
+    // A proposal's budget of its own, so that the two differ.
+    roles = { ...roles, proposalAuthor: { ...roles.proposalAuthor, maxBudgetUsd: specRevisionLimits().maxBudgetUsd + 5 } };
+    const workItem = await costing(TARGET.budgetUsd.subscription - sessions() + 0.01);
+
+    const outcome = await command("/revise swipe 120px");
+
+    expect(outcome.outcome).toBe("refused");
+    expect(repliesOn()[0]).toContain(`the budget of $${sessions().toFixed(2)} for its 2 sessions`);
+    expect(await findOpenApproval(f.db.pool, workItem.id)).toMatchObject({ state: "open" });
+  });
+
+  it("is applied within both budgets, and says that the specs come first", async () => {
+    await costing(TARGET.budgetUsd.subscription - sessions());
+
+    expect((await command("/revise swipe 120px")).outcome).toBe("applied");
+    expect(repliesOn()[0]).toMatch(/proposal author first changes .* specs .*Then the reviewer maps/);
+  });
+
+  it("names the mode's limits file in /status when the revision of the specs stopped on a limit, and a proposal's for a proposal", async () => {
+    const workItem = await awaitingAcceptance();
+    for (const [state, file] of [["reviewing", "overlays/revise-specs.yaml"], ["proposal", "proposal-author.yaml"]] as const) {
+      const attempt = await openAttempt(f.db.pool, { workItemId: workItem.id, state, role: "proposal-author" });
+      await closeAttempt(f.db.pool, attempt.id, { outcome: "failed", failureReason: "max-turns" });
+      await command("/status");
+      expect(repliesOn().at(-1), state).toContain(`set in \`factory/roles/${file}\``);
+    }
   });
 });
 

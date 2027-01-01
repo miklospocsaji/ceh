@@ -773,11 +773,15 @@ A target config SHALL list under `merge.checks` the names of the check runs or c
 - **THEN** loading the target fails, and the error names the field
 
 ### Requirement: The reviewer turns an owner revision into findings
-For a `/revise` at acceptance, the reviewer SHALL run read-only, as for a review, with the overlay `overlays/revise.md` and the owner's comment in its input folder, fenced as the owner's feedback. It SHALL answer `changes-requested`, with findings naming the task whose code or tests must change, or none, and their kind. Its prompt SHALL say the comment is what must change, not something to judge.
+For a `/revise` at acceptance, the reviewer SHALL run read-only, as for a review, on the revised specs, with the overlay `overlays/revise.md` and the owner's comment in its input folder, fenced as the owner's feedback. It SHALL answer `changes-requested`, with findings naming the task whose code or tests must change, or none, and their kind. Its prompt SHALL say the comment is what must change, not something to judge, and to repeat an open finding only if it still holds.
 
 #### Scenario: Owner revision reaches the reviewer as feedback
 - **WHEN** the reviewer runs for the acceptance `/revise make the empty list say "No books yet"`
 - **THEN** its prompt holds the overlay for an owner revision, its input folder holds the comment inside the owner's-feedback fence, and its tools are exactly `Read`, `Grep` and `Glob`
+
+#### Scenario: Open findings reach the mapping
+- **WHEN** the reviewer maps a revision while task 1.5 is pending with an earlier review's finding
+- **THEN** its input folder holds that finding, and its prompt says to repeat it only if it still holds under the revised specs and the owner's comment
 
 ### Requirement: Questions at acceptance go to the reviewer
 A `/question` at acceptance SHALL run a question session of the reviewer, with the reviewer's model and prompt and the question overlay, in the change branch's worktree at its head, with Review's input folder and the last QA report as a second read root. It SHALL have the tools `Read`, `Grep` and `Glob` only, no writable paths, and the turn cap and budget of `factory/roles/overlays/question.yaml`.
@@ -855,7 +859,7 @@ The QA explorer's prompt SHALL say when each skip reason applies, that a scenari
 
 #### Scenario: QA explorer knows unchecked from skipped
 - **WHEN** the role `qa-explorer` is loaded
-- **THEN** its prompt names the four skip reasons, says that a scenario it ran out of turns for is `unchecked`, and says that one checked on `desktop` must be checked on `mobile` too
+- **THEN** its prompt names the five skip reasons, says that a scenario it ran out of turns for is `unchecked`, and says that one checked on `desktop` must be checked on `mobile` too
 
 ### Requirement: QA explorer works on data of its own
 The QA explorer's prompt SHALL say that the app may hold data from an earlier run or from a person, that it checks scenarios on new entries it creates, that it changes and deletes no entry it did not create, and that it deletes its own entries before it finishes.
@@ -924,7 +928,7 @@ The target `vocab` SHALL have a QA file with a lookup that has no sentence and l
 - **THEN** it holds the same books and words, every lookup of the older file, and one more lookup of a word and book the older file has
 
 ### Requirement: QA reports hold results and no verdict
-The QA explorer's result SHALL be `qa-report.json`: per scenario and viewport a status (`pass`, `fail`, `blocked`, `skipped` or `unchecked`), a skip reason (`not-observable`, `missing-file`, `cannot-arrange`, `other-viewport` or none), steps, screenshot names and a note; and findings with severity, location, summary and scenario or none. It SHALL have no verdict. A pass with a skip reason, or a skip without a reason and a note, SHALL leave its check open and SHALL NOT fail the report.
+The QA explorer's result SHALL be `qa-report.json`: per scenario and viewport a status (`pass`, `fail`, `blocked`, `skipped` or `unchecked`), a skip reason (`not-observable`, `missing-file`, `missing-tool`, `cannot-arrange`, `other-viewport` or none), steps, screenshot names and a note; and findings with severity, location, summary and scenario or none. It SHALL have no verdict. A pass with a skip reason, or a skip without a reason and a note, SHALL leave its check open and not fail the report.
 
 #### Scenario: Report with a verdict is refused
 - **WHEN** a QA report holds a `verdict`
@@ -1237,3 +1241,144 @@ The proposal-author role's prompt SHALL say that the text of an ADDED and of a M
 #### Scenario: Proposal author shortens a modified requirement
 - **WHEN** a live session gets an issue that adds behaviour to a requirement of 480 characters
 - **THEN** every requirement in its delta spec has at most 500 characters, and the archived specs pass the strict check
+
+### Requirement: Proposal author revises the specs at acceptance
+For an acceptance `/revise`, the proposal author SHALL run in a mode of its own, with its model, and a turn cap and budget set in the mode's own file. It SHALL write only the change's `proposal.md`, delta specs, `design.md` and `tasks.md`, and the documents the target names, and SHALL have no `WebFetch` and no Bash. Its result SHALL say whether it changed anything, what changed, what the specs do not hold, and which documents still say otherwise.
+
+#### Scenario: Revision mode has its own paths
+- **WHEN** the proposal author's acceptance mode is loaded for `vocab`
+- **THEN** it may write the four kinds of change documents and `docs/design-system.md`, not `.openspec.yaml`, a contract, source or a test, and its tools are Read, Grep, Glob, Edit and Write
+
+#### Scenario: First proposal cannot write the target's documents
+- **WHEN** the proposal author is loaded for a proposal
+- **THEN** its writable paths are those it had before, without `docs/design-system.md`
+
+#### Scenario: Revision mode has its own limits
+- **WHEN** the proposal author's acceptance mode is loaded, and its session stops on the turn cap
+- **THEN** it ran with 60 turns and $3, a proposal still has 30 turns, and the escalation and `/status` name `factory/roles/overlays/revise-specs.yaml` as the file to change
+
+### Requirement: Proposal author is told how to revise at acceptance
+The mode's prompt SHALL say that the owner's words are decisions, that the specs are changed only where they contradict them, and that every example of a changed value changes with it. It SHALL say that scenario titles, capabilities and the plan's tasks stay. Where the owner names no value, it SHALL take the one the change was already built with for this revision, or else choose one, and say so in its result.
+
+#### Scenario: Revision prompt keeps examples consistent
+- **WHEN** the mode's prompt is rendered
+- **THEN** it says that when a limit changes, the values just below and beyond it in other scenarios change too, and that scenario titles stay as they are
+
+#### Scenario: Revision prompt settles a missing value
+- **WHEN** the mode's prompt is rendered for the comment "the swipe is too short"
+- **THEN** it holds the comment in the owner's-feedback fence, and says how to choose a value the owner did not name and to report it
+
+### Requirement: Reviewer respects the owner's revisions
+Review's input folder SHALL hold every applied acceptance `/revise` of the work item, oldest first, with the `/resume` text given to its Triage, fenced as the owner's feedback. The reviewer's prompt SHALL say that they are the owner's decisions, that a later one wins, and that they win over the issue, the change's documents and the repository's. It SHALL say never to ask for an undo of one, and to check that the change does what they ask.
+
+#### Scenario: Review gets the owner's revisions
+- **WHEN** Review runs on a change that was revised twice at acceptance
+- **THEN** its input folder holds both comments in order inside the owner's-feedback fence, and its `README.md` names the file
+
+#### Scenario: Review without a revision has no such file
+- **WHEN** Review runs on a change that was never revised at acceptance
+- **THEN** its input folder holds no file of revisions
+
+#### Scenario: Reviewer is told not to undo a revision
+- **WHEN** the reviewer is loaded
+- **THEN** its prompt says that code which follows an owner revision is right where an older document says otherwise, and that such a document is at most a `minor` finding
+
+### Requirement: Reviewer accepts tests that take two forms
+The reviewer's prompt SHALL say that a task may change an existing test it would break so that it accepts the old and the new form, also in a file that `tasks.md` does not name. It SHALL say that this alone is no finding, that an old form left when no later task can remove it is at most `minor`, and that the task's own tests must accept only the new form.
+
+#### Scenario: Reviewer is told about tests that accept two forms
+- **WHEN** the reviewer is loaded for the `vocab` target
+- **THEN** its prompt says that such a test is allowed, that a leftover old form is at most a `minor` finding, and that anything else weakened in the test is still a finding
+
+### Requirement: Targets name the documents a revision may correct
+A target config MAY list, under `writable.proposal-author`, documents outside the change's folder that a revision at acceptance may correct. Each SHALL be a literal path of a Markdown file, with no wildcard, and none SHALL be under `docs/adr/`. The reviewer SHALL be told that a change to one of them is no change outside the tasks. A target that lists none SHALL load, and its revisions change only the change's folder.
+
+#### Scenario: vocab's design system can be corrected
+- **WHEN** the target `vocab` is loaded
+- **THEN** the documents a revision may correct are exactly `docs/design-system.md`
+
+#### Scenario: Wildcard document is refused
+- **WHEN** a target lists `docs/**` or `docs/adr/0001-stack.md` there
+- **THEN** loading the target fails, and the error names the path
+
+### Requirement: Planner is told about tests a task breaks
+The planner's prompt SHALL say to look in the whole repository for existing tests that a task's change will break, and to list their files among that task's tests. It SHALL say to give the task the scenario of such a test when the task makes it pass in full, and otherwise to write in `tasks.md` that the test must pass before and after the task, and which later task, if any, removes the old form from it.
+
+#### Scenario: Planner is told to look for broken tests
+- **WHEN** the planner is loaded for the `vocab` target
+- **THEN** its prompt says to search the whole repository for existing tests that a task breaks, to list their files among the task's tests, and when the task gets such a test's scenario
+
+#### Scenario: Planner is told never to plan a failing test of another task
+- **WHEN** the planner is loaded for the `vocab` target
+- **THEN** its prompt says that a test which is not the task's own must pass before and after the task, that the red gate refuses it otherwise, and that a later task removes the old form when there is one
+
+### Requirement: Test author is told to keep other tests passing
+The test author's prompt SHALL say to change an existing test that is not the task's own, and that the task will break, so that it passes on the code before and after the task, and to weaken nothing else in it. It SHALL say that the task's own tests accept only the new form, that this holds also when `tasks.md` expects such a test to fail, and that a test of behaviour the change removes is taken out in the task that removes it.
+
+#### Scenario: Test author is told to keep other tests passing
+- **WHEN** the test author is loaded for the `vocab` target
+- **THEN** its prompt says that a broken test of another task or spec must accept the old and the new form, that the task's own tests accept only the new one, and that this goes before what `tasks.md` says
+
+#### Scenario: Test author is told to take out tests of removed behaviour
+- **WHEN** the test author is loaded for the `vocab` target
+- **THEN** its prompt says that a test whose scenario the change removes, with no successor, is taken out in the task that removes the behaviour, and that no other test may be taken out
+
+### Requirement: QA explorer can drag at a position
+The QA explorer SHALL have browser tools on both viewports that move to a position, press, release, and drag from one position to another, in CSS pixels of the viewport. Between a press and its release it SHALL be able to move more than once, and to read the page and take a screenshot. No tool that drags between elements, resizes the browser or turns the mouse wheel SHALL be allowed.
+
+#### Scenario: QA explorer has the pointer tools
+- **WHEN** the role `qa-explorer` is loaded
+- **THEN** its tools on `desktop` and on `mobile` include `browser_mouse_move_xy`, `browser_mouse_down`, `browser_mouse_up` and `browser_mouse_drag_xy`, and neither `browser_drag`, `browser_resize` nor `browser_mouse_wheel`
+
+#### Scenario: Desktop drag goes an exact distance
+- **WHEN** the `desktop` browser drags from (100, 250) to (179, 250) on a page that records pointer events
+- **THEN** the page gets a mouse pointer that goes down at (100, 250) and up at (179, 250)
+
+#### Scenario: Drag is held while the page is read
+- **WHEN** a browser of either viewport presses on an element, moves 120px to the right, reads the page and takes a screenshot, moves back to 10px and releases
+- **THEN** the page read in between shows the element held at 120px, and the release is at 10px
+
+### Requirement: Mobile drags are touches
+On the `mobile` browser, the tools that press, move, release and drag at a position SHALL act as one finger: the page SHALL get touch events and touch pointer events, and SHALL scroll where it leaves touches to the browser. A press while the finger is still down, also from an earlier page, SHALL cancel that touch first. On `desktop` the tools SHALL act as a mouse.
+
+#### Scenario: Mobile drag is a touch
+- **WHEN** the `mobile` browser drags an element 80px to the right on a page that records pointer events
+- **THEN** the page gets a touch pointer that goes down, moves and goes up 80px further right, and no mouse pointer
+
+#### Scenario: Finger scrolls the page's content
+- **WHEN** the `mobile` browser drags 150px up in a list that scrolls and leaves touches to the browser
+- **THEN** the list scrolls, and the page gets a cancelled pointer
+
+#### Scenario: Second press cancels the touch
+- **WHEN** the `mobile` browser presses, moves 100px to the right, and presses again without a release
+- **THEN** the page gets a cancelled touch, and then a new touch at that position
+
+#### Scenario: Touch left down does not spoil the next page
+- **WHEN** the `mobile` browser presses on one page, opens another without a release, and drags there
+- **THEN** the second page gets the whole drag, from its press to its release
+
+### Requirement: QA explorer is told how to drag
+The QA explorer's prompt SHALL say how to find an element's position, that a drag can be held to check the page in mid-drag, that every press is released before anything else is done, and that the tools are a mouse on `desktop` and a finger on `mobile`. It SHALL say that a scenario on swiping or dragging is done with these tools, and never with a button or key that does the same.
+
+#### Scenario: QA explorer knows how to swipe
+- **WHEN** the role `qa-explorer` is loaded
+- **THEN** its prompt says to read positions with `browser_snapshot` and its `boxes` option, to press, move and release for a drag that is held or turns back, and to release every press
+
+#### Scenario: QA explorer does not swap a swipe for a button
+- **WHEN** the role `qa-explorer` is loaded
+- **THEN** its prompt says that a button or key with the same effect does not check a swipe
+
+#### Scenario: QA explorer knows how to interrupt a touch
+- **WHEN** the role `qa-explorer` is loaded
+- **THEN** its prompt says that a second press on `mobile` cancels the touch as a device does, and that a scenario only about touch is `other-viewport` on `desktop`, as one only about a mouse is on `mobile`
+
+### Requirement: QA explorer says when it lacks a tool
+The QA explorer's prompt SHALL say that a scenario is `skipped` as `missing-tool` when its WHEN needs a user action that no tool of the session can make, or whose tool is refused, with a note naming the action. It SHALL say that such a scenario is never `blocked`, and that a situation no user action brings about, such as a server error, stays `cannot-arrange`.
+
+#### Scenario: QA explorer knows a missing tool
+- **WHEN** the role `qa-explorer` is loaded
+- **THEN** its prompt says that an action no tool can make, or whose tool is refused, is `skipped` as `missing-tool` and never `blocked`, with a note naming the action
+
+#### Scenario: Server error is no missing tool
+- **WHEN** the role `qa-explorer` is loaded
+- **THEN** its prompt says that a situation no user action brings about is `cannot-arrange`, not `missing-tool`

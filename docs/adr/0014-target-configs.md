@@ -1,6 +1,6 @@
 # 0014 Target configs
 
-Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files), 2026-12-14 (template lists), 2026-12-21 (browser tests, time zone and fixtures) and 2026-12-24 (contracts a task finishes)
+Status: accepted (2026-11-15; owner decisions of 2026-11-14, brief section 7, M3.25 step 3); amended 2026-11-28 (test path lists), 2026-12-06 (environments), 2026-12-07 (QA origins and sign-in), 2026-12-11 (production and merge checks), 2026-12-13 (QA files), 2026-12-14 (template lists), 2026-12-21 (browser tests, time zone and fixtures), 2026-12-24 (contracts a task finishes) and 2027-01-01 (documents a revision may correct)
 
 ## Context
 
@@ -218,3 +218,23 @@ A design may leave a contract in an interim form, which one task of the plan mak
 - A plan may list a contract file only in a task that finishes a form in it.
 
 An exception in `target.yaml` would hold for every task of every change, which is what the loader's rule prevents.
+
+## Amendment, 2027-01-01: documents a revision may correct
+
+An owner's `/revise` at acceptance now revises the change's specs (fix-revise-updates-spec; ADR 0020, amendment of the same day). A document of the target can contradict the owner too. In `vocab` #74 `docs/design-system.md` stated the swipe distance that the owner changed. No role could write it, and Review reads it as a rule. So a target may name such documents:
+
+```yaml
+writable:
+  # … the build roles' globs, plus:
+  proposal-author:
+    - docs/design-system.md
+```
+
+- **They are documents, not globs.** The loader refuses an entry that is not the literal path of one Markdown file, and one under `docs/adr/`. The rules for every path hold too, such as none under `openspec` or `.github`.
+- **Only the proposal author may write them, and only in its mode for a `/revise` at acceptance.** For a proposal its paths are those in its YAML, as before. In the mode it may also write the change's `proposal.md`, delta specs, `design.md` and `tasks.md`. The path guard and the diff check after the session enforce this.
+- **It corrects files that exist.** A revision that creates or deletes a file is a failed attempt.
+- **The list is optional.** Without it, a revision changes only the change's folder.
+- **The reviewer is told the list,** so a change to one of these documents is no change outside the tasks.
+- **`vocab` lists exactly `docs/design-system.md`.** The owner agreed to it on 31 December 2026.
+
+This is a security boundary like the other writable paths, so it changes only through `ceh`. What a revision makes wrong in any other document is named in the issue comment for the owner.

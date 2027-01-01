@@ -31,6 +31,7 @@ const OPEN_CELL = "❔ open";
 const SKIP_CELL: Readonly<Record<QaSkipReason, string>> = {
   "not-observable": "no browser can observe it",
   "missing-file": "a file is missing",
+  "missing-tool": "QA has no tool for it",
   "cannot-arrange": "the situation cannot be arranged",
   "other-viewport": "about the other viewport",
 };
@@ -257,6 +258,21 @@ export function uncheckedScenariosBlock(run: Pick<QaRunReport, "checks" | "untes
     });
   const { text, cut } = fitted(lines, (shown) => fence(shown.join("\n")), NAME_ALL_LIMIT);
   return ["QA could not check these browser scenarios, named as the change's specs title them:", text, ...(cut ? ["This list was cut to fit the comment; the QA report's table has every scenario."] : [])];
+}
+
+/**
+ * What the owner can do about the scenarios that QA checked on no viewport and had no tool for
+ * (add-qa-swipes, decision 6); nothing when there are none. A clean run may hold them, so the
+ * acceptance comment says it just above how to answer.
+ */
+export function missingToolWarning(run: Pick<QaRunReport, "checks">): string[] {
+  const checked = checkedScenarios(run);
+  const untried = new Set(run.checks.filter((check) => check.status === "skipped" && check.skipReason === "missing-tool" && !checked.has(check.scenario)).map((check) => check.scenario)).size;
+  if (untried === 0) return [];
+  const [scenarios, them] = untried === 1 ? ["1 scenario", "it"] : [`${String(untried)} scenarios`, "them"];
+  return [
+    `⚠️ **No browser tried ${scenarios},** because QA has no tool for what the user does there. The list above names ${them}. Either try ${them} by hand before \`/approve\`, or send \`/abort\`, give QA the tool, deploy the factory and send \`/resume\`, which starts a new QA run.`,
+  ];
 }
 
 /** Why a check was not made, to follow "because". */

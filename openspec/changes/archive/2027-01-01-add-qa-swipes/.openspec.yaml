@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-31
+goal: QA swipes and drags as a user does, by mouse on desktop and by touch on
+  mobile, and says so when it lacks a tool for what a scenario needs
+x-complexity: large

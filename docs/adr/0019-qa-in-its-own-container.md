@@ -1,6 +1,6 @@
 # 0019 QA in its own container
 
-Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer); amended 2026-12-13 (uploads), 2026-12-14 (what `clean` means), 2026-12-21 (twice: the worker plans the run and judges it; what stopped a run for no fault of the target) and 2026-12-24 (the explorer's model)
+Status: accepted (owner decisions of 2026-12-06, `openspec/changes/archive/2026-12-14-add-qa-explorer/design.md`, decisions 3, 4 and 12, and the M4 doc's D4 to D6; add-qa-explorer); amended 2026-12-13 (uploads), 2026-12-14 (what `clean` means), 2026-12-21 (twice: the worker plans the run and judges it; what stopped a run for no fault of the target), 2026-12-24 (the explorer's model) and 2027-01-01 (drags and touches)
 
 ## Context
 
@@ -156,3 +156,27 @@ Accepted:
 ## Amendment, 2026-12-24: the explorer's model (upgrade-role-models)
 
 The QA explorer runs `claude-opus-5-6` instead of Opus 5.5, at the same price, as every role does (ADR 0021). Its effort is stated: `medium`. Its runs on Opus 5.5 were clean with no effort set, and a higher one could make its sessions longer. The 150 turns and $5.00 a session stay.
+
+## Amendment, 2027-01-01: drags and touches (add-qa-swipes)
+
+`vocab` #74 is about a card that is swiped, and QA had no tool that drags. Its first QA run called the swipes `blocked`, which the classifier took for `infra`, so the change was deployed again for nothing. The second skipped all 15 as `cannot-arrange`, and was `clean`.
+
+- **Four more browser tools are pre-approved on both servers (decision 1):** `browser_mouse_move_xy`, `browser_mouse_down`, `browser_mouse_up` and `browser_mouse_drag_xy`, which act at a position in CSS pixels. The servers' config gets `capabilities: ["core", "vision"]`; in 0.0.86 `vision` adds these, `browser_mouse_click_xy` and `browser_mouse_wheel`, and nothing else. `browser_snapshot` with `boxes: true` gives the positions.
+- **On `mobile` they are a finger (decision 2).** By themselves they send a mouse, also to a page with touch. `mobile`'s config names `factory/worker/src/qa-touch.ts` as `initPage`, a module the server calls with each new page. It replaces that page's `mouse.move`, `down` and `up` with ones that send `Input.dispatchTouchEvent`. So the page gets touches, and scrolls under them. A press while the finger is down cancels that touch first: otherwise a touch left down keeps the next page from getting any, and it gives QA a way to interrupt one.
+- **This depends on how 0.0.86 is built:** that it loads `initPage` and that these tools call those three functions. `qa-image.docker.test.ts` fails if an upgrade changes that.
+- **Security stays as it is (decision 3).** The tools take numbers and a button's name. Page scripts stay denied. The module runs in the server's process, but it is the factory's code in the image, owned by root, and the session can neither change it nor name another.
+- **A new skip reason, `missing-tool` (decision 5),** for a user action that no tool can make, or whose tool is refused. It is never `blocked`. The first such skip settles the check, since every session of a run has the same tools, unless the scenario was checked on the other viewport.
+- **A run with such skips can be `clean` (decision 6),** and the acceptance comment warns, just above how to answer, that no browser tried those scenarios. The owner tries them by hand, or sends `/abort`, gives QA the tool, deploys the factory and sends `/resume`.
+
+Rejected:
+- **`browser_drag`.** It goes between the middles of two elements, so it cannot drag 79px, hold or turn back, and it is a mouse on `mobile`.
+- **Chromium's own touch from the mouse** (`Emulation.setEmitTouchEventsForMouse`). Every mouse call and `browser_click` hung until it timed out.
+- **A mouse on `mobile`.** A swipe card would answer it, but it never shows a browser that takes the finger for scrolling, which is what breaks swipes on real phones.
+- **An MCP server of the factory's own with a `swipe` tool.** It needs a second connection to the same browser, and a tool for each gesture.
+- **Reading the session's denied calls instead of `missing-tool`.** A denied call does not name its scenario, and an explorer that reads its tool list never makes it.
+- **Escalating a run with `missing-tool` skips.** Some actions will never have a tool, and such a change would escalate again after every `/resume`.
+
+Accepted:
+- **The touch comes from the browser's debugging interface, not from hardware.** Chromium treats it as a touch, scrolling included; iOS Safari may differ, and no part of QA covers it.
+- **A drag in one call is as quick as a flick,** so a list may scroll further than the finger went. The prompt says so.
+- **The explorer may call too much `missing-tool`.** The note names the action, and the owner sees each scenario in the acceptance comment.

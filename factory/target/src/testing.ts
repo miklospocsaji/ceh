@@ -19,6 +19,7 @@ export const TEST_TARGET_CONFIG = {
   writable: {
     "test-author": ["app/*/test/**", "infra/test/**"],
     implementer: ["app/*/src/**", "!app/contracts/**", "infra/src/app-stack.ts", "infra/src/app/**"],
+    "proposal-author": ["docs/design-system.md"],
   },
   budgetUsd: { "api-key": 5, subscription: 80 },
   environments: {

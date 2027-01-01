@@ -7,45 +7,24 @@
  * runner's path guard enforces, never from the overlay's words; the read guard of ADR 0007 still
  * confines reads to the clone.
  */
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { QuestionAnswer } from "@ceh/factory-artifacts";
-import { parse } from "yaml";
-import { z } from "zod";
-import { Effort, RoleConfigError, RoleConfigSchema, type Role } from "./config.ts";
+import type { z } from "zod";
+import { Effort, RoleConfigSchema, type Role } from "./config.ts";
+import { ModeLimits, readModeLimits, type ModeOptions } from "./limits.ts";
 import { fence, overlay, ownerFeedbackSections, ownerText, untrusted, type OwnerFeedback, type PromptArtifact, type PromptIssue } from "./prompt.ts";
 
-const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 /** The only file that sets a question session's limits and effort. */
 export const QUESTION_LIMITS_FILE = "factory/roles/overlays/question.yaml";
 const READ_TOOLS = ["Read", "Grep", "Glob"];
 
-const QuestionLimits = z.strictObject({
-  maxTurns: z.int().positive(),
-  maxBudgetUsd: z.number().positive(),
-  effort: Effort,
-});
+const QuestionLimits = ModeLimits.extend({ effort: Effort });
 export type QuestionLimits = z.infer<typeof QuestionLimits>;
 
-export interface QuestionRoleOptions {
-  /** The repository root the overlay's YAML is read from; defaults to this repository. */
-  root?: string;
-}
+export type QuestionRoleOptions = ModeOptions;
 
 /** `maxTurns`, `maxBudgetUsd` and `effort` of `factory/roles/overlays/question.yaml`, validated; a RoleConfigError names the file. */
 export function questionLimits(options: QuestionRoleOptions = {}): QuestionLimits {
-  let data: unknown;
-  try {
-    data = parse(readFileSync(join(options.root ?? REPO_ROOT, QUESTION_LIMITS_FILE), "utf8"));
-  } catch (error) {
-    throw new RoleConfigError("question", "config", `${QUESTION_LIMITS_FILE} cannot be read: ${String(error)}`);
-  }
-  const parsed = QuestionLimits.safeParse(data);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new RoleConfigError("question", issue?.path.join(".") || "config", `${QUESTION_LIMITS_FILE}: ${issue?.message ?? "invalid"}`);
-  }
-  return parsed.data;
+  return readModeLimits("question", QUESTION_LIMITS_FILE, QuestionLimits, options);
 }
 
 /** The question mode of `author`, the proposal author or the architect. */

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CodeReviewRevisionResult, GatesResult, PlanResult } from "@ceh/factory-artifacts";
-import { closeAttempt, openAttempt, storePlan } from "@ceh/factory-ledger";
+import { closeAttempt, openAttempt, recordComment, storePlan } from "@ceh/factory-ledger";
 import { loadRole, questionLimits, renderRevisionPrompt, reviewerRevisionRole } from "@ceh/factory-roles";
 import { acceptanceQuestionSession } from "../src/acceptance-question.ts";
 import { describe, expect, it } from "vitest";
@@ -165,6 +165,38 @@ describe("the reviewer's input folder", { timeout: 60_000 }, () => {
     await removeReviewInput(again.dir);
   });
 
+  it("Scenario: Review gets the owner's revisions", async () => {
+    await builtWorkItem();
+    const workItem = await currentWorkItem(f);
+    let id = 800;
+    const comment = (verb: string, text: string, stateMet: string, outcome: "applied" | "refused" = "applied") =>
+      recordComment(f.db.pool, { workItemId: workItem.id, repository: TARGET.repository, issueNumber: ISSUE.number, githubCommentId: (id += 1), author: TARGET.owner, verb, body: `/${verb} ${text}`, outcome, stateMet });
+    const first = await comment("revise", "swipe further", "awaiting-acceptance");
+    const resume = await comment("resume", "make it 120px", "escalated");
+    await openAttempt(f.db.pool, { workItemId: workItem.id, state: "reviewing", role: "proposal-author", commentIds: [first?.id ?? "", resume?.id ?? ""] });
+    await comment("resume", "fix the flaky build", "aborted");
+    await comment("revise", "a refused one", "awaiting-acceptance", "refused");
+    await comment("revise", "an old proposal", "awaiting-proposal-approval");
+    await comment("revise", "name the button Import", "awaiting-acceptance");
+    const r = builds.review([reviewed("approve")]);
+
+    expect((await review(r.ctx, workItem)).kind).toBe("approve");
+
+    const prefix = `work-items/${CHANGE_ID}/review/1/input`;
+    const revisions = await builds.store().get(`${prefix}/revisions.md`);
+    expect([...revisions.matchAll(/untrusted-data owner-feedback\n(.*)\n/g)].map((match) => match[1])).toEqual(["swipe further", "make it 120px", "name the button Import"]);
+    expect(await builds.store().get(`${prefix}/README.md`)).toContain("`revisions.md`");
+    expect(await builds.store().exists(`${prefix}/revision.md`)).toBe(false);
+  });
+
+  it("Scenario: Review without a revision has no such file", async () => {
+    await builtWorkItem();
+    expect((await review(builds.review([reviewed("approve")]).ctx, await currentWorkItem(f))).kind).toBe("approve");
+    const prefix = `work-items/${CHANGE_ID}/review/1/input`;
+    expect(await builds.store().exists(`${prefix}/revisions.md`)).toBe(false);
+    expect(await builds.store().get(`${prefix}/README.md`)).not.toContain("revisions.md");
+  });
+
   it("Scenario: Owner revision reaches the reviewer as feedback", async () => {
     // add-acceptance-release task 3.2; design.md, decisions 3 and 10.
     await builtWorkItem();
@@ -197,6 +229,11 @@ describe("the reviewer's input folder", { timeout: 60_000 }, () => {
     expect(role.prompt.startsWith(reviewer.prompt)).toBe(true);
     expect(role.prompt).toContain("## An owner revision");
     expect(role.prompt).toContain("what must change, not something to judge");
+    // The specs were revised for the comment first, and the mapping replaces the findings still open (fix-revise-updates-spec).
+    const overlay = role.prompt.slice(reviewer.prompt.length);
+    expect(overlay).toMatch(/specs were already revised for this comment/);
+    expect(overlay).toMatch(/`open-findings\.json`.*repeat one only if it still holds under the revised specs and the owner's comment/);
+    expect(overlay).toContain("`/resume`");
 
     // Its prompt sends it to revision.md, and its result must request changes.
     const prompt = renderRevisionPrompt({ changeId: CHANGE_ID, commit: input.commit, inputDir: input.dir });

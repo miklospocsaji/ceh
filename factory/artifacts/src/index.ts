@@ -2,7 +2,7 @@ import type { z } from "zod";
 import { GatesResult } from "./gates-result.ts";
 import { ProposalResult } from "./proposal-result.ts";
 import { QaReport } from "./qa.ts";
-import { ClassificationResult, CodeReviewResult, CodeReviewRevisionResult, DesignResult, ImplementationResult, PlanResult, QuestionAnswer, ReviewResult, TestResult } from "./role-results.ts";
+import { ClassificationResult, CodeReviewResult, CodeReviewRevisionResult, DesignResult, ImplementationResult, PlanResult, QuestionAnswer, ReviewResult, SpecRevisionResult, TestResult } from "./role-results.ts";
 
 export { Capability, Complexity, ProposalResult } from "./proposal-result.ts";
 export { GATE_CHECKS, GatesResult } from "./gates-result.ts";
@@ -47,6 +47,7 @@ export {
   PlanResult,
   QuestionAnswer,
   ReviewResult,
+  SpecRevisionResult,
   TestResult,
 } from "./role-results.ts";
 
@@ -63,5 +64,6 @@ export const resultSchemas: Readonly<Record<string, z.ZodType>> = {
   "implementation-result": ImplementationResult,
   "classification-result": ClassificationResult,
   "question-answer": QuestionAnswer,
+  "spec-revision-result": SpecRevisionResult,
   "qa-report": QaReport,
 };

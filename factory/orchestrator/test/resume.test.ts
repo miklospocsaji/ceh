@@ -3,27 +3,33 @@
  * retry counts after an abort or a resume, and the `/resume` guidance reaching the next role. On
  * the work-item fixture (a temp remote, a FakeForge, the real ledger), with the command handler's
  * `/abort` and `/resume` against fake Step Functions and ECS clients. Then the resume of a design
- * from before the design check (add-interim-contracts, decision 10).
+ * from before the design check (add-interim-contracts, decision 10), and of an acceptance `/revise`
+ * that Triage did not finish (fix-revise-updates-spec, decision 7).
  */
-import { rmSync } from "node:fs";
-import { closeApproval, closeAttempt, createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, listComments, listTasks, markTaskDone, openAttempt, reopenTask, setAttemptClassification, setWorkItemState, type WorkItemRow } from "@ceh/factory-ledger";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { closeApproval, closeAttempt, createWorkItem, findOpenApproval, findWorkItemByIssue, LedgerRecorder, listAttempts, listComments, listTasks, markTaskDone, openApproval, openAttempt, reopenTask, setAttemptClassification, setWorkItemState, type WorkItemRow } from "@ceh/factory-ledger";
 import { AttemptFailed, loadRole, type Role } from "@ceh/factory-roles";
 import { testTarget } from "@ceh/factory-target/testing";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { approved, awaitApproval, cloudApprover, cloudReviser, type TaskTokens } from "../src/approval.ts";
 import { handleCommand, type CommandContext, type CommandOutcome } from "../src/commands/handle.ts";
 import { design } from "../src/design.ts";
-import { changeFileReader } from "../src/git.ts";
-import { adopt, intake, type Adoption } from "../src/intake.ts";
+import { changeFileReader, worktreePath } from "../src/git.ts";
+import { adopt, intake, resumeTarget, type Adoption } from "../src/intake.ts";
 import { plan } from "../src/plan.ts";
 import { proposal } from "../src/proposal.ts";
+import { review, reviewReopener } from "../src/review.ts";
 import { step } from "../src/step.ts";
 import { COMMANDS_INSTRUCTION } from "../src/summary.ts";
+import { triage, TRIAGE_STATE } from "../src/triage.ts";
 import { buildTask, classified, CODE, codeFor, currentWorkItem, TEST_FILE, TESTS, testsFor, useBuildHarness } from "./build-harness.ts";
+import { FakeTaskTokens } from "./deploy-fixture.ts";
 import { EXECUTION, FakeEcsTasks, FakeExecutions, NEW_EXECUTION } from "./fake-executions.ts";
 import { createFakeBuildRunner, type FakeBuildStep } from "./fake-build-runner.ts";
 import { CHANGE_FILES, createFakeRoleRunner, type FakeStep } from "./fake-role-runner.ts";
-import { BOT, CONTRACT, FINAL_CONTRACT, finishingWorkItem, ISSUE, NINE_TASKS, NINE_TASKS_MD, plannedWorkItem, planPaths, planStep, proposedWorkItem, uncheckedDesignWorkItem, useWorkItemFixture } from "./work-item-fixture.ts";
+import { builtWorkItem, finding, ownerPush, reviewed } from "./review-fixture.ts";
+import { BOT, CHANGE, CHANGE_ID, CONTRACT, FINAL_CONTRACT, finishingWorkItem, git, ISSUE, NINE_TASKS, NINE_TASKS_MD, plannedWorkItem, planPaths, planStep, proposedWorkItem, SPEC, uncheckedDesignWorkItem, useWorkItemFixture } from "./work-item-fixture.ts";
 
 const TARGET = testTarget();
 const f = useWorkItemFixture("resume");
@@ -56,7 +62,7 @@ class NoTaskTokens implements TaskTokens {
 }
 
 let executions: FakeExecutions;
-let roles: { proposalAuthor: Role; architect: Role; designReviewer: Role; planner: Role };
+let roles: { proposalAuthor: Role; architect: Role; designReviewer: Role; planner: Role; reviewer: Role };
 
 beforeAll(async () => {
   roles = {
@@ -64,6 +70,7 @@ beforeAll(async () => {
     architect: await loadRole("architect", TARGET),
     designReviewer: await loadRole("design-reviewer", TARGET),
     planner: await loadRole("planner", TARGET),
+    reviewer: await loadRole("reviewer", TARGET),
   };
 });
 
@@ -73,22 +80,21 @@ beforeEach(() => {
 
 const base = () => ({ db: f.db.pool, forge: f.forge, target: TARGET });
 
-function commandContext(): CommandContext {
-  const taskTokens = new NoTaskTokens();
+function commandContext(taskTokens: TaskTokens = new NoTaskTokens()): CommandContext {
   return {
     ...base(),
     approve: cloudApprover({ ...base(), taskTokens }),
     revise: cloudReviser({ ...base(), taskTokens }),
-    question: { runRole: () => Promise.reject(new Error("no session")), proposalAuthor: roles.proposalAuthor, architect: roles.architect },
+    question: { runRole: () => Promise.reject(new Error("no session")), proposalAuthor: roles.proposalAuthor, architect: roles.architect, reviewer: roles.reviewer },
     executions,
     ecsTasks: new FakeEcsTasks(),
   };
 }
 
 /** The owner's command on the fixture's issue, as the `command` task handles it. */
-async function owner(body: string): Promise<CommandOutcome & { commentId: number }> {
+async function owner(body: string, taskTokens?: TaskTokens): Promise<CommandOutcome & { commentId: number }> {
   const { id } = f.forge.addComment({ issueNumber: ISSUE.number, author: TARGET.owner, body });
-  return { ...(await handleCommand(commandContext(), ISSUE.number, id)), commentId: id };
+  return { ...(await handleCommand(commandContext(taskTokens), ISSUE.number, id)), commentId: id };
 }
 
 /** The work item, as a cloud execution's: it gets that execution's ARN. */
@@ -640,5 +646,171 @@ describe("resuming a design that was never checked (add-interim-contracts, decis
     expect(await currentWorkItem(f)).toMatchObject({ state: "escalated", stoppedIn: "build", executionArn: EXECUTION });
 
     expect(entered(await adoptAgain())).toMatchObject({ entry: "design", tasks: [], workItem: { state: "design" } });
+  });
+});
+
+describe("resuming an acceptance /revise (fix-revise-updates-spec, decision 7)", { timeout: 120_000 }, () => {
+  const SPEC_MD = `${CHANGE}/specs/vocab-import/spec.md`;
+  const REVISION = "the sideways swipe is too short";
+  const NOTHING: FakeStep = { result: { changed: false, whatChanged: "", notInSpecs: [], staleDocuments: [] } };
+  const TO_120: FakeStep = {
+    result: { changed: true, whatChanged: "The swipe is 120px now.", notInSpecs: [], staleDocuments: [] },
+    during: () => {
+      const path = join(worktreePath(CHANGE_ID, f.home), SPEC_MD);
+      writeFileSync(path, readFileSync(path, "utf8").replaceAll("80px", "120px"));
+      return Promise.resolve();
+    },
+  };
+  const mapped = (task: string, summary: string): FakeStep => reviewed("changes-requested", [finding("major", task, "code", summary)]);
+  const changedCode = (source: string): FakeBuildStep => ({ files: Object.fromEntries(Object.entries(codeFor(source).files ?? {}).map(([file, code]) => [file, `${code}// 120px\n`])) });
+
+  const pending = async (): Promise<string[]> => (await listTasks(f.db.pool, (await currentWorkItem(f)).id)).filter((task) => task.status === "pending").map((task) => task.taskId);
+  const triageRoles = async (): Promise<string[]> => (await listAttempts(f.db.pool, (await currentWorkItem(f)).id)).filter((attempt) => attempt.state === TRIAGE_STATE).map((attempt) => `${attempt.role} ${attempt.outcome ?? "open"}`);
+
+  /** Triage on the current work item, with its two roles scripted. */
+  async function runTriage(steps: FakeStep[]) {
+    const fake = roleContext(steps);
+    const ctx = { ...base(), runRole: fake.runRole, proposalAuthor: roles.proposalAuthor, reviewer: roles.reviewer, store: builds.store(), repo: f.repo, home: f.home, committer: BOT, taskTokens: new FakeTaskTokens() };
+    return { outcome: await triage(ctx, await currentWorkItem(f)), calls: fake.calls };
+  }
+
+  /** Three tasks built, a spec that says 80px, and the owner's `/revise` applied at acceptance: Triage's turn. */
+  async function revisedAtAcceptance(): Promise<WorkItemRow> {
+    const { id } = await inTheCloud(await builtWorkItem(f, builds));
+    ownerPush(f, SPEC_MD, SPEC.replace("uploads a vocab.db", "swipes 80px"));
+    await f.db.pool.query("UPDATE work_items SET state = 'awaiting-acceptance' WHERE id = $1", [id]);
+    await openApproval(f.db.pool, { workItemId: id, taskToken: "acceptance", kind: "acceptance" });
+    expect((await owner(`/revise ${REVISION}`, new FakeTaskTokens())).outcome).toBe("applied");
+    return currentWorkItem(f);
+  }
+
+  /** What the factory before this change did next: it mapped the comment to task 1.2, with no revision of the specs, and built it. */
+  async function mappedByTheOldFactory(): Promise<WorkItemRow> {
+    const workItem = await revisedAtAcceptance();
+    const revise = (await listComments(f.db.pool, workItem.id)).find((comment) => comment.verb === "revise");
+    const opened = await openAttempt(f.db.pool, { workItemId: workItem.id, state: TRIAGE_STATE, role: "reviewer", commentIds: [revise?.id ?? ""] });
+    const old = await closeAttempt(f.db.pool, opened.id, { outcome: "succeeded", result: { verdict: "changes-requested", findings: [finding("major", "1.2", "code", "Swipe 120px.")] } });
+    await reviewReopener({ repo: f.repo, home: f.home, committer: BOT })(base(), workItem, old);
+    await setWorkItemState(f.db.pool, workItem.id, "build", { from: "reviewing" });
+    expect((await buildTask(f, builds.create([changedCode("app/domain/src/books.ts")]), "1.2")).at(-1)?.kind).toBe("done");
+    return currentWorkItem(f);
+  }
+
+  /** The guidance and findings in the input of a task's next build. */
+  async function nextBuild(task: string): Promise<{ text: string; ownerGuidance?: string }> {
+    expect((await step(builds.create([]).ctx, await currentWorkItem(f), task)).kind).toBe("build");
+    const next = JSON.parse(await builds.store().get(`work-items/${CHANGE_ID}/tasks/${task}/next.json`)) as { input: string };
+    const text = await builds.store().get(next.input);
+    return { text, ...(JSON.parse(text) as { ownerGuidance?: string }) };
+  }
+
+  it("Scenario: Revision from before the specs could change is finished", async () => {
+    // vocab #74: mapped and built, then Review sends two tasks back for departing from the spec's 80px.
+    await mappedByTheOldFactory();
+    const r = builds.review([reviewed("changes-requested", [finding("blocker", "1.2", "code", "The spec says 80px."), finding("major", "2.1", "test", "Swipe 80px here.")]), BUG]);
+    expect(await review(r.ctx, await currentWorkItem(f))).toMatchObject({ kind: "fix-round", tasks: ["1.2", "2.1"] });
+    await abortNow();
+    expect(await currentWorkItem(f)).toMatchObject({ state: "aborted", stoppedIn: "build", reviewRounds: 1 });
+    expect(await pending()).toEqual(["1.2", "2.1"]);
+
+    const adoption = entered(await resume("120px"));
+
+    expect(adoption).toMatchObject({ entry: "revise", tasks: [], workItem: { state: "reviewing", stoppedIn: null, executionArn: NEW_EXECUTION } });
+    expect(f.forge.comments.at(-1)?.body).toContain("Your revision is finished first");
+
+    // Both sessions of Triage get both texts, and the mapping is a new one, on the revised specs.
+    const { outcome, calls } = await runTriage([TO_120, mapped("1.2", "Swipe 120px.")]);
+    expect(outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2", "2.1"], workItem: { state: "build", reviewRounds: 0 } });
+    expect(calls.map((call) => call.role)).toEqual(["proposal-author", "reviewer"]);
+    for (const text of [REVISION, "120px"]) expect(calls[0]?.item.prompt).toContain(text);
+    const mapping = (await listAttempts(f.db.pool, adoption.workItem.id)).at(-1);
+    for (const text of [REVISION, "120px"]) expect(await builds.store().get(`${mapping?.storePrefix ?? ""}/input/revision.md`)).toContain(text);
+    expect(git(f.remote, "show", `refs/heads/${CHANGE_ID}:${SPEC_MD}`)).toContain("swipes 120px");
+
+    // The fix round: no build is told 80px any more.
+    for (const task of ["1.2", "2.1"]) expect((await nextBuild(task)).text).not.toContain("80px");
+  });
+
+  it("Scenario: Finished revision resumes in the build", async () => {
+    await revisedAtAcceptance();
+    expect((await runTriage([TO_120, mapped("1.2", "Swipe 120px.")])).outcome.kind).toBe("fix-round");
+    await abortNow();
+    const sessions = await triageRoles();
+
+    // Before any build of the fix round, and after one.
+    expect(entered(await resume())).toMatchObject({ entry: "build", tasks: ["1.2"], workItem: { state: "build" } });
+    expect((await buildTask(f, builds.create([changedCode("app/domain/src/books.ts")]), "1.2")).at(-1)?.kind).toBe("done");
+    await reopenTask(f.db.pool, (await currentWorkItem(f)).id, "1.2", (await listAttempts(f.db.pool, (await currentWorkItem(f)).id)).at(-1)?.id ?? "");
+    await abortNow();
+    expect(entered(await resume("keep it smooth"))).toMatchObject({ entry: "build", tasks: ["1.2"] });
+    expect(await triageRoles()).toEqual(sessions);
+  });
+
+  it("Scenario: Escalated revision is tried again", async () => {
+    await revisedAtAcceptance();
+    // `changed: true` with no change is an invalid result.
+    const invalid: FakeStep = { result: { changed: true, whatChanged: "Nothing.", notInSpecs: [], staleDocuments: [] } };
+    expect((await runTriage([invalid, invalid, invalid])).outcome.kind).toBe("escalate");
+    expect(await currentWorkItem(f)).toMatchObject({ state: "escalated", stoppedIn: "reviewing" });
+
+    expect(entered(await resume())).toMatchObject({ entry: "revise", tasks: [], workItem: { state: "reviewing" } });
+
+    const again = await runTriage([invalid, invalid, TO_120, mapped("1.2", "Swipe 120px.")]);
+    expect(again.outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2"] });
+  });
+
+  it("enters Triage for a revision that was aborted in Triage, and answers the same when Adopt repeats", async () => {
+    await revisedAtAcceptance();
+    await expect(runTriage([NOTHING, { ...mapped("1.2", "Swipe 120px."), during: abortNow }])).rejects.toThrow();
+    expect(await currentWorkItem(f)).toMatchObject({ state: "aborted", stoppedIn: "reviewing" });
+
+    expect(entered(await resume())).toMatchObject({ entry: "revise", workItem: { state: "reviewing" } });
+    expect(entered(await adopt(base(), { issueNumber: ISSUE.number, executionArn: NEW_EXECUTION }))).toMatchObject({ entry: "revise", workItem: { state: "reviewing" } });
+
+    // The revision of the specs that succeeded is not repeated.
+    expect((await runTriage([mapped("1.2", "Swipe 120px.")])).calls.map((call) => call.role)).toEqual(["reviewer"]);
+  });
+
+  it("enters Triage for a mapping that was never applied, which reopens its tasks with no session", async () => {
+    await revisedAtAcceptance();
+    const createComment = f.forge.comment.bind(f.forge);
+    f.forge.comment = () => Promise.reject(new Error("the task died"));
+    await expect(runTriage([TO_120, mapped("1.2", "Swipe 120px.")])).rejects.toThrow("the task died");
+    f.forge.comment = createComment;
+    expect((await currentWorkItem(f)).state).toBe("reviewing");
+    await abortNow();
+
+    expect(entered(await resume("keep it smooth"))).toMatchObject({ entry: "revise", tasks: [], workItem: { state: "reviewing" } });
+    expect(f.forge.comments.at(-1)?.body).toContain("is mapped onto the plan already");
+
+    const { outcome, calls } = await runTriage([]);
+    expect(outcome).toMatchObject({ kind: "fix-round", tasks: ["1.2"] });
+    expect(calls).toEqual([]);
+    expect((await nextBuild("1.2")).ownerGuidance).toBe("keep it smooth");
+  });
+
+  it("comes before the fix round on an escalated review, which would need text", async () => {
+    const workItem = await mappedByTheOldFactory();
+    const r = builds.review([reviewed("changes-requested", [finding("blocker", "1.2", "code", "The spec says 80px.")]), classified("spec-ambiguity", "80px or 120px?")]);
+    expect((await review(r.ctx, workItem)).kind).toBe("escalate");
+
+    // This Adopt has no way to reopen a review's tasks: it reopens none.
+    expect(entered(await resume())).toMatchObject({ entry: "revise", tasks: [], workItem: { state: "reviewing" } });
+    expect(await pending()).toEqual([]);
+  });
+
+  it("does not enter Triage once acceptance was asked again, or the pull request is merged", async () => {
+    const workItem = await mappedByTheOldFactory();
+    await f.db.pool.query("UPDATE work_items SET state = 'aborted', stopped_in = 'qa' WHERE id = $1", [workItem.id]);
+    const stopped = await currentWorkItem(f);
+    expect((await resumeTarget(base(), stopped)).target?.entry).toBe("revise");
+
+    const merged = vi.spyOn(f.forge, "findMergedPullRequest").mockResolvedValue({ number: 7, url: "https://github.com/x/y/pull/7", state: "closed", merged: true, mergeCommitSha: "1".repeat(40), headSha: "2".repeat(40), headRef: CHANGE_ID, baseRef: "master", head: CHANGE_ID, base: "master", title: "Import", body: "x" });
+    expect((await resumeTarget(base(), stopped)).target?.entry).toBe("release");
+    merged.mockRestore();
+
+    await openApproval(f.db.pool, { workItemId: workItem.id, taskToken: "again", kind: "acceptance" });
+    await closeApproval(f.db.pool, workItem.id, TARGET.owner, "aborted");
+    expect((await resumeTarget(base(), stopped)).target?.entry).toBe("review");
   });
 });

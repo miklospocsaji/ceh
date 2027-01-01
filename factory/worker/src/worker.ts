@@ -582,13 +582,13 @@ async function runReview(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | 
   return exitCode;
 }
 
-/** Triage, as a waitForTaskToken task like Review: answers `{ exitCode, tasks }` (add-acceptance-release, decision 10). */
+/** Triage, as a waitForTaskToken task like Review: revises the specs, maps the owner's comment and answers `{ exitCode, tasks }` (add-acceptance-release, decision 10). */
 async function runTriage(args: WorkerArgs, deps: WorkerDeps, token: TaskToken | undefined): Promise<number> {
   if (token === undefined) throw new InvalidInput(`triage needs the task token in ${ENV.taskToken}`);
   const workItem = await requireWorkItem(deps, args.issueNumber);
   const repo = await freshClone(deps);
   const outcome = await triage(
-    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, reviewer: deps.roles.reviewer, store: deps.store, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) },
+    { db: deps.db, forge: deps.forge, target: deps.target, runRole: deps.runRole, proposalAuthor: deps.role, reviewer: deps.roles.reviewer, store: deps.store, repo, home: deps.home, ...committer(deps), ...tokensOf(deps) },
     workItem,
   );
   const exitCode = outcome.kind === "fix-round" ? WORKER_EXIT.fixRound : WORKER_EXIT.escalated;

@@ -28,9 +28,10 @@ export function isQaScreenshotName(name: string): boolean {
 
 /**
  * Why a scenario was skipped (add-release-checks, decision 6): no browser can observe it, it needs
- * a file QA was not given, its situation cannot be arranged, or it is about the other viewport.
+ * a file QA was not given, it needs a user action that none of QA's tools can make (add-qa-swipes,
+ * decision 5), its situation cannot be arranged, or it is about the other viewport.
  */
-export const QA_SKIP_REASONS = ["not-observable", "missing-file", "cannot-arrange", "other-viewport"] as const;
+export const QA_SKIP_REASONS = ["not-observable", "missing-file", "missing-tool", "cannot-arrange", "other-viewport"] as const;
 export type QaSkipReason = (typeof QA_SKIP_REASONS)[number];
 
 /**

@@ -35,6 +35,11 @@ const BROWSER_TOOLS = [
   "browser_take_screenshot",
   "browser_file_upload",
   "browser_handle_dialog",
+  // A mouse on desktop and a finger on mobile (add-qa-swipes, decision 1).
+  "browser_mouse_move_xy",
+  "browser_mouse_down",
+  "browser_mouse_up",
+  "browser_mouse_drag_xy",
 ];
 const ALLOWED = SERVERS.flatMap((server) => BROWSER_TOOLS.map((tool) => `mcp__${server}__${tool}`));
 
@@ -66,6 +71,8 @@ beforeEach(() => {
         contextOptions: mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } },
       },
       network: { allowedOrigins: ["https://test.vocab.logtion.app"] },
+      // As `serverConfig` has it: without `vision` the servers lack the position tools.
+      capabilities: ["core", "vision"],
       webmcp: false,
       outputDir: "/tmp/qa-out",
     };

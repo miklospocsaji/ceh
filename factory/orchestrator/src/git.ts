@@ -99,6 +99,20 @@ export async function resetToRemoteHead(worktree: string, branch: string, change
   return git(worktree, "rev-parse", "HEAD");
 }
 
+/** Puts the worktree back to `commit`, its branch included, with no other tracked or untracked file left; git-ignored files stay. */
+export async function restoreWorktree(worktree: string, commit: string): Promise<void> {
+  await git(worktree, "reset", "--hard", "--quiet", commit);
+  await git(worktree, "clean", "-ffdq");
+}
+
+/** What differs between `commit` and the worktree: git's status letter (`A`, `M`, `D` or `T`) per path, an untracked file as `A`. */
+export async function worktreeChanges(worktree: string, commit: string): Promise<{ status: string; path: string }[]> {
+  const fields = (await git(worktree, "diff", "--name-status", "--no-renames", "-z", commit, "--")).split("\0");
+  const tracked = fields.flatMap((status, i) => (i % 2 === 0 && status !== "" ? [{ status, path: fields[i + 1] ?? "" }] : []));
+  const untracked = (await git(worktree, "ls-files", "-z", "--others", "--exclude-standard")).split("\0").filter((path) => path !== "");
+  return [...tracked, ...untracked.map((path) => ({ status: "A", path }))];
+}
+
 /** A clone of the forge's repository at a branch's head, removed by `dispose`. */
 export interface Checkout {
   worktree: string;

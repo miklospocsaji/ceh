@@ -636,6 +636,7 @@ describe("state machine definition", () => {
       await run({ adopt: [{ success: { exitCode: 4, entry: null, changeId: null, tasks: [] } }] }, RESUMED),
       await run({ review: [{ success: { exitCode: 14, tasks: ["1.2"], ...leaky } }, { success: { exitCode: 13, tasks: [] } }, { success: { exitCode: 3, tasks: [] } }] }),
       await run({ adopt: [{ success: { ...adopted("review"), ...leaky } }] }, RESUMED),
+      await run({ adopt: [{ success: { ...adopted("revise"), ...leaky } }], triage: [{ success: { exitCode: 14, tasks: ["1.2"], ...leaky } }] }, RESUMED),
     ];
     const words = new Set([
       ...["intake", "proposal", "await-approval", "approved", "design", "plan", "step", "build", "review", "open-pr", "acquire-test", "prepare-test", "check-test", "check-qa", "escalate"],
@@ -757,6 +758,22 @@ describe("state machine definition: resuming (add-work-item-resume)", () => {
     expect(simulation.status).toBe("SUCCEEDED");
     expect(simulation.path.at(-1)).toBe("Ended");
     expect(kinds(simulation)).toEqual(["adopt"]);
+  });
+
+  it("Scenario: Revision from before the specs could change is finished", async () => {
+    const simulation = await run({ adopt: [{ success: adopted("revise") }], triage: [{ success: { exitCode: 14, tasks: ["1.2", "1.3"] } }], step: [{ exit: 20 }] }, RESUMED);
+
+    // Triage is the first state after Adopt: BuildTasks takes its tasks, and Adopt's change id.
+    expect(simulation.status).toBe("SUCCEEDED");
+    expect(commands(simulation)).toEqual([ADOPT, ["triage", ...issue], step("1.2"), build("1.2"), step("1.2"), step("1.3"), REVIEW, OPEN_PR, ...TO_TEST, ...TO_RELEASE]);
+  });
+
+  it("Scenario: Escalated revision is tried again", async () => {
+    const simulation = await run({ adopt: [{ success: adopted("revise") }], triage: [{ success: { exitCode: 3, tasks: [] } }] }, RESUMED);
+
+    expect(simulation.status).toBe("FAILED");
+    expect(simulation.error).toBe("WorkItemEscalated");
+    expect(kinds(simulation)).toEqual(["adopt", "triage"]);
   });
 
   it("escalates when Adopt fails, or answers an entry it does not know, without retrying", async () => {

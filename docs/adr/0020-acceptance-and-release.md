@@ -1,6 +1,6 @@
 # 0020 Acceptance and release
 
-Status: accepted (owner decisions of 2026-12-11, `openspec/changes/archive/2026-12-14-add-acceptance-release/design.md`, decisions 1 to 6, and decisions 7 to 20 confirmed with the proposal; add-acceptance-release)
+Status: accepted (owner decisions of 2026-12-11, `openspec/changes/archive/2026-12-14-add-acceptance-release/design.md`, decisions 1 to 6, and decisions 7 to 20 confirmed with the proposal; add-acceptance-release); amended 2026-12-29 (specs checked as archived, and the way on after the archive) and 2027-01-01 (a revision reaches the specs first)
 
 ## Context
 
@@ -87,3 +87,36 @@ Rejected:
 - A work item holds `test` for as long as the owner takes to accept it. The issues waiting behind it name it, and `/abort` or a rejection frees it.
 - The owner can still merge, push and deploy by hand. A merge is released, and a push after acceptance is reviewed before it is released. Their own production deploys stay outside the lock.
 - A change is archived on the default branch whenever it is released. The default branch never holds a released change that is still active.
+
+## Amendment, 1 January 2027 (fix-revise-updates-spec, decisions 1 to 8, 13 and 14)
+
+At acceptance of `vocab` #74 the owner asked for a longer swipe. The factory built 120px instead of 80px, and then its own Review sent the tasks back to 80px. Decision 4 says that the owner settles the spec, but no role wrote it down: the specs still said 80px, and Review never saw the comment. Left that way, the wrong limit would also have been tested by QA and archived into the main specs.
+
+- **Triage revises the specs, then maps** (extends 4). First the proposal author, in a mode of its own, changes what the comment contradicts in `proposal.md`, the delta specs, `design.md`, `tasks.md` and the documents the target names (ADR 0014). It has no Bash and no WebFetch. Where the owner names no value, it takes the one already built for this revision, or else chooses one, and says so. Then the reviewer maps the comment on the revised specs (ADR 0017, amendment of the same day). No task is reopened before both are done.
+- **One commit,** `docs(<change-id>): revise the specs for the owner's revision`, with the trailer `Factory-Revision: <attempt id>`, is pushed before the mapping. If nothing contradicts the comment, there is none. A repeated Triage finds the commit and does not revise twice.
+- **The plan stays.** The worker refuses a revision that:
+  - writes any other path, or creates or deletes a file
+  - fails strict validation, also as archived
+  - adds, removes or renames a scenario
+  - changes a task in `tasks.md`: its line with the tick, its `Depends on`, `Scenarios`, `Files`, `Tests` or `Finishes` lines, or a planned path or title it names. Other text, such as notes, may change
+- **What no scenario covers is built anyway.** The mapping reads the comment itself, and Review may not undo it. The issue comment names it, since QA has no scenario to check it by. For a scenario of its own, the owner opens a new issue.
+- **Limits.** Each of the two steps has 3 attempts, retried with their evidence. The third failure, or a turn cap or budget at once, escalates, frees `test` and reopens no task. The session that revises the specs has a turn cap and budget of its own, in `factory/roles/overlays/revise-specs.yaml`: a very small revision took 23 of a proposal's 30 turns. The budget check of `/revise` counts one session of each role, with that budget.
+- **The round's one issue comment** says what changed in the specs, or that nothing had to, which parts of the comment they do not hold, and which documents still say otherwise. Then come the findings and the tasks, as before. The owner can `/abort`; there is no second approval of the specs.
+- **`/resume` finishes a revision.** It enters Triage, wherever the work item stopped, if the latest applied `/revise` at acceptance has no successful revision of the specs with a mapping after it, and acceptance was not asked for since. This covers a Triage that was aborted or escalated, and #74, which was mapped before the factory could revise specs.
+  - The `/resume` text goes to both sessions, beside the `/revise`, and Review sees it too. So the owner can name a value there.
+  - Text newer than a successful revision that was not mapped yet revises the specs once more. Without it, that revision is not repeated.
+  - A mapping that succeeded but was not applied, since Triage stopped before the work item became `build`, is applied with no new session.
+  - Once the revision is mapped, a `/resume` text goes to the next role and does not change the specs. The reply says so, and that a value other than theirs belongs in a `/revise` at the next acceptance. Revising the specs for it would mean mapping again on a build that is under way.
+  - As elsewhere, only the `/resume` of an escalation gives new attempts.
+- **The order of entries.** A merged pull request enters Release, before everything else. Then comes an unfinished revision, then a fix round on an escalated review or QA report, and then the entry of the state it stopped in. An unfinished revision needs no `/resume` text, also where the fix round would.
+- **`test`.** A Triage that follows the `/revise` keeps it. A resumed one does not hold it, and queues for it at the test deploy.
+
+Known limits:
+- **The build roles don't get the `/resume` text that Triage got.** They get the `/revise` text; the other reaches them through the revised specs and the findings.
+- **For a revision mapped already, a `/resume` text takes the place of the `/revise` text** in the first build session after it.
+
+Rejected:
+- **Going back to Proposal.** It would ask for the proposal's approval again, then run Design and Plan on a change that is built.
+- **Letting the reviewer write the specs.** Its value is that it only reads, and it would map onto specs of its own.
+- **Only showing Review the comment.** Review would stop undoing it, but QA would test the old limit, and it would be archived.
+- **Letting the mapping give new scenarios to tasks,** for now. It changes the plan's rows, the red gate's input and `tasks.md`. First see how often it is needed.

@@ -20,7 +20,8 @@
  *    `login-failed` naming the step, and no session starts.
  * 4. Write each viewport's browser server config: the viewport, the time zone, the storage state, the origins as
  *    Chromium's host resolver rule and the server's allowed origins, WebRTC off the network, no
- *    page-registered tools, an output folder per viewport, and the login as `secrets` with the
+ *    page-registered tools, the tools that act at a position, which are a finger on `mobile`
+ *    (`qa-touch.ts`), an output folder per viewport, and the login as `secrets` with the
  *    sign-in's `code` and `state` URL parameters redacted, as a backstop.
  * 5. Run the session in the QA container with the two servers.
  * 6. Upload `messages.jsonl`, the PNG files of the output folders, `report.json` if the result
@@ -59,6 +60,8 @@ export const QA_BROWSER_VERSIONS = { mcp: "0.0.86", playwright: "1.66.0-alpha-20
 /** Where the QA image holds the browser server and its browsers (ADR 0010, the `qa` stage). */
 export const MCP_CLI = "/opt/playwright-mcp/node_modules/@playwright/mcp/cli.js";
 export const BROWSERS_PATH = "/opt/ms-playwright";
+/** The module that makes `mobile`'s position tools a finger; the browser server loads it from here. */
+export const TOUCH_HOOK = join(import.meta.dirname, "qa-touch.ts");
 
 const TARGET_VAR = "FACTORY_TARGET";
 const CHANGE_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -273,7 +276,11 @@ export function serverConfig(options: ServerConfigOptions): Record<string, unkno
       // Fargate gives no capability for Chromium's own sandbox; the container is the boundary (ADR 0019).
       launchOptions: { headless: true, chromiumSandbox: false, args: chromiumArgs(origins) },
       contextOptions: { ...VIEWPORTS[viewport], timezoneId: timezone, ...(statePath === undefined ? {} : { storageState: statePath }) },
+      ...(viewport === "mobile" ? { initPage: [TOUCH_HOOK] } : {}),
     },
+    // `vision` adds the tools that act at a position, and nothing else (add-qa-swipes, decision 1).
+    // The role allows four of the six.
+    capabilities: ["core", "vision"],
     network: { allowedOrigins: [...origins] },
     // A page may not register tools of its own.
     webmcp: false,

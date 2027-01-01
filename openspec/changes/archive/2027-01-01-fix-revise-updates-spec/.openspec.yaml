@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-31
+goal: An owner's /revise at acceptance changes the specs first, so no later
+  review undoes it, and a task that breaks other tests passes its red gate
+x-complexity: large

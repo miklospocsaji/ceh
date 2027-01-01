@@ -134,6 +134,43 @@ function wordsPage(url: URL): string {
   );
 }
 
+/**
+ * A page for drags (add-qa-swipes), with everything at fixed places. It lists each pointer and
+ * touch event it got, as `pointerdown touch 100,250` or `touchstart 100,250`. Its card, at 60,200 and 200×100, takes
+ * every touch itself and follows the pointer sideways; its list, at 60,400 and 200×200, leaves
+ * touches to the browser, so a finger scrolls it.
+ */
+const DRAG_PAGE = page(
+  "drag",
+  `<style>
+html { overflow: hidden; }
+#card, #list, #said { position: absolute; left: 60px; margin: 0; }
+#card { top: 200px; width: 200px; height: 100px; background: #cde; touch-action: none; user-select: none; }
+#list { top: 400px; width: 200px; height: 200px; overflow-y: scroll; background: #eee; user-select: none; }
+#said { top: 20px; width: 300px; }
+#events { position: absolute; top: 620px; margin: 0; }
+</style>
+<div id="said"><p id="released">not released</p><p id="scrolled">list scrolled to 0px</p></div>
+<button id="card">card held at 0px</button>
+<div id="list">${Array.from({ length: 40 }, (_, index) => `<p>Line ${String(index + 1)}</p>`).join("")}</div>
+<p id="events">events:</p>
+<script>
+const byId = (id) => document.getElementById(id);
+const card = byId("card");
+let from = null;
+const hold = (px) => { card.style.transform = "translateX(" + px + "px)"; card.textContent = "card held at " + px + "px"; };
+const note = (text) => { byId("events").textContent += " " + text + ";"; };
+const at = (point) => Math.round(point.clientX) + "," + Math.round(point.clientY);
+for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) document.addEventListener(type, (event) => note(type + " " + event.pointerType + " " + at(event)), true);
+for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) document.addEventListener(type, (event) => note(type + " " + at(event.changedTouches[0])), { capture: true, passive: true });
+card.addEventListener("pointerdown", (event) => { from = event.clientX; card.setPointerCapture(event.pointerId); });
+card.addEventListener("pointermove", (event) => { if (from !== null) hold(Math.round(event.clientX - from)); });
+card.addEventListener("pointerup", (event) => { if (from !== null) byId("released").textContent = "released at " + Math.round(event.clientX - from) + "px"; from = null; hold(0); });
+card.addEventListener("pointercancel", () => { from = null; hold(0); });
+byId("list").addEventListener("scroll", () => { byId("scrolled").textContent = "list scrolled to " + Math.round(byId("list").scrollTop) + "px"; });
+</script>`,
+);
+
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<true> {
   const host = req.headers.host ?? "";
   const url = new URL(req.url ?? "/", `http://${host}`);
@@ -156,6 +193,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<true> 
   }
   if (url.pathname === "/viewport") return send(res, 200, "text/html", VIEWPORT_PAGE);
   if (onApp && url.pathname === "/words") return send(res, 200, "text/html", wordsPage(url));
+  if (onApp && url.pathname === "/drag") return send(res, 200, "text/html", DRAG_PAGE);
   if (url.pathname === "/time") return send(res, 200, "text/html", TIME_PAGE);
 
   if (onLogin && url.pathname === "/login" && req.method === "GET") {

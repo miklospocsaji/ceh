@@ -19,6 +19,7 @@ import { designCheckDue } from "./design-check.ts";
 import type { Entry } from "./entries.ts";
 import type { HandlerContext, Transition, WorkItemState } from "./handler.ts";
 import { qaEscalation } from "./check-qa.ts";
+import { unfinishedRevision, type UnfinishedRevision } from "./resume.ts";
 import { reviewEscalation, type ReopenReview } from "./review.ts";
 
 /** The input of the Intake state: only the issue, since no work item exists yet. */
@@ -142,6 +143,7 @@ const ENTRY: Partial<Record<string, { entry: Entry; state: WorkItemState }>> = {
 
 const RELEASE = { entry: "release", state: "releasing" } as const;
 const REVIEW = { entry: "review", state: "reviewing" } as const;
+const REVISE = { entry: "revise", state: "reviewing" } as const;
 /** The final states: nothing resumes them. */
 const DONE: readonly string[] = ["released", "rejected"];
 
@@ -166,6 +168,11 @@ const STOPPED: readonly string[] = ["aborted", "escalated"];
  * design still needs its check (add-interim-contracts, decision 10): one from before that check. Its
  * state becomes `design`, so Design opens the check, with no new approval if it passes; Plan then
  * replaces the tasks.
+ *
+ * A work item whose latest `/revise` at acceptance Triage did not finish enters Triage, in
+ * `reviewing`, wherever it stopped (fix-revise-updates-spec, decision 7; `unfinishedRevision`). This
+ * comes before every other entry but Release, a fix round on an escalated review or QA report
+ * included: Adopt reopens no task, since Triage's mapping does.
  *
  * A work item escalated after a `changes-requested` review (add-reviewer: a spec ambiguity or the
  * round limit) resumes as a fix round: that review's tasks are reopened first, its review rounds
@@ -220,6 +227,8 @@ export interface ResumeTarget {
   target: { entry: Entry; state: WorkItemState } | undefined;
   /** The state the work item is in, or stopped in. */
   source: string | null;
+  /** What Triage has left to do for the owner's `/revise` at acceptance, when it enters there. */
+  revision: UnfinishedRevision | undefined;
   /** The review or QA report whose tasks are reopened for a fix round. */
   escalatedReview: AttemptRow | undefined;
   escalatedQa: AttemptRow | undefined;
@@ -231,8 +240,10 @@ export interface ResumeTarget {
 export async function resumeTarget(ctx: AdoptContext, workItem: WorkItemRow): Promise<ResumeTarget> {
   const stopped = STOPPED.includes(workItem.state);
   const source = stopped ? workItem.stoppedIn : workItem.state;
-  const found: ResumeTarget = { target: undefined, source, escalatedReview: undefined, escalatedQa: undefined, uncheckedDesign: false };
+  const found: ResumeTarget = { target: undefined, source, revision: undefined, escalatedReview: undefined, escalatedQa: undefined, uncheckedDesign: false };
   if ((await ctx.forge.findMergedPullRequest(workItem.branch)) !== undefined) return { ...found, target: RELEASE };
+  const revision = await unfinishedRevision(ctx.db, workItem);
+  if (revision !== undefined) return { ...found, target: REVISE, revision };
   const escalatedReview = await reviewEscalation(ctx.db, workItem);
   const escalatedQa = escalatedReview === undefined ? await qaEscalation(ctx.db, workItem) : undefined;
   if (escalatedReview !== undefined || escalatedQa !== undefined) return { ...found, target: ENTRY["build"], escalatedReview, escalatedQa };
