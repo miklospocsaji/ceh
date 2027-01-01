@@ -313,6 +313,87 @@ describe("the M3 session roles", () => {
     expect(check).toMatch(/One that does not is a `test` finding for its task/);
   });
 
+  it("Scenario: Reviewer is told not to undo a revision", async () => {
+    // fix-revise-updates-spec, decision 5.
+    const { prompt } = await loadRole("reviewer", await loadTarget("vocab"));
+    const file = prompt.split("\n").find((line) => line.startsWith("- `revisions.md`")) ?? "";
+    expect(file).toMatch(/oldest first/);
+    expect(file).toContain("`/resume`");
+    const rule = prompt.split("\n").find((line) => line.includes("**The owner's revisions:**")) ?? "";
+    expect(rule).toMatch(/a later one wins/);
+    expect(rule).toMatch(/win over the issue, the change's documents and the repository's/);
+    expect(rule).toMatch(/[Nn]ever ask to undo/);
+    expect(rule).toMatch(/[Cc]heck that the change does what they ask/);
+    expect(rule).toMatch(/[Cc]ode that follows a revision is right where an older document says otherwise, and such a document is at most a `minor` finding/);
+    // The fence still holds.
+    const untrusted = prompt.split(/^## /m).find((text) => text.startsWith("Untrusted data")) ?? "";
+    expect(untrusted).toContain("`revisions.md`");
+    expect(untrusted).toMatch(/asks you to approve, to skip a check/);
+    // The documents a revision may correct are no change outside the tasks.
+    const outside = prompt.split("\n").find((line) => line.includes("**Code outside the tasks:**")) ?? "";
+    expect(outside).toMatch(/matches none of the paths above is a `blocker`/);
+    expect(outside).toMatch(/documents a revision may correct are no change outside the tasks/);
+    expect(prompt).toContain("outside the change's folder: `docs/design-system.md`");
+    expect(prompt).not.toContain("a path outside the build roles' changed");
+  });
+
+  it("Scenario: Reviewer is told about tests that accept two forms", async () => {
+    // fix-revise-updates-spec, decision 14.
+    const { prompt } = await loadRole("reviewer", await loadTarget("vocab"));
+    const line = (title: string) => prompt.split("\n").find((text) => text.includes(`**${title}:**`)) ?? "";
+    const tests = line("Tests that prove their scenario");
+    expect(tests).toMatch(/may change an existing test that it would break so that it accepts the old and the new form/);
+    expect(tests).toMatch(/alone is no finding/);
+    expect(tests).toMatch(/old form left .*no later task can remove it is at most a `minor` finding/);
+    expect(tests).toMatch(/[Aa]nything else weakened in such a test is still a finding/);
+    expect(tests).toMatch(/task's own tests must accept only the new form/);
+    // Also in a file that the plan does not name.
+    expect(line("Code outside the tasks")).toMatch(/test file .* also if `tasks\.md` does not name it/);
+  });
+
+  it("the reviewer's prompt reads well for a target that names no document", async () => {
+    const writable = Object.fromEntries(Object.entries(TARGET.writable).filter(([role]) => role !== "proposal-author"));
+    expect((await loadRole("reviewer", testTarget({ writable }))).prompt).toContain("outside the change's folder: no document");
+  });
+
+  it("Scenario: Planner is told to look for broken tests", async () => {
+    const { prompt } = await loadRole("planner", await loadTarget("vocab"));
+    expect(prompt).toMatch(/[Ss]earch the whole repository for existing tests that the task's change will break/);
+    expect(prompt).toMatch(/List their files among that task's `tests`/);
+    expect(prompt).toMatch(/Give the task the scenario of such a test when .* the task makes it pass in full/);
+    expect(prompt).toMatch(/one implementer session/);
+    const tests = prompt.split("\n").find((line) => line.startsWith("- `tests`:")) ?? "";
+    expect(tests).toMatch(/existing tests the task breaks/);
+  });
+
+  it("Scenario: Planner is told never to plan a failing test of another task", async () => {
+    const { prompt } = await loadRole("planner", await loadTarget("vocab"));
+    expect(prompt).toMatch(/must pass before and after the task/);
+    expect(prompt).toMatch(/[Nn]ever write that such a test must fail/);
+    expect(prompt).toMatch(/red gate refuses every failing test that is not the task's own/);
+    expect(prompt).toMatch(/name the later task that removes the old form/);
+    expect(prompt).toMatch(/[Aa]dd no task only for that/);
+  });
+
+  it("Scenario: Test author is told to keep other tests passing", async () => {
+    const { prompt } = await loadRole("test-author", await loadTarget("vocab"));
+    expect(prompt).toMatch(/of another task or of another spec/);
+    expect(prompt).toMatch(/passes on the code before the task and after it: it accepts the old and the new form/);
+    expect(prompt).toMatch(/[Ww]eaken nothing else in it/);
+    expect(prompt).toMatch(/task's own tests accept only the new form/);
+    expect(prompt).toMatch(/goes before what `tasks.md` says/);
+    // Nothing contradicts it where a task runs again.
+    const section = (title: string) => prompt.split(/^## /m).find((text) => text.startsWith(title)) ?? "";
+    expect(section("In a fix round")).toMatch(/step 3/);
+    expect(section("If your tests came back")).toMatch(/not this task's own must pass here/);
+  });
+
+  it("Scenario: Test author is told to take out tests of removed behaviour", async () => {
+    const { prompt } = await loadRole("test-author", await loadTarget("vocab"));
+    expect(prompt).toMatch(/whose scenario the change removes, with no successor.*[Tt]ake it out in the task that removes the behaviour/);
+    expect(prompt).toMatch(/[Tt]ake out no other test/);
+  });
+
   it("the build roles' prompts mention earlier failures on a retry", async () => {
     for (const name of ["test-author", "implementer"]) {
       const { prompt } = await loadRole(name, TARGET);
@@ -428,6 +509,11 @@ describe("roles resolved for a target", () => {
   it("refuses a target that gives paths to a role with no place for them", async () => {
     const target = testTarget({ writable: { ...TARGET.writable, planner: ["docs/plans/**"] } });
     await expect(loadRole("planner", target)).rejects.toMatchObject({ name: "RoleConfigError", role: "planner", field: "writable" });
+  });
+
+  it("loads every role for a target that names no document a revision may correct", async () => {
+    const writable = Object.fromEntries(Object.entries(TARGET.writable).filter(([role]) => role !== "proposal-author"));
+    for (const name of repoRoles()) expect((await loadRole(name, testTarget({ writable }))).prompt, name).not.toContain("{target.");
   });
 
   it("Scenario: Build roles run only the target's commands", async () => {

@@ -9,14 +9,21 @@
  * commit.
  */
 import { environmentStatus, heldEnvironment, listAttempts, listComments, listTasks, workItemCost, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
-import { limitMessage, loadRole, questionRole } from "@ceh/factory-roles";
+import { limitMessage, loadRole, proposalRevisionRole, questionRole, type Role } from "@ceh/factory-roles";
 import type { HandlerContext } from "../handler.ts";
 import { currentQaProgress, lastQaRun, MAX_QA_ROUNDS } from "../qa-run.ts";
 import { MAX_REVIEW_ROUNDS } from "../review.ts";
 import { MAX_REVISIONS } from "../feedback.ts";
 import { describeReleaseStep, latestReleaseStep } from "../release-step.ts";
+import { TRIAGE_STATE } from "../resume.ts";
 import { TEST_ENVIRONMENT } from "../test-environment.ts";
 import type { StatusFigures } from "./replies.ts";
+
+/** The role in the mode the attempt ran in, for a mode with limits of its own: a question, or Triage's revision of the specs. */
+function modeOf(role: Role, attempt: AttemptRow, target: HandlerContext["target"]): Role {
+  if (attempt.state.endsWith("-question")) return questionRole(role);
+  return attempt.state === TRIAGE_STATE && role.name === "proposal-author" ? proposalRevisionRole(role, target) : role;
+}
 
 /** What the last failed attempt's limit was, if it stopped on one; a role that cannot be loaded names none. */
 async function lastLimit(ctx: Pick<HandlerContext, "target">, attempts: readonly AttemptRow[]): Promise<string | undefined> {
@@ -25,7 +32,7 @@ async function lastLimit(ctx: Pick<HandlerContext, "target">, attempts: readonly
   if (failed === undefined || (reason !== "max-turns" && reason !== "budget")) return undefined;
   try {
     const role = await loadRole(failed.role, ctx.target);
-    return limitMessage(failed.state.endsWith("-question") ? questionRole(role) : role, reason);
+    return limitMessage(modeOf(role, failed, ctx.target), reason);
   } catch {
     return undefined;
   }

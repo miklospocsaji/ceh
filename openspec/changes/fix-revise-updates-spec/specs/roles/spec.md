@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Proposal author revises the specs at acceptance
-For an acceptance `/revise`, the proposal author SHALL run in a mode of its own, with its model and limits. It SHALL write only the change's `proposal.md`, delta specs, `design.md` and `tasks.md`, and the documents the target names, and SHALL have no `WebFetch` and no Bash. Its result SHALL say whether it changed anything, what changed, what the specs do not hold, and which documents still say otherwise.
+For an acceptance `/revise`, the proposal author SHALL run in a mode of its own, with its model, and a turn cap and budget set in the mode's own file. It SHALL write only the change's `proposal.md`, delta specs, `design.md` and `tasks.md`, and the documents the target names, and SHALL have no `WebFetch` and no Bash. Its result SHALL say whether it changed anything, what changed, what the specs do not hold, and which documents still say otherwise.
 
 #### Scenario: Revision mode has its own paths
 - **WHEN** the proposal author's acceptance mode is loaded for `vocab`
@@ -12,6 +12,10 @@ For an acceptance `/revise`, the proposal author SHALL run in a mode of its own,
 #### Scenario: First proposal cannot write the target's documents
 - **WHEN** the proposal author is loaded for a proposal
 - **THEN** its writable paths are those it had before, without `docs/design-system.md`
+
+#### Scenario: Revision mode has its own limits
+- **WHEN** the proposal author's acceptance mode is loaded, and its session stops on the turn cap
+- **THEN** it ran with 60 turns and $3, a proposal still has 30 turns, and the escalation and `/status` name `factory/roles/overlays/revise-specs.yaml` as the file to change
 
 ### Requirement: Proposal author is told how to revise at acceptance
 The mode's prompt SHALL say that the owner's words are decisions, that the specs are changed only where they contradict them, and that every example of a changed value changes with it. It SHALL say that scenario titles, capabilities and the plan's tasks stay. Where the owner names no value, it SHALL take the one the change was already built with for this revision, or else choose one, and say so in its result.
@@ -38,6 +42,13 @@ Review's input folder SHALL hold every applied acceptance `/revise` of the work 
 #### Scenario: Reviewer is told not to undo a revision
 - **WHEN** the reviewer is loaded
 - **THEN** its prompt says that code which follows an owner revision is right where an older document says otherwise, and that such a document is at most a `minor` finding
+
+### Requirement: Reviewer accepts tests that take two forms
+The reviewer's prompt SHALL say that a task may change an existing test it would break so that it accepts the old and the new form, also in a file that `tasks.md` does not name. It SHALL say that this alone is no finding, that an old form left when no later task can remove it is at most `minor`, and that the task's own tests must accept only the new form.
+
+#### Scenario: Reviewer is told about tests that accept two forms
+- **WHEN** the reviewer is loaded for the `vocab` target
+- **THEN** its prompt says that such a test is allowed, that a leftover old form is at most a `minor` finding, and that anything else weakened in the test is still a finding
 
 ### Requirement: Targets name the documents a revision may correct
 A target config MAY list, under `writable.proposal-author`, documents outside the change's folder that a revision at acceptance may correct. Each SHALL be a literal path of a Markdown file, with no wildcard, and none SHALL be under `docs/adr/`. The reviewer SHALL be told that a change to one of them is no change outside the tasks. A target that lists none SHALL load, and its revisions change only the change's folder.

@@ -635,6 +635,12 @@ export async function replaceApprovalToken(db: Db, approvalId: string, taskToken
   return rows[0] === undefined ? undefined : toApproval(rows[0]);
 }
 
+/** The approval of a kind that was asked for last, open or closed; undefined before the first. */
+export async function latestApproval(db: Db, workItemId: string, kind: ApprovalKind): Promise<ApprovalRow | undefined> {
+  const { rows } = await db.query<ApprovalRecord>(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE work_item_id = $1 AND kind = $2 ORDER BY id DESC LIMIT 1`, [workItemId, kind]);
+  return rows[0] === undefined ? undefined : toApproval(rows[0]);
+}
+
 export async function findOpenApproval(db: Db, workItemId: string): Promise<ApprovalRow | undefined> {
   const { rows } = await db.query<ApprovalRecord>(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE work_item_id = $1 AND state = 'open'`, [
     workItemId,
@@ -759,8 +765,8 @@ export async function markTaskDone(db: Db, workItemId: string, taskId: string, c
 
 /**
  * Reopens a done task for a fix round (add-reviewer): it becomes pending, with no commit and the
- * review attempt that reopened it. A task this attempt reopened already is returned as it is; any
- * other task that is not done is an error.
+ * review attempt that reopened it. A task this attempt reopened or took over (`takeOverTasks`)
+ * already is returned as it is; any other task that is not done is an error.
  */
 export async function reopenTask(db: Db, workItemId: string, taskId: string, attemptId: string): Promise<TaskRow> {
   const { rows } = await db.query<TaskRecord>(
@@ -775,6 +781,21 @@ export async function reopenTask(db: Db, workItemId: string, taskId: string, att
   );
   if (again.rows[0] !== undefined) return toTask(again.rows[0]);
   throw new Error(`task ${taskId} of work item ${workItemId} is not done, and attempt ${attemptId} did not reopen it`);
+}
+
+/**
+ * An owner revision's mapping takes unfinished tasks over (fix-revise-updates-spec, decision 6):
+ * every pending task an older attempt reopened, and those in `named` that no attempt reopened yet.
+ * They name `attemptId` from then on. Returns the work item's tasks that changed hands, in plan
+ * order; none when it is repeated.
+ */
+export async function takeOverTasks(db: Db, workItemId: string, attemptId: string, named: readonly string[]): Promise<TaskRow[]> {
+  const { rows } = await db.query<TaskRecord>(
+    `UPDATE tasks SET reopened_by = $2
+     WHERE work_item_id = $1 AND status = 'pending' AND (reopened_by < $2 OR (reopened_by IS NULL AND task_id = ANY($3))) RETURNING ${TASK_COLUMNS}`,
+    [workItemId, attemptId, [...named]],
+  );
+  return rows.map(toTask).sort((a, b) => a.position - b.position);
 }
 
 /** Stores the work item's review round count; a missing work item is an error. */

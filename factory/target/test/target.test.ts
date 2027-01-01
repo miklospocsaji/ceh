@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { cloneUrl, commandArgs, isBrowserTest, listTargets, loadTarget, NoSingleTarget, onlyTarget, qaFilePath, repositoryParts, TargetConfigError } from "../src/index.ts";
+import { cloneUrl, commandArgs, isBrowserTest, listTargets, loadTarget, NoSingleTarget, onlyTarget, qaFilePath, repositoryParts, revisionDocuments, TargetConfigError } from "../src/index.ts";
 import { makeQaFiles } from "../../../targets/vocab/qa-files/make.ts";
 import { TEST_TARGET_CONFIG, testTarget } from "../src/testing.ts";
 
@@ -139,6 +139,26 @@ describe("target config", () => {
 
     const testAuthor = await failure(await rootWith({ vocab: config({ writable: { ...TEST_TARGET_CONFIG.writable, "test-author": ["app/**"] } }) }));
     expect(testAuthor.field).toBe("writable.test-author");
+  });
+
+  it("Scenario: vocab's design system can be corrected", async () => {
+    // fix-revise-updates-spec, decision 2.
+    expect(revisionDocuments(await loadTarget("vocab"))).toEqual(["docs/design-system.md"]);
+  });
+
+  it.each(["docs/**", "docs/*.md", "docs/adr/0001-stack.md", "docs/design-system.txt", "docs/design.md/", "!docs/design-system.md", "docs/design system.md", "docs/[a]b.md", "docs/{a,b}.md", "../other/design.md", "openspec/specs/roles/spec.md", ".github/notes.md"])(
+    "Scenario: Wildcard document is refused (%s)",
+    async (path) => {
+      const error = await failure(await rootWith({ vocab: config({ writable: { ...TEST_TARGET_CONFIG.writable, "proposal-author": ["docs/design-system.md", path] } }) }));
+      expect(error.target).toBe("vocab");
+      expect(error.field).toBe("writable.proposal-author.1");
+      expect(error.message).toContain(path);
+    },
+  );
+
+  it("loads a target that names no document a revision may correct", async () => {
+    const writable = Object.fromEntries(Object.entries(TEST_TARGET_CONFIG.writable).filter(([role]) => role !== "proposal-author"));
+    expect(revisionDocuments(await loadTarget("vocab", { root: await rootWith({ vocab: config({ writable }) }) }))).toEqual([]);
   });
 
   it("Scenario: Every target in the repository loads", async () => {

@@ -58,6 +58,13 @@ A resumed work item SHALL enter Triage when its latest acceptance `/revise` has 
 - **WHEN** a work item that escalated because its revision failed three times is resumed
 - **THEN** the new execution enters Triage, with 3 new attempts
 
+### Requirement: A resume says where a new value goes
+When the latest acceptance `/revise` of a work item is mapped already, the reply to a `/resume` with text SHALL say that the text goes to the next role and does not change the specs, and that a value other than the specs' belongs in a `/revise` at the next acceptance. A `/resume` without text, one that enters Release, and one whose text Triage still gets SHALL NOT say so.
+
+#### Scenario: New value after the mapping is pointed to the next revise
+- **WHEN** a work item whose `/revise` to 120px is written into the specs and mapped is aborted in `build`, and the owner sends `/resume 130px`
+- **THEN** the build resumes as before, and the reply says that the specs stay as they are and that a new value belongs in a `/revise` at the next acceptance
+
 ### Requirement: A mapping replaces the open findings
 When Triage maps a revision while tasks are still unfinished, the reviewer SHALL get the findings those tasks were reopened with. The mapping SHALL reopen the tasks it names and take over every unfinished task that was reopened before. From then on those tasks' builds SHALL get the mapping's findings and no earlier ones. The review and QA round counts SHALL start again from the mapping.
 

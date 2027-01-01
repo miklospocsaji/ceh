@@ -50,7 +50,9 @@
  * reopening; it starts with the implementer, or with the test author when a finding for it is about
  * a test; and every build of it gets the review's findings for it and runs the red gate in its
  * fix-round form. Re-planned after a review's design flaw, it starts with the test author. An
- * escalation after a session stopped on a limit names the limit (D9).
+ * escalation after a session stopped on a limit names the limit (D9). An unfinished task that an owner
+ * revision took over (fix-revise-updates-spec, decision 6) is built the same way, from the mapping on:
+ * its builds get the mapping's findings for it, possibly none, and never the earlier ones.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -86,7 +88,7 @@ import { commitPaths, ensureWorktree, type GitIdentity } from "./git.ts";
 import type { HandlerContext } from "./handler.ts";
 import { grantedContractFiles, taskInterimForms } from "./interim-forms.ts";
 import { QA_ROLE, qaFindingsFor } from "./qa-run.ts";
-import { resumeGuidance, retriesSince, revisionGuidance } from "./resume.ts";
+import { resumeGuidance, retriesSince, revisionGuidance, TRIAGE_STATE } from "./resume.ts";
 
 export { MAX_IMPLEMENTER_ATTEMPTS, MAX_INFRA_FAILURES, MAX_TEST_AUTHOR_ATTEMPTS };
 
@@ -103,6 +105,7 @@ const MAX_REPEATED = 20;
 const REGULAR_MODES: readonly string[] = ["100644", "100755", "000000"];
 
 const BUILD = "build";
+const TEST_AUTHOR = "test-author";
 /** The trailer that ties a task commit to the build attempt it came from, so a repeated step finds it. */
 const ATTEMPT_TRAILER = "Factory-Attempt";
 
@@ -177,7 +180,7 @@ function startOf(task: TaskRow): bigint {
  * What a reopened task's builds get from the review or the QA report that reopened it; undefined
  * for a task never reopened.
  */
-interface FixRound {
+export interface FixRound {
   /** A review's findings for the task. */
   findings?: CodeReviewFinding[];
   /** A QA report's failed scenarios and findings for the task (add-qa-explorer, decision 9). */
@@ -186,9 +189,10 @@ interface FixRound {
   testFirst: boolean;
 }
 
-async function fixRoundOf(ctx: StepContext, item: WorkItemRow, task: TaskRow): Promise<FixRound | undefined> {
+export async function fixRoundOf(ctx: Pick<HandlerContext, "db">, item: WorkItemRow, task: TaskRow): Promise<FixRound | undefined> {
   if (task.reopenedBy === null) return undefined;
-  const reopening = (await listAttempts(ctx.db, item.id)).find((attempt) => attempt.id === task.reopenedBy);
+  const attempts = await listAttempts(ctx.db, item.id);
+  const reopening = attempts.find((attempt) => attempt.id === task.reopenedBy);
   const tasks = await listTasks(ctx.db, item.id);
   const replanned = BigInt(task.planAttemptId) > BigInt(task.reopenedBy);
   if (reopening?.role === QA_ROLE) {
@@ -201,7 +205,10 @@ async function fixRoundOf(ctx: StepContext, item: WorkItemRow, task: TaskRow): P
   const parsed = CodeReviewResult.safeParse(reopening?.result);
   const last = tasks.at(-1)?.taskId === task.taskId;
   const findings = parsed.success ? parsed.data.findings.filter((finding) => finding.task === task.taskId || (last && finding.task === null)) : [];
-  return { findings, testFirst: replanned || findings.some((finding) => finding.kind === "test") };
+  // A mapping can take over a task that was re-planned and never built: its tests are still to be written.
+  const tested = attempts.some((attempt) => attempt.state === BUILD && attempt.taskId === task.taskId && attempt.role === TEST_AUTHOR && attempt.outcome === "succeeded" && BigInt(attempt.id) > BigInt(task.planAttemptId));
+  const untested = reopening?.state === TRIAGE_STATE && !tested;
+  return { findings, testFirst: replanned || untested || findings.some((finding) => finding.kind === "test") };
 }
 
 // ---------------------------------------------------------------------------------------------

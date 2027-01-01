@@ -29,6 +29,7 @@ export {
   findWorkItemByIssue,
   incrementDesignFlaws,
   IssueHasWorkItem,
+  latestApproval,
   latestReview,
   listAttempts,
   listAttemptTurns,
@@ -55,6 +56,7 @@ export {
   setWorkItemState,
   StateChanged,
   storePlan,
+  takeOverTasks,
   workItemCost,
 } from "./queries.ts";
 export type {

@@ -32,6 +32,12 @@ writable:
     - "!app/contracts/**"
     - infra/src/app-stack.ts
     - infra/src/app/**
+  # Documents, not globs: what the proposal author may correct beside the change's folder, only in
+  # its mode for an owner's /revise at acceptance, never for a proposal (fix-revise-updates-spec,
+  # ADR 0014). The owner agreed to this file on 31 December 2026: it states the swipe distances,
+  # and Review reads it as a rule.
+  proposal-author:
+    - docs/design-system.md
 # Estimated model cost per work item, in USD, per auth mode (brief, section 8): real money in
 # api-key mode, only the SDK's estimate in subscription mode. Checked before a /revise or
 # /question; not enforced during a run before M6.

@@ -33,7 +33,9 @@
  * A `/resume` with no text of a work item escalated after a `changes-requested` review is refused:
  * it resumes as a fix round, and the builders need the owner's guidance (add-reviewer). So is one
  * of a work item escalated on a QA run's report (add-qa-explorer, `qaEscalation`).
- * So is one of a work item stopped in `releasing` whose unmerged branch was changed after its archive
+ * Neither is refused while an acceptance `/revise` is unfinished: that is finished first, in Triage,
+ * and needs no text (fix-revise-updates-spec, decision 7).
+ * A `/resume` is refused, too, of a work item stopped in `releasing` whose unmerged branch was changed after its archive
  * commit: the reply gives the commands that reset it (fix-spec-length-at-release, decision 7).
  * An unknown verb is `unknown` in every state. `/resume` is "running" while DescribeExecution says
  * so, whatever the state; a work item in a running state whose execution ended (stopped or failed
@@ -64,16 +66,15 @@ import {
   type Stage,
   type WorkItemRow,
 } from "@ceh/factory-ledger";
-import { effectiveAuthMode, questionLimits, type Role, type RunRole } from "@ceh/factory-roles";
+import { effectiveAuthMode, questionLimits, specRevisionLimits, type Role, type RunRole } from "@ceh/factory-roles";
 import type { Approver, Reviser, TaskTokens } from "../approval.ts";
 import type { ArtifactStore } from "../build-io.ts";
 import { pendingDesignFlaw } from "../design-flaw.ts";
 import { MAX_QUESTIONS, MAX_REVISIONS } from "../feedback.ts";
 import type { HandlerContext } from "../handler.ts";
-import { qaEscalation } from "../check-qa.ts";
 import { resumeTarget } from "../intake.ts";
 import type { ResetCommands } from "../reset-commands.ts";
-import { reviewEscalation } from "../review.ts";
+import { triageProgress } from "../resume.ts";
 import { freeTestLocked, TEST_ENVIRONMENT, type FreeOutcome } from "../test-environment.ts";
 import { ABORT_ERROR, clusterOf, latestOpenTask, resumeExecutionName, type EcsTasks, type Executions } from "./executions.ts";
 import { parseCommand, type Command, type KnownVerb } from "./parse.ts";
@@ -103,6 +104,7 @@ import {
   resumeNoWorkItemReply,
   resumePullRequestOpenReply,
   resumeRunningReply,
+  finishingRevisionReply,
   resumingReply,
   revisedReply,
   reviseFailedReply,
@@ -121,7 +123,7 @@ export interface QuestionContext {
   runRole: RunRole;
   proposalAuthor: Role;
   architect: Role;
-  /** The reviewer, who revises and answers at acceptance; the worker always gives it. */
+  /** The reviewer, who maps a revision and answers at acceptance; the worker always gives it. */
   reviewer?: Role;
   /** The artifact store, where each task's last green gates are, for a question at acceptance; the worker always gives it. */
   store?: ArtifactStore;
@@ -450,6 +452,8 @@ async function decideAbort(ctx: CommandContext, command: Command, workItem: Work
  * the work item `pr-open`. A `released` or `rejected` work item is done. A name taken already (a redelivery) counts as started. The new
  * execution's Adopt stores its ARN, so a start that never ran can be repeated; the comment's text is
  * the guidance the next role gets. The reply names where Adopt enters by Adopt's own decision.
+ * Once the latest acceptance `/revise` is mapped, it also says that the text does not change the
+ * specs (fix-revise-updates-spec, decision 14), except on the way to Release.
  */
 async function decideResume(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined, recorded: CommentRow): Promise<Decision> {
   if (workItem === undefined) return { outcome: "refused", reply: resumeNoWorkItemReply(command) };
@@ -466,21 +470,23 @@ async function decideResume(ctx: CommandContext, command: Command, workItem: Wor
   if (ctx.executions === undefined) throw new Error("no Step Functions client configured");
   const { executions } = ctx;
   if ((await executions.describe(workItem.executionArn)).status === "RUNNING") return { outcome: "refused", reply: resumeRunningReply(command, workItem) };
-  if (command.text === "" && (await reviewEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
-  if (command.text === "" && (await qaEscalation(ctx.db, workItem)) !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command, "qa") };
   // Before the start: the new execution's Adopt changes what this reads.
-  const { uncheckedDesign, source } = await resumeTarget(ctx, workItem);
+  const { target, uncheckedDesign, source, revision, escalatedReview, escalatedQa } = await resumeTarget(ctx, workItem);
+  if (command.text === "" && escalatedReview !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command) };
+  if (command.text === "" && escalatedQa !== undefined) return { outcome: "refused", reply: resumeNeedsGuidanceReply(command, "qa") };
   if (source === "releasing" && ctx.changedAfterArchive !== undefined && (await ctx.forge.findMergedPullRequest(workItem.branch)) === undefined) {
     const changed = await ctx.changedAfterArchive(workItem);
     if (changed !== undefined) return { outcome: "refused", reply: resumeArchivedBranchReply(command, workItem, changed) };
   }
   const design = uncheckedDesign ? ((await pendingDesignFlaw(ctx.db, workItem.id)) === undefined ? "unchecked" : "flawed") : undefined;
+  const guidance = command.text === "" ? "none" : target?.entry !== "release" && (await triageProgress(ctx.db, workItem.id))?.mapping !== undefined ? "after-mapping" : "given";
   try {
     await executions.start(resumeExecutionName(workItem.issueNumber, recorded.githubCommentId), JSON.stringify({ issueNumber: workItem.issueNumber, resume: true }));
   } catch (error) {
     if (!(error instanceof Error && error.name === "ExecutionAlreadyExists")) throw error;
   }
-  return { outcome: "applied", reply: resumingReply(workItem, command.text !== "", design) };
+  if (revision !== undefined) return { outcome: "applied", reply: finishingRevisionReply(workItem, guidance, revision) };
+  return { outcome: "applied", reply: resumingReply(workItem, guidance, design) };
 }
 
 async function decideApprove(ctx: CommandContext, workItem: WorkItemRow | undefined): Promise<Decision> {
@@ -507,7 +513,9 @@ async function decideApprove(ctx: CommandContext, workItem: WorkItemRow | undefi
 /**
  * `/revise` (add-approval-feedback design, "Command handler: /revise"): refused without text,
  * after the stage's 5th applied revision, or when the cost so far plus the author's per-attempt
- * budget exceeds the target's for the auth mode; otherwise the reviser closes the approval as `revise`, moves the
+ * budget exceeds the target's for the auth mode (at acceptance that of the proposal
+ * author's revision mode and the reviewer's together, since Triage runs both:
+ * fix-revise-updates-spec, decisions 8 and 14); otherwise the reviser closes the approval as `revise`, moves the
  * work item back and resumes the execution.
  */
 async function decideRevise(ctx: CommandContext, command: Command, workItem: WorkItemRow | undefined): Promise<Decision> {
@@ -520,7 +528,7 @@ async function decideRevise(ctx: CommandContext, command: Command, workItem: Wor
   const revisions = (await stageComments(ctx.db, workItem.id, stage)).filter((comment) => comment.verb === "revise");
   if (revisions.length >= MAX_REVISIONS) return { outcome: "refused", reply: revisionLimitReply(command, workItem, stage, MAX_REVISIONS) };
   const author = authorOf(ctx, stage);
-  const overBudget = await budgetRefusal(ctx, command, workItem, author, author.maxBudgetUsd);
+  const overBudget = await budgetRefusal(ctx, command, workItem, author, stage === "acceptance" ? [specRevisionLimits().maxBudgetUsd, author.maxBudgetUsd] : [author.maxBudgetUsd]);
   if (overBudget !== undefined) return overBudget;
 
   const result = await ctx.revise(workItem, ctx.target.owner, ctx.db);
@@ -555,7 +563,7 @@ async function decideQuestion(ctx: CommandContext, command: Command, workItem: W
   const asked = (await stageQuestions(ctx.db, workItem.id, stage)).filter(({ attempt }) => attempt?.outcome !== "failed");
   if (asked.length >= MAX_QUESTIONS) return { outcome: "refused", reply: questionLimitReply(command, workItem, stage, MAX_QUESTIONS) };
   const author = authorOf(ctx, stage);
-  const overBudget = await budgetRefusal(ctx, command, workItem, author, questionLimits().maxBudgetUsd);
+  const overBudget = await budgetRefusal(ctx, command, workItem, author, [questionLimits().maxBudgetUsd]);
   if (overBudget !== undefined) return overBudget;
 
   const approval = await findOpenApproval(ctx.db, workItem.id);
@@ -575,16 +583,16 @@ async function notAwaiting(ctx: CommandContext, workItem: WorkItemRow | undefine
 }
 
 /**
- * The refusal when the work item's cost so far plus a session's budget exceeds the target's budget
- * for the auth mode `author`'s session would run in. The cost counts every attempt, whatever its
+ * The refusal when the work item's cost so far plus the budgets of the command's sessions exceeds the
+ * target's budget for the auth mode `author`'s session would run in. The cost counts every attempt, whatever its
  * mode (add-cloud-subscription-auth design, D5).
  */
-async function budgetRefusal(ctx: CommandContext, command: Command, workItem: WorkItemRow, author: Role, sessionUsd: number): Promise<Decision | undefined> {
+async function budgetRefusal(ctx: CommandContext, command: Command, workItem: WorkItemRow, author: Role, sessionsUsd: readonly number[]): Promise<Decision | undefined> {
   const authMode = effectiveAuthMode(author, ctx.env ?? process.env);
   const budgetUsd = ctx.target.budgetUsd[authMode];
   const cost = await workItemCost(ctx.db, workItem.id);
-  if (cost + sessionUsd <= budgetUsd) return undefined;
-  return { outcome: "refused", reply: overBudgetReply(command, cost, sessionUsd, budgetUsd, authMode) };
+  if (cost + sessionsUsd.reduce((sum, usd) => sum + usd, 0) <= budgetUsd) return undefined;
+  return { outcome: "refused", reply: overBudgetReply(command, cost, sessionsUsd, budgetUsd, authMode) };
 }
 
 function stageOf(workItem: WorkItemRow): Stage {
@@ -592,7 +600,7 @@ function stageOf(workItem: WorkItemRow): Stage {
   return workItem.state === "awaiting-design-approval" ? "design" : "proposal";
 }
 
-/** Whose session revises or answers at a stage: at acceptance the reviewer (add-acceptance-release, decision 3). */
+/** Whose session revises or answers at a stage: at acceptance the reviewer (add-acceptance-release, decision 3), before whom Triage runs the proposal author. */
 function authorOf(ctx: CommandContext, stage: Stage): Role {
   if (stage === "acceptance") {
     if (ctx.question.reviewer === undefined) throw new Error("no reviewer configured for the acceptance stage");

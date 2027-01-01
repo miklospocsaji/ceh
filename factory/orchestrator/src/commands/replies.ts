@@ -7,6 +7,7 @@
  */
 import type { AuthMode, WorkItemRow } from "@ceh/factory-ledger";
 import type { QaProgressEvent } from "../qa-run.ts";
+import type { UnfinishedRevision } from "../resume.ts";
 import { AFTER_RESET, resetCommands, type ResetCommands } from "../reset-commands.ts";
 import { KNOWN_VERBS, type Command, type KnownVerb } from "./parse.ts";
 
@@ -121,13 +122,26 @@ export function localRunReply(command: Command, workItem: WorkItemRow): string {
 const APPROVER = "the owner's approval for a `large` change, the design reviewer's for a `medium` one.";
 
 /**
+ * The text of a `/resume`: `none`; `given`, for the next role; or `after-mapping`, for the next role
+ * too, once the latest `/revise` at acceptance is mapped, so that it no longer reaches the specs
+ * (fix-revise-updates-spec, decision 14).
+ */
+export type Guidance = "none" | "given" | "after-mapping";
+
+function guidanceSentence(guidance: Guidance): string {
+  if (guidance === "none") return "";
+  const next = " The next role gets your text as guidance";
+  return guidance === "given" ? `${next}.` : `${next}, but it does not change the specs. A value other than theirs belongs in a \`/revise\` at the next acceptance.`;
+}
+
+/**
  * `/resume` that started a new execution. `design` is set when it enters Design for a design that was
  * never checked (add-interim-contracts, decision 10): `unchecked`, or `flawed` when the build found a
  * flaw in it, which skips its check.
  */
-export function resumingReply(workItem: WorkItemRow, guided: boolean, design?: "unchecked" | "flawed"): string {
+export function resumingReply(workItem: WorkItemRow, text: Guidance, design?: "unchecked" | "flawed"): string {
   const from = workItem.stoppedIn ?? workItem.state;
-  const guidance = guided ? " The next role gets your text as guidance." : "";
+  const guidance = guidanceSentence(text);
   if (design !== undefined) {
     const why =
       design === "flawed"
@@ -136,6 +150,15 @@ export function resumingReply(workItem: WorkItemRow, guided: boolean, design?: "
     return `The work item \`${workItem.changeId}\` goes back to Design in a new execution: ${why}${guidance}`;
   }
   return `The work item \`${workItem.changeId}\` resumes from \`${from}\` in a new execution.${guidance} Nothing already approved is asked for again, and no finished task is built again.`;
+}
+
+/** `/resume` that started a new execution in Triage, which finishes the owner's `/revise` at acceptance (fix-revise-updates-spec, decision 7). */
+export function finishingRevisionReply(workItem: WorkItemRow, text: Guidance, revision: UnfinishedRevision): string {
+  const first =
+    revision === "unmapped"
+      ? `Your revision is finished first: it is written into the specs of the change, unless that is done already, and then mapped onto the plan's tasks.${text === "none" ? "" : " Your text is added to it."}`
+      : `Your revision is mapped onto the plan already, so its tasks are reopened now.${guidanceSentence(text)}`;
+  return `The work item \`${workItem.changeId}\` goes back to your \`/revise\` in a new execution. ${first} The change is then built, reviewed, deployed to \`test\` once that is free and checked by QA, and the factory asks for your acceptance again.`;
 }
 
 /** `/resume` while the execution runs. */
@@ -226,13 +249,16 @@ export function questionLimitReply(command: Command, workItem: WorkItemRow, stag
   return `${quote(command)}\n\n${capital(subject(stage, workItem))} has reached the limit of ${String(limit)} questions, so no session ran. Reply \`/approve\` or \`/revise\`. The approval is still open.`;
 }
 
-export function overBudgetReply(command: Command, costUsd: number, sessionUsd: number, budgetUsd: number, authMode: AuthMode): string {
-  return `${quote(command)}\n\nThe work item's estimated cost so far is ${usd(costUsd)}. With this session's budget of ${usd(sessionUsd)} it could exceed the target's budget of ${usd(budgetUsd)} per work item in \`${authMode}\` mode, so your \`/${command.written}\` was not applied. The approval is still open.`;
+/** `sessionsUsd`: the per-attempt budget of each session the command would start. */
+export function overBudgetReply(command: Command, costUsd: number, sessionsUsd: readonly number[], budgetUsd: number, authMode: AuthMode): string {
+  const total = usd(sessionsUsd.reduce((sum, session) => sum + session, 0));
+  const added = sessionsUsd.length === 1 ? `this session's budget of ${total}` : `the budget of ${total} for its ${String(sessionsUsd.length)} sessions`;
+  return `${quote(command)}\n\nThe work item's estimated cost so far is ${usd(costUsd)}. With ${added} it could exceed the target's budget of ${usd(budgetUsd)} per work item in \`${authMode}\` mode, so your \`/${command.written}\` was not applied. The approval is still open.`;
 }
 
 export function revisedReply(workItem: WorkItemRow, stage: StageName): string {
   if (stage === "acceptance") {
-    return `The reviewer maps your comment onto the plan's tasks of \`${workItem.changeId}\`. They are reopened and built again, the change is reviewed, deployed to \`test\` and checked by QA, and the factory asks for your acceptance again. The work item is now \`reviewing\` and keeps \`test\`.`;
+    return `The proposal author first changes what your comment contradicts in the specs of \`${workItem.changeId}\`. Then the reviewer maps your comment onto the plan's tasks. They are reopened and built again, the change is reviewed, deployed to \`test\` and checked by QA, and the factory asks for your acceptance again. The work item is now \`reviewing\` and keeps \`test\`.`;
   }
   return `The ${AUTHOR[stage]} revises ${subject(stage, workItem)} with your comment, from the branch's head. The work item is now \`${stage}\`, and the factory will ask for your approval again.`;
 }

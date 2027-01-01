@@ -42,6 +42,24 @@ export const DesignResult = z.strictObject({
 });
 export type DesignResult = z.infer<typeof DesignResult>;
 
+/**
+ * The proposal author's result when it revises the specs for an owner's `/revise` at acceptance
+ * (fix-revise-updates-spec, decision 4). Triage checks `changed` against the worktree's diff.
+ */
+export const SpecRevisionResult = z
+  .strictObject({
+    /** Whether it changed any file. */
+    changed: z.boolean(),
+    /** For the owner: what the files now say, and the values it had to choose. Empty when nothing changed. */
+    whatChanged: z.string(),
+    /** The parts of the owner's comment that the specs do not hold. */
+    notInSpecs: z.array(text),
+    /** The documents it may not write that still say otherwise, each with what it says. */
+    staleDocuments: z.array(z.strictObject({ path: text, says: text })),
+  })
+  .refine((result) => !result.changed || result.whatChanged.trim() !== "", { message: "must say what changed when `changed` is true", path: ["whatChanged"] });
+export type SpecRevisionResult = z.infer<typeof SpecRevisionResult>;
+
 /** A question session's answer to an owner's `/question` (add-approval-feedback): nothing else. */
 export const QuestionAnswer = z.strictObject({ answer: text });
 export type QuestionAnswer = z.infer<typeof QuestionAnswer>;

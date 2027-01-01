@@ -142,6 +142,7 @@
  *                                       +-- build -----------> BuildTasks, on Adopt's change id and tasks
  *                                       +-- review ----------> Review
  *                                       +-- acceptance ------> Review (then the test deploy, QA and AwaitAcceptance)
+ *                                       +-- revise ----------> Triage (an acceptance /revise it did not finish), then BuildTasks
  *                                       +-- release ---------> AcquireRelease
  *                                       +-- anything else ---> Escalate
  *
@@ -224,7 +225,7 @@ export const DEPLOY_TIMEOUT_SECONDS = 90 * 60;
 export const QA_TIMEOUT_SECONDS = 60 * 60;
 /** How long CheckQA may take before the execution escalates: it may run the classifier and reopen tasks. */
 export const CHECK_QA_TIMEOUT_SECONDS = 60 * 60;
-/** How long Triage may take before the execution escalates: one reviewer session, then reopening (add-acceptance-release). */
+/** How long Triage may take before the execution escalates: the proposal author's and the reviewer's sessions, then reopening (add-acceptance-release, fix-revise-updates-spec). */
 export const TRIAGE_TIMEOUT_SECONDS = 60 * 60;
 /** The wait before Merge reads the target's checks again (add-acceptance-release, decision 12). */
 export const MERGE_WAIT_SECONDS = 60;
@@ -253,6 +254,8 @@ const ENTRY_STATES: Record<Entry, string> = {
   review: "Review",
   // A work item stopped at acceptance goes through Review, the test deploy and QA again (add-acceptance-release).
   acceptance: "Review",
+  // An acceptance `/revise` that Triage did not finish: it answers the tasks BuildTasks takes (fix-revise-updates-spec).
+  revise: "Triage",
   // In Release: AcquireRelease, then each Release state skips what is done.
   release: "AcquireRelease",
 };
@@ -611,7 +614,8 @@ export function definition(config: WorkerTaskConfig): StateMachineDefinition {
       // owner's decision is all that is kept; a merge at acceptance answers `approve`.
       AwaitAcceptance: tokenState([quote("await-acceptance"), quote("--issue"), ISSUE], { Output: DECISION_OUTPUT, Next: "AcceptanceDecision" }),
       AcceptanceDecision: decisionChoice("Triage", "Archive"),
-      // Triage answers like Review: the reviewer maps the owner's revision to reopened tasks (14).
+      // Triage answers like Review: the owner's revision is written into the specs and mapped to
+      // reopened tasks (14). It is also the first state after Adopt for a revision it did not finish.
       Triage: tokenState([quote("triage"), quote("--issue"), ISSUE], {
         TimeoutSeconds: TRIAGE_TIMEOUT_SECONDS,
         Assign: { tasks: expr(`$states.result.exitCode = ${String(WORKER_EXIT.fixRound)} ? [$states.result.tasks] : $tasks`) },

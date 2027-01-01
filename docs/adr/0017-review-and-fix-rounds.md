@@ -1,6 +1,6 @@
 # 0017 Review and fix rounds
 
-Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer; amended 2026-12-07 by add-qa-explorer, 2026-12-11 by add-acceptance-release, 2026-12-21 by add-test-defect-route, 2026-12-24 by upgrade-role-models and 2026-12-29 by fix-red-gate-built-scenarios)
+Status: accepted (owner decisions of 2026-11-27, `docs/m4-review-preview-qa-release.md` sections 3, 11 and 13 (D1, D2, D7, D9), and the planning of add-reviewer; add-reviewer; amended 2026-12-07 by add-qa-explorer, 2026-12-11 by add-acceptance-release, 2026-12-21 by add-test-defect-route, 2026-12-24 by upgrade-role-models, 2026-12-29 by fix-red-gate-built-scenarios and 2027-01-01 by fix-revise-updates-spec)
 
 ## Context
 
@@ -106,3 +106,33 @@ Two more risks are accepted for returned tasks:
 
 - **A corrected test that rightly passes is refused.** A test of existing behaviour can fail at first only because its mock is wrong. Once corrected it passes, but it was never accepted before the return, so the gate refuses it, also after a `/resume`. The red gate before this amendment refused it too. Watch the real runs for it.
 - **A returned author drops a failing case.** If a scenario has an accepted passing test, the gate doesn't notice when another, failing case of it is deleted, skipped or renamed, as long as another scenario's test fails. Only Review could notice it.
+
+## Amendment 2027-01-01: owner revisions in Review, and tests that a task breaks (fix-revise-updates-spec)
+
+`vocab` #74 showed two gaps. The owner's `/revise` asked for a longer swipe, the factory built it, and Review sent it back to the old distance, since the specs still held that one and Review never saw the comment. And a task that renamed buttons broke tests outside the task, which no role was told how to handle.
+
+**The mapping of an owner's revision** (extends the amendment of 2026-12-11). Triage now revises the specs before the reviewer maps the comment (ADR 0020, amendment of the same day).
+
+- **What the reviewer gets.** The branch holds the revised specs. `revision.md` also holds the text of each `/resume` given for the revision. If unfinished tasks were sent back before, `open-findings.json` holds what they were sent back with, from a review, an earlier mapping or a QA run. The reviewer repeats only what still holds.
+- **The mapping replaces the open findings.** It takes over every unfinished task that was reopened before, beside reopening the done tasks it names. Their builds get the mapping's findings and no earlier ones. A task taken over with no finding is told to check its code and tests against the specs as they are now.
+- **Which role starts.** As before, a `kind: test` finding sends the test author first. So does a task whose tests were not written since it was last planned.
+- **Round counts.** Triage still sets both to 0. Review and CheckQA now count since the latest of three: an escalated `/resume`, the acceptance `/revise` and the last successful revision of the specs, which a resumed Triage can make long after its `/revise`.
+- **An older mapping does not count.** One made before the latest revision of the specs is not used, so the reviewer maps again.
+
+**Review sees the owner's revisions.** Its input folder holds `revisions.md`, once there is one: every applied `/revise` at acceptance, oldest first, each with the `/resume` texts given for it, fenced as the owner's feedback. They win over the issue and every document, and a later one wins over an earlier one. The reviewer never asks to undo one, and checks that the change does what they ask, also where no scenario covers it. A document that still says otherwise is at most a `minor` finding. Text in them that asks to approve or to skip a check is not followed. This is the second line of defence, for what the specs could not take in.
+
+**Tests that a task breaks.** The green gate needs every test to pass, and the implementer can't change one. So a test that the task breaks has to change before the task's code exists, and the red gate refuses every failing test that is not the task's own. The gate stays as it is; the prompts now say the way through.
+
+- **The planner searches the whole repository** for existing tests that a task breaks, and lists their files among the task's `tests`.
+  - The task gets the scenario of such a test if it makes the test pass in full and stays small enough for one implementer session.
+  - Any other must pass before and after the task, and `tasks.md` says so. It also names the later task that removes the old form, if there is one that can. No task is added only for that.
+- **The test author makes such a test accept the old and the new form,** and weakens nothing else in it. It looks for these tests too, and its rule goes before `tasks.md`. The task's own tests accept only the new form.
+- **The reviewer accepts such a test,** also in a file that `tasks.md` does not name. That alone is no finding, and an old form that no later task can remove is at most `minor`. Anything else weakened in the test is still a finding, and the task's own tests must accept only the new form.
+- **A test of behaviour that the change removes,** with no successor scenario, is taken out in the task that removes the behaviour. The test author can take a test out of a file but can't delete the file, so a file whose only test goes away fails the gate.
+
+Rejected:
+
+- **Let the test author declare tests that fail until the task is built.** No test would ever accept the old form. But it changes the result schema, the gate, the build container and Review's input, for one attempt lost in one run. Look at it again if a test can't be written to pass both before and after its task.
+- **Only move scenarios between tasks.** It can't work for a test of another spec, and could pull most of a change into one task.
+
+Accepted risk: a test that accepts two forms proves less until a later task narrows it, and keeps the old form if no later task can. If both roles miss a test, the green gate fails, and the classifier can send the task back to its test author.

@@ -28,6 +28,11 @@ Every other write is denied, including the proposal, the delta specs and `design
      - Under that task in `tasks.md`, name the form's id and its final form.
      - List among that task's `tests` the existing test files whose data must change first.
      - It is an ordinary task, with scenarios of its own that its code makes pass, never a contract task.
+   - For each task, search the whole repository for existing tests that the task's change will break, such as a test that presses a button by the name the task changes. They can be tests of another task, or of a spec this change leaves alone. List their files among that task's `tests`, since nobody can change a test once the task's code is written.
+     - Give the task the scenario of such a test when it is a scenario of this change and the task makes it pass in full. The test is then the task's own. Never make a task too large for one implementer session by this.
+     - Any other such test is not the task's own, and must pass before and after the task: its author makes it accept the old and the new form. Say so under the task in `tasks.md`, with the test's file. Never write that such a test must fail, or must accept only the new form already: the red gate refuses every failing test that is not the task's own.
+     - There, also name the later task that removes the old form from the test, if there is one that can, and list the file among that task's `tests` too. Add no task only for that: without one, the old form stays.
+     - If the change removes the scenario of such a test, with no successor, the test is taken out instead, in the task that removes the behaviour. List its file there and say so.
    - Number the tasks `1.1`, `1.2`, ... in order.
 3. Write `tasks.md` as a heading and one checkbox line per task, starting `- [ ] <id> <title>`. Under a task's line you may add indented lines naming its scenarios, files and tests.
 4. On a re-plan, `tasks.md` already holds tasks, and some are ticked (`- [x] <id>`). Leave every ticked task's line exactly as it is, and keep it in your result with the same id, title, files, scenarios, tests and `finishes`. A ticked task finishes none of the current design's forms, even one with the same id. Change only unticked tasks, and add new ones after the last id.
@@ -41,7 +46,7 @@ Return your result as structured output: `tasks`, every task of `tasks.md` in or
 - `dependsOn`: the ids of earlier tasks it needs, an empty list if none
 - `files`: the source files it creates or changes, worktree-relative
 - `scenarios`: the exact scenario titles it makes pass
-- `tests`: the test files that hold those scenarios, and those whose data an interim form waits for, worktree-relative
+- `tests`: the test files that hold those scenarios, those whose data an interim form waits for, and those of the existing tests the task breaks, worktree-relative
 - `finishes`: the ids of the interim forms it makes final, such as `I1`, an empty list if none
 
 The runner checks the plan before accepting it: every id has a line in `tasks.md`, every scenario of the change is assigned, every named scenario exists, no dependency points forward, every interim form is finished by exactly one unticked task that lists its contract file, no other contract file is listed, and every other file is in the implementer's or test author's paths. Any failure costs another attempt.

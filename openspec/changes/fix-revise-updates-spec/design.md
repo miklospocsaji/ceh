@@ -139,6 +139,20 @@ When the change removes a scenario with no successor, its test can't pass after 
 
 The prompts name no target. Their example is a renamed button, in general words.
 
+### 13. Settled before the build
+
+The owner agreed to these on 1 January 2027:
+- **A `/resume` with text, newer than the last successful revision of the specs, revises them again** before the comment is mapped, if that revision has no successful mapping yet. Without newer text, a successful revision is not repeated.
+- **A mapping that succeeded but was not applied is applied on `/resume`.** If Triage stopped after the mapping succeeded and before the work item became `build`, `/resume` enters Triage, which reopens the tasks with no new session.
+- **What `tasks.md` protects:** the task lines, and the lines under them labelled `Depends on`, `Scenarios`, `Files`, `Tests` or `Finishes`, stay as they are. So do the paths and titles of the stored plan that a task's block held. Other lines, such as `Notes`, may change.
+
+### 14. Settled after the independent review
+
+The owner agreed to these on 1 January 2027, after the live run and the review of the build:
+- **The revision session has limits of its own:** 60 turns and $3, in `factory/roles/overlays/revise-specs.yaml`, as the question sessions have theirs. The live run used 23 of the proposal author's 30 turns on a very small change, and a turn cap escalates at once. A proposal keeps its 30 turns. The budget check of `/revise` and the limit messages read the new file.
+- **Review is told about tests that accept two forms.** Decisions 9 and 11 let a task change a test it would break, also one that `tasks.md` does not name. Without a word on it, Review could send back what the planner and the test author were asked to do.
+- **A new value after the mapping goes into a `/revise`.** A `/resume 130px` then reaches the builder but not the specs, so Review would likely send it back. The `/resume` reply says so. Rejected: revising the specs for it, since the mapping would have to run again on a build that is under way.
+
 ## ADRs
 
 Amendments, no new ADR:
