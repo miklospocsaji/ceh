@@ -57,8 +57,10 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 5. Deploy and proof
 
-- [ ] 5.1 If `vocab` #74 is still running or paused, ask the owner to send `/abort` on it. Then ask for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and nothing else. Record the commit and the time here.
-- [ ] 5.2 Ask the owner to send `/resume` on #74, or take the next `vocab` issue with a drag if #74 is released by then. Follow its QA run, and fill in `design.md`, "Proof run".
+- [x] 5.1 If `vocab` #74 is still running or paused, ask the owner to send `/abort` on it. Then ask for the deploy: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and nothing else. Record the commit and the time here.
+  - Deployed from `6d35b44` on 1 January 2027 at 17:28 CET, with no execution running or paused. The diff showed new images and, from `fix-revise-updates-spec`, the state machine's `revise` entry to Triage, which this change's task did not foresee; the owner agreed to it.
+- [x] 5.2 Ask the owner to send `/resume` on #74, or take the next `vocab` issue with a drag if #74 is released by then. Follow its QA run, and fill in `design.md`, "Proof run".
+  - `design.md`, "Proof run", is filled in from #74's QA run of 1 January 2027.
 
 ## Workflow follow-up
 

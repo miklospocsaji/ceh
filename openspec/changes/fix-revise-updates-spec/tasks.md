@@ -76,8 +76,10 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 5. Deploy and proof
 
-- [ ] 5.1 Ask the owner for the deploy, together with `add-qa-swipes` if it is ready: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and the state machine, and nothing else. Record the commit and the time here.
-- [ ] 5.2 Ask the owner to send `/resume` with the distance on `vocab` #74, follow it to acceptance, and fill in the first table of `design.md`, "Proof run".
+- [x] 5.1 Ask the owner for the deploy, together with `add-qa-swipes` if it is ready: `infra:diff`, then `infra:deploy`, with no execution running or paused. Verify that the diff shows new images and the state machine, and nothing else. Record the commit and the time here.
+  - Deployed from `6d35b44` on 1 January 2027 at 17:28 CET, with no execution running or paused. Together with `add-qa-swipes`. The diff showed new images and the state machine, and nothing else.
+- [x] 5.2 Ask the owner to send `/resume` with the distance on `vocab` #74, follow it to acceptance, and fill in the first table of `design.md`, "Proof run".
+  - #74 reached acceptance with 120px on 1 January 2027; the first table is filled in. The second waits for a fitting issue.
 
 ## Workflow follow-up
 
