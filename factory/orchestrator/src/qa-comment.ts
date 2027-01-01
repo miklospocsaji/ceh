@@ -6,8 +6,9 @@
  * A comment holds at most COMMENT_LIMIT characters, and one more would lose the whole comment, so
  * each part gets only the room the parts before it left. The report's parts take theirs in this
  * order: the table, the findings, what the tests cover, the sessions, the notes and then the
- * images of the checks that did not pass, the images of passes, and the notes on passes. A part
- * is cut before it is fenced, so no fence stays open, and the marker is always whole.
+ * images of the checks that did not pass, the images of passes, and the notes on passes. A skipped
+ * check has no images here (`shownScreenshots`). A part is cut before it is fenced, so no fence
+ * stays open, and the marker is always whole.
  *
  * Notes, findings and titles are written by agents: notes and findings are fenced as untrusted data.
  */
@@ -67,6 +68,15 @@ export function imageKey(attempt: number | null, viewport: string, name: string)
   return `${String(attempt)}/${viewport}/${name}`;
 }
 
+/**
+ * The screenshots of a check that are published and shown: those of a settled check that was not
+ * skipped. A skip settles nothing about the app and its note says why, so its images stay in the
+ * artifact bucket with the session's output, as an open check's do.
+ */
+export function shownScreenshots({ settled, status, screenshots }: Pick<QaRunCheck, "settled" | "status" | "screenshots">): readonly string[] {
+  return settled && status !== "skipped" ? screenshots : [];
+}
+
 /** The report as one pull request comment. */
 export function reportBody(input: QaCommentInput): string {
   const { progress, images } = input;
@@ -87,7 +97,7 @@ export function reportBody(input: QaCommentInput): string {
   const passes = progress.checks.filter(passed);
   const shots = (checks: readonly QaRunCheck[]) => () =>
     checks.flatMap((check) =>
-      check.screenshots.flatMap((name) => {
+      shownScreenshots(check).flatMap((name) => {
         const url = images.get(imageKey(check.attempt, check.viewport, name));
         return url === undefined ? [] : [`**${check.viewport}**, ${cell(check.scenario)} (${check.status ?? ""}):\n\n![${check.viewport} screenshot](${url})`];
       }),
