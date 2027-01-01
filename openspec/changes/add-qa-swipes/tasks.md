@@ -50,10 +50,10 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 ## 4. Documents and the whole change
 
 - [x] 4.1 Amend ADR 0019, and `CLAUDE.md` under "Then QA": the pointer tools, `missing-tool`, and what to do when the acceptance comment warns of it.
-- [ ] 4.2 Run `pnpm check`, `pnpm gates coverage --change add-qa-swipes --tests factory` and the QA image's docker tests. With the owner's agreement, since they cost model budget, run `qa-browser-tools.live.test.ts` and `qa.live.test.ts`. Record the results here.
+- [x] 4.2 Run `pnpm check`, `pnpm gates coverage --change add-qa-swipes --tests factory` and the QA image's docker tests. With the owner's agreement, since they cost model budget, run `qa-browser-tools.live.test.ts` and `qa.live.test.ts`. Record the results here.
   - 1 January 2027: `pnpm check`'s four gates pass (2521 unit tests), and so does the coverage gate. `qa-image.docker.test.ts` passes on a freshly built QA image (19 tests). The change was also archived in a temporary copy, and `openspec validate --specs --strict` passes there.
   - A drag in one call is as quick as a flick, so the fixture's list scrolled about 1,200px for a 150px drag. The prompt and ADR 0019 say so.
-  - Still open: the two live tests, which need the owner's agreement.
+  - 1 January 2027, with the owner's agreement, on a fresh image of `f66cb05` and in `subscription` mode: `qa-browser-tools.live.test.ts` passes (2 tests, estimated $0.01). Both servers offer the four position tools, and the unapproved calls were denied. `qa.live.test.ts` passes (1 test, 15 turns, estimated $0.28). Neither session drags anything; the proof run is the first that does.
 
 ## 5. Deploy and proof
 
