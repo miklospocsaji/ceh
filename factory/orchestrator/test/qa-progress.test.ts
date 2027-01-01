@@ -238,6 +238,28 @@ describe("skipped checks", () => {
     expect(step.next).toEqual({ kind: "verdict", verdict: "clean" });
   });
 
+  it("Scenario: Missing tool is not tried again", () => {
+    const step = after(skipped("missing-tool", "No tool pinches"), skipped("missing-tool", "No tool pinches"));
+    for (const viewport of ["desktop", "mobile"] as const) expect(checkOf(step, "R1 S1", viewport)).toMatchObject({ settled: true, status: "skipped", skipReason: "missing-tool", note: "No tool pinches", skips: 1 });
+    expect(step.next).toEqual({ kind: "verdict", verdict: "clean" });
+    // Nor by a run that goes on for another check.
+    const state = start(2);
+    const on = go(state, reported(all(state.batch, { "R1 S1 desktop": skipped("missing-tool"), "R1 S1 mobile": skipped("missing-tool"), "R1 S2 mobile": { status: "unchecked" } })));
+    expect(titles(following(on).batch)).toEqual(["R1 S2"]);
+  });
+
+  it("Scenario: Missing tool on one viewport only is tried again", () => {
+    const first = after({}, skipped("missing-tool"));
+    expect(openChecks(first)).toEqual(["R1 S1 mobile"]);
+    // Both viewports have the same tools, so a second one does not settle it either.
+    const second = go(following(first), reported([skip("R1 S1", "mobile", "missing-tool")]));
+    expect(openChecks(second)).toEqual(["R1 S1 mobile"]);
+  });
+
+  it("does not count a skip for want of a tool that has no note", () => {
+    expect(openChecks(after(skipped("missing-tool", " "), skipped("missing-tool")))).toEqual(["R1 S1 desktop"]);
+  });
+
   it("asks for a second skip as other-viewport when the other viewport was not checked", () => {
     const first = after(skipped("other-viewport"), skipped("cannot-arrange"));
     expect(openChecks(first)).toEqual(["R1 S1 desktop", "R1 S1 mobile"]);

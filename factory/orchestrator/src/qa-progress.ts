@@ -234,13 +234,14 @@ function result(check: QaRunCheck, entries: readonly QaEntry[], attempt: number,
 /**
  * Settles or opens every skip from the whole run (decision 8), so one that was settled opens again
  * when a later session checks the scenario on another viewport. Checked there, only `other-viewport`
- * settles it, at once; otherwise the second skip does.
+ * settles it, at once. Otherwise the second skip does, or the first as `missing-tool`, since every
+ * session of a run has the same tools (add-qa-swipes, decision 5).
  */
 function settleSkips(checks: readonly QaRunCheck[]): QaRunCheck[] {
   return checks.map((check) => {
     if (check.status !== "skipped") return check;
     const elsewhere = checks.some((other) => other.scenario === check.scenario && other.viewport !== check.viewport && other.settled && (other.status === "pass" || other.status === "fail"));
-    return { ...check, settled: check.skipReason !== null && (elsewhere ? check.skipReason === "other-viewport" : check.skips >= 2) };
+    return { ...check, settled: check.skipReason !== null && (elsewhere ? check.skipReason === "other-viewport" : check.skipReason === "missing-tool" || check.skips >= 2) };
   });
 }
 

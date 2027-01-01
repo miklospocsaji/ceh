@@ -1193,6 +1193,49 @@ describe("AwaitAcceptance (add-acceptance-release task 4.1)", { timeout: 60_000 
     expect(body).toContain(`- ${LISTED}: not checked on desktop, because the situation cannot be arranged; on mobile, because no browser can observe it. No test names it.`);
   });
 
+  it("Scenario: Acceptance comment warns of untried swipes", async () => {
+    const swipes = Array.from({ length: 15 }, (_, k) => `Swipe ${String(k + 1)} moves the card`);
+    const { pr } = await inQa(40, { requirements: [swipes.slice(0, 8), swipes.slice(8), ...requirementsOf(3)] });
+    for (let n = 1, kind = "retry"; kind !== "clean"; n += 1) {
+      const given = await givenTo(n);
+      await session(n, Object.fromEntries(given.filter((check) => check.startsWith("Swipe")).map((check) => [check, skipped("missing-tool", "No tool swipes")])));
+      ({ kind } = await check());
+      // One session per batch: no skip is tried twice.
+      expect(kind).toBe(n === 2 ? "clean" : "retry");
+    }
+    expect(commentsOn(pr ?? 0)[0]?.body).toContain(`| ${swipes[0] ?? ""} | ⏭️ skipped: QA has no tool for it | ⏭️ skipped: QA has no tool for it |`);
+
+    const body = await acceptanceComments(pr);
+
+    for (const title of swipes) expect(body).toContain(`- ${title}: not checked on desktop and mobile, because QA has no tool for it. No test names it.`);
+    const paragraphs = body.split("\n\n");
+    const warning = paragraphs.findIndex((text) => text.includes("No browser tried 15 scenarios"));
+    expect(warning).toBe(paragraphs.findIndex((text) => text.startsWith("Try it on")) - 1);
+    expect(paragraphs[warning]).toMatch(/by hand.*`\/approve`.*`\/abort`.*the tool.*deploy the factory.*`\/resume`.*a new QA run/);
+  });
+
+  it("warns of a scenario about one viewport that lacked a tool there, and of none that was checked", async () => {
+    const { pr } = await inQa();
+    const over: Over = { [`${SHOWN} desktop`]: skipped("other-viewport"), [`${SHOWN} mobile`]: skipped("missing-tool"), [`${LISTED} desktop`]: skipped("other-viewport") };
+    await session(1, over);
+    expect((await check()).kind).toBe("retry");
+    await session(2, { [`${SHOWN} desktop`]: skipped("other-viewport") });
+    expect((await check()).kind).toBe("clean");
+    expect(await acceptanceComments(pr)).toContain("No browser tried 1 scenario,");
+  });
+
+  it("Scenario: Acceptance comment without a missing tool has no warning", async () => {
+    const { pr } = await inQa();
+    for (const n of [1, 2]) {
+      await session(n, { [`${SHOWN} desktop`]: skipped("missing-file"), [`${SHOWN} mobile`]: skipped("missing-file"), [`${LISTED} desktop`]: skipped("cannot-arrange"), [`${LISTED} mobile`]: skipped("cannot-arrange") });
+      expect((await check()).kind).toBe(n === 1 ? "retry" : "clean");
+    }
+    const body = await acceptanceComments(pr);
+    expect(body).toContain(`- ${SHOWN}: not checked on desktop and mobile, because a file is missing.`);
+    expect(body).toContain(`- ${LISTED}: not checked on desktop and mobile, because the situation cannot be arranged.`);
+    expect(body).not.toMatch(/No browser tried|no tool/);
+  });
+
   it("does not name a scenario that was checked on one viewport and is about it", async () => {
     const { pr } = await inQa();
     await session(1, { [`${RENAMED} desktop`]: skipped("other-viewport") });

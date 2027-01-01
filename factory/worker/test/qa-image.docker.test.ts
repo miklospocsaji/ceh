@@ -190,6 +190,65 @@ describe("QA browsers as factory-qa configures them", () => {
     }
   });
 
+  /** The events the drag page lists in a snapshot, in order. */
+  const eventsIn = (answer: string | undefined): string[] =>
+    (/events: ([^"\n]*)/.exec(answer ?? "")?.[1] ?? "")
+      .split(";")
+      .map((event) => event.trim())
+      .filter((event) => event !== "");
+  /** The pointer events from the first press on: a page may get a move of the resting mouse when it loads. */
+  const pointers = (events: readonly string[]) => events.slice(events.findIndex((event) => event.startsWith("pointerdown"))).filter((event) => event.startsWith("pointer"));
+
+  it("Scenario: Desktop drag goes an exact distance", () => {
+    const { answers } = caseOf("drag on desktop");
+    const events = eventsIn(answers.at(-1));
+    expect(events.filter((event) => /^pointer(down|up|cancel)/.test(event)), answers.join("\n")).toEqual(["pointerdown mouse 100,250", "pointerup mouse 179,250"]);
+    expect(events.filter((event) => event.includes("touch"))).toEqual([]);
+    expect(answers.at(-1)).toContain("released at 79px");
+  });
+
+  it("Scenario: Drag is held while the page is read", () => {
+    for (const viewport of ["desktop", "mobile"]) {
+      const { answers } = caseOf(`held drag on ${viewport}`);
+      const [, , , , held, screenshot, , , released] = answers;
+      // The card is at 60,200; its box says where it is held, as the prompt tells the explorer to read it.
+      expect(held, viewport).toMatch(/card held at 120px.*\[box=180,200,200,100\]/);
+      expect(held, viewport).toContain("not released");
+      expect(screenshot, viewport).toMatch(/page-[^\s)]+\.png/);
+      expect(released, viewport).toContain("released at 10px");
+      expect(pointers(eventsIn(released)).at(-1), viewport).toBe(`pointerup ${viewport === "mobile" ? "touch" : "mouse"} 110,250`);
+    }
+  });
+
+  it("Scenario: Mobile drag is a touch", () => {
+    const { answers } = caseOf("drag on mobile");
+    const events = eventsIn(answers.at(-1));
+    expect(pointers(events), answers.join("\n")).toEqual(["pointerdown touch 100,250", "pointermove touch 180,250", "pointerup touch 180,250"]);
+    expect(events.filter((event) => event.startsWith("touch"))).toEqual(["touchstart 100,250", "touchmove 180,250", "touchend 180,250"]);
+    expect(answers.at(-1)).toContain("released at 80px");
+  });
+
+  it("Scenario: Finger scrolls the page's content", () => {
+    const { answers } = caseOf("drag in the list on mobile");
+    const last = answers.at(-1);
+    const scrolled = Number(/list scrolled to (\d+)px/.exec(last ?? "")?.[1]);
+    // At least about as far as the finger went: a drag in one call is as quick as a flick, so the list scrolls on.
+    expect(scrolled, answers.join("\n")).toBeGreaterThan(100);
+    expect(pointers(eventsIn(last)).at(-1)).toMatch(/^pointercancel touch/);
+  });
+
+  it("Scenario: Second press cancels the touch", () => {
+    const { answers } = caseOf("second press on mobile");
+    const events = eventsIn(answers[5]);
+    expect(events.filter((event) => /^touch(start|end|cancel)/.test(event)), answers.join("\n")).toEqual(["touchstart 100,250", "touchcancel 200,250", "touchstart 200,250"]);
+    expect(pointers(events).filter((event) => !event.startsWith("pointermove")).map((event) => event.split(" ")[0])).toEqual(["pointerdown", "pointercancel", "pointerdown"]);
+  });
+
+  it("Scenario: Touch left down does not spoil the next page", () => {
+    const { answers } = caseOf("touch left down on mobile");
+    expect(pointers(eventsIn(answers.at(-1))), answers.join("\n")).toEqual(["pointerdown touch 100,250", "pointermove touch 180,250", "pointerup touch 180,250"]);
+  });
+
   it("Scenario: Protected page opens signed in", () => {
     for (const viewport of ["desktop", "mobile"]) {
       const signedIn = caseOf(`signed in on ${viewport}`);

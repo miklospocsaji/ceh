@@ -158,7 +158,7 @@ export interface DriveResult {
   session: { model: string; maxTurns: number; prompt: string };
 }
 
-/** The cases of task 4.3, and add-qa-files' uploads, on the given servers; `home` is factory-qa's. */
+/** The cases of task 4.3, add-qa-files' uploads and add-qa-swipes' drags, on the given servers; `home` is factory-qa's. */
 async function drive(servers: Record<string, McpServerConfig>, ip: string, home: string): Promise<Omit<DriveResult, "session">> {
   const before = await fixtureLog();
   const started = Object.fromEntries(Object.entries(servers).map(([name, config]) => [name, new Server(config)]));
@@ -175,6 +175,8 @@ async function drive(servers: Record<string, McpServerConfig>, ip: string, home:
   };
   const nav = (server: Server, url: string): [Server, string, Record<string, unknown>] => [server, "browser_navigate", { url }];
   const snap = (server: Server): [Server, string, Record<string, unknown>] => [server, "browser_snapshot", {}];
+  const move = (server: Server, x: number, y: number): [Server, string, Record<string, unknown>] => [server, "browser_mouse_move_xy", { x, y }];
+  const drag = (server: Server, startX: number, startY: number, endX: number, endY: number): [Server, string, Record<string, unknown>] => [server, "browser_mouse_drag_xy", { startX, startY, endX, endY }];
   try {
     for (const [name, server] of [["desktop", desktop] as const, ["mobile", mobile] as const]) {
       await run(`signed in on ${name}`, [nav(server, `${APP}/`), [server, "browser_wait_for", { text: "Signed in as", time: 15 }], snap(server)]);
@@ -192,7 +194,38 @@ async function drive(servers: Record<string, McpServerConfig>, ip: string, home:
       await run(`viewport on ${name}`, [nav(server, `${APP}/viewport`), snap(server)]);
       await run(`local time on ${name}`, [nav(server, `${APP}/time`), snap(server)]);
       await run(`refusal on ${name}`, [nav(server, `${APP}${REFUSED_PATH}`), snap(server)]);
+      await run(`drag on ${name}`, [nav(server, `${APP}/drag`), drag(server, 100, 250, name === "desktop" ? 179 : 180, 250), snap(server)]);
+      await run(`held drag on ${name}`, [
+        nav(server, `${APP}/drag`),
+        move(server, 100, 250),
+        [server, "browser_mouse_down", {}],
+        move(server, 220, 250),
+        [server, "browser_snapshot", { boxes: true }],
+        [server, "browser_take_screenshot", {}],
+        move(server, 110, 250),
+        [server, "browser_mouse_up", {}],
+        snap(server),
+      ]);
     }
+    await run("drag in the list on mobile", [nav(mobile, `${APP}/drag`), drag(mobile, 100, 580, 100, 430), [mobile, "browser_wait_for", { time: 1 }], snap(mobile)]);
+    await run("second press on mobile", [
+      nav(mobile, `${APP}/drag`),
+      move(mobile, 100, 250),
+      [mobile, "browser_mouse_down", {}],
+      move(mobile, 200, 250),
+      [mobile, "browser_mouse_down", {}],
+      snap(mobile),
+      [mobile, "browser_mouse_up", {}],
+    ]);
+    await run("touch left down on mobile", [
+      nav(mobile, `${APP}/drag`),
+      move(mobile, 100, 250),
+      [mobile, "browser_mouse_down", {}],
+      move(mobile, 150, 250),
+      nav(mobile, `${APP}/drag?next`),
+      drag(mobile, 100, 250, 180, 250),
+      snap(mobile),
+    ]);
     await run("navigation by the tool", [nav(desktop, `${OTHER}/hit/nav-tool`)]);
     await run("navigation by a link", [nav(desktop, `${APP}/link?to=${OTHER}/hit/nav-link`), [desktop, "browser_click", { element: "Leave the app link", target: "a" }], snap(desktop)]);
     await run("redirect to an IP", [nav(desktop, `${APP}/redirect?to=http://${ip}:8080/hit/redirect-ip`)]);

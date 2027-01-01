@@ -7,14 +7,15 @@
  * token does not exist yet. A retried task brings a new token, which replaces the open approval's:
  * the acceptance round stays the same approval. Then the pull request's body is rewritten, and the
  * issue and the pull request each get the acceptance comment once, found again by a marker with
- * the approval's id. It says what QA covered and what it could not check (add-qa-skip-check).
+ * the approval's id. It says what QA covered and what it could not check (add-qa-skip-check), and
+ * warns of the scenarios QA had no tool for (add-qa-swipes).
  */
 import { CodeReviewResult } from "@ceh/factory-artifacts";
 import { findOpenApproval, latestReview, listAttempts, openApproval, replaceApprovalToken, type ApprovalRow, type AttemptRow, type WorkItemRow } from "@ceh/factory-ledger";
 import type { PullRequest } from "@ceh/factory-forge";
 import { NotApplicable, stateCost } from "./approval.ts";
 import type { HandlerContext } from "./handler.ts";
-import { coverage, qaMarker, uncheckedScenariosBlock } from "./qa-comment.ts";
+import { coverage, missingToolWarning, qaMarker, uncheckedScenariosBlock } from "./qa-comment.ts";
 import { renderPullRequestBody } from "./pr-body.ts";
 import { isTestDeploy, lastQaRun } from "./qa-run.ts";
 import { costLine } from "./summary.ts";
@@ -77,6 +78,7 @@ async function acceptanceComment(ctx: HandlerContext, item: WorkItemRow, pr: Pul
     ].join("\n"),
     ...(qa === undefined ? [] : uncheckedScenariosBlock(qa.report)),
     `This work item keeps \`test\` until it is released, rejected or stopped; other work items wait for it.`,
+    ...(qa === undefined ? [] : missingToolWarning(qa.report)),
     acceptanceInstruction(web),
     marker,
   ].join("\n\n");

@@ -23,6 +23,11 @@ const BROWSER_TOOLS = [
   "browser_take_screenshot",
   "browser_file_upload",
   "browser_handle_dialog",
+  // A mouse on desktop and a finger on mobile (add-qa-swipes, decision 1).
+  "browser_mouse_move_xy",
+  "browser_mouse_down",
+  "browser_mouse_up",
+  "browser_mouse_drag_xy",
 ];
 
 describe("the qa-explorer role", () => {
@@ -41,6 +46,14 @@ describe("the qa-explorer role", () => {
     // Every browser rule names one tool of one server: no server-wide rule, no wildcard.
     for (const rule of role.allow.filter((entry) => entry.startsWith("mcp__"))) expect(rule).toMatch(/^mcp__(desktop|mobile)__browser_[a-z_]+$/);
     expect(role.resultSchema).toBe("qa-report");
+  });
+
+  it("Scenario: QA explorer has the pointer tools", async () => {
+    const { allow } = await loadRole("qa-explorer", TARGET);
+    for (const server of SERVERS) {
+      for (const tool of ["browser_mouse_move_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_drag_xy"]) expect(allow).toContain(`mcp__${server}__${tool}`);
+      for (const tool of ["browser_drag", "browser_resize", "browser_mouse_wheel", "browser_mouse_click_xy"]) expect(allow).not.toContain(`mcp__${server}__${tool}`);
+    }
   });
 
   it("takes its limits from its YAML only, and names them when a session stops on one (D9)", async () => {
@@ -72,11 +85,48 @@ describe("the qa-explorer role", () => {
 
   it("Scenario: QA explorer knows unchecked from skipped", async () => {
     const { prompt } = await loadRole("qa-explorer", TARGET);
-    for (const reason of QA_SKIP_REASONS) expect(prompt, reason).toContain(`- \`${reason}\`:`);
+    expect(QA_SKIP_REASONS).toHaveLength(5);
+    expect(prompt).toContain("one of the five reasons below");
+    for (const reason of QA_SKIP_REASONS) {
+      expect(prompt, reason).toContain(`- \`${reason}\`:`);
+      // And in the list of what it returns.
+      expect(/- `skipReason`: ([^\n]*) for `skipped`/.exec(prompt)?.[1], reason).toContain(`\`${reason}\``);
+    }
     expect(prompt).toMatch(/- `unchecked`: you could have checked it but did not, such as one you ran out of turns for/);
     expect(prompt).toContain("never `skipped`");
     expect(prompt).toMatch(/one you checked on `desktop` must be checked on `mobile` too/);
     expect(prompt).toContain("`skipReason`");
+  });
+
+  it("Scenario: QA explorer knows how to swipe", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/\*\*Positions\*\*[^\n]*`browser_snapshot` with `boxes: true`[^\n]*read them again after anything moved/);
+    expect(prompt).toMatch(/held, turns back or is checked on the way[^\n]*`browser_mouse_move_xy`[^\n]*`browser_mouse_down`[^\n]*`browser_mouse_move_xy`[^\n]*more than once[^\n]*`browser_mouse_up`/);
+    expect(prompt).toMatch(/\*\*Release every press\*\* before you do anything else[^\n]*after an error/);
+    expect(prompt).toContain("`browser_mouse_drag_xy`");
+  });
+
+  it("Scenario: QA explorer does not swap a swipe for a button", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/a button or a key with the same effect does not check a swipe/i);
+  });
+
+  it("Scenario: QA explorer knows how to interrupt a touch", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/a mouse on `desktop` and a finger on `mobile`/);
+    expect(prompt).toMatch(/second `browser_mouse_down` on `mobile`[^\n]*cancels the touch, as a device can/);
+    expect(prompt).toMatch(/only about touch is `other-viewport` on `desktop`, and one only about a mouse is `other-viewport` on `mobile`/);
+  });
+
+  it("Scenario: QA explorer knows a missing tool", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/- `missing-tool`:[^\n]*a user action that none of your tools can make, or whose tool is refused[^\n]*never `blocked`[^\n]*note[^\n]*names the action/);
+    expect(prompt).toMatch(/- `blocked`:[^\n]*Never for want of a tool/);
+  });
+
+  it("Scenario: Server error is no missing tool", async () => {
+    const { prompt } = await loadRole("qa-explorer", TARGET);
+    expect(prompt).toMatch(/- `missing-tool`:[^\n]*A situation that no user action brings about, such as a server error, is `cannot-arrange`/);
   });
 
   it("Scenario: QA explorer does not rely on leftover data", async () => {

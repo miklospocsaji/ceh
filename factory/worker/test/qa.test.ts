@@ -12,7 +12,7 @@ import { testTarget } from "@ceh/factory-target/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fakeQuery, success } from "../../roles/test/fake-session.ts";
 import { FACTORY_CREDENTIALS } from "../src/build.ts";
-import { chromiumArgs, QA_EXIT, runQa, serverConfig, type LaunchSignIn, type QaDeps, type SignInBrowser } from "../src/qa.ts";
+import { chromiumArgs, QA_EXIT, runQa, serverConfig, TOUCH_HOOK, type LaunchSignIn, type QaDeps, type SignInBrowser } from "../src/qa.ts";
 import { onOrigins } from "../src/qa-browser.ts";
 import { FsStore } from "../src/store.ts";
 
@@ -600,6 +600,14 @@ describe("factory-qa: the session", () => {
     expect(chromiumArgs(origins)).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     // The role gets the QA explorer's tools on its two servers only.
     expect(run.sessions[0]?.role).toMatchObject({ name: "qa-explorer", runsIn: "qa", mcpServers: ["desktop", "mobile"] });
+  });
+
+  it("gives both servers the position tools, and only mobile the hook that makes them a finger (add-qa-swipes)", () => {
+    const config = (viewport: "desktop" | "mobile") => serverConfig({ viewport, origins: ["https://app.test"], timezone: "Europe/Budapest", outputDir: "/out" }) as { capabilities: unknown; browser: Record<string, unknown> };
+    for (const viewport of ["desktop", "mobile"] as const) expect(config(viewport).capabilities, viewport).toEqual(["core", "vision"]);
+    expect(config("mobile").browser["initPage"]).toEqual([TOUCH_HOOK]);
+    expect(existsSync(TOUCH_HOOK)).toBe(true);
+    expect(config("desktop").browser).not.toHaveProperty("initPage");
   });
 
   it("uploads the messages, the screenshots and the report, redacted, then the outcome, and removes the state and the folders", async () => {

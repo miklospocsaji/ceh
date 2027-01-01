@@ -63,6 +63,11 @@ describe("QaReport", () => {
     expect(QaReport.safeParse({ ...report, scenarios: [] }).success).toBe(true);
   });
 
+  it("takes a skip for want of a tool (add-qa-swipes)", () => {
+    const scenarios = [entry("Pinch makes the text larger", "mobile", "skipped", "No tool pinches", "missing-tool")];
+    expect(QaReport.parse({ ...report, scenarios }).scenarios).toEqual(scenarios);
+  });
+
   it("needs the skip reason on every entry, so structured output always has it", () => {
     const without = Object.fromEntries(Object.entries(entry("A", "desktop")).filter(([key]) => key !== "skipReason"));
     expect(QaReport.safeParse({ ...report, scenarios: [without] }).success).toBe(false);
@@ -70,7 +75,7 @@ describe("QaReport", () => {
 
   it.each([
     ["a status outside the five", { ...report, scenarios: [{ ...entry("A", "desktop"), status: "flaky" }] }],
-    ["a skip reason outside the four", { ...report, scenarios: [entry("A", "desktop", "skipped", "Checked on desktop", "checked on desktop")] }],
+    ["a skip reason outside the five", { ...report, scenarios: [entry("A", "desktop", "skipped", "Checked on desktop", "checked on desktop")] }],
     ["a viewport the factory has not", { ...report, scenarios: [entry("A", "tablet" as "desktop")] }],
     ["an unknown key", { ...report, summary: "all good" }],
   ])("refuses %s", (_what, value) => {

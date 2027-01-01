@@ -13,7 +13,7 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 1. The browser
 
-- [ ] 1.1 Add a page to the fixture site (`factory/worker/test/qa-fixture/site.ts`) that shows the pointer and touch events it got and holds a card that follows the pointer and a list that scrolls. Drive it on both viewports in `probe.ts`. Then add `factory/worker/src/qa-touch.ts`, and `capabilities` and `mobile`'s `initPage` to `serverConfig` (design, decisions 1 and 2). Verify with `qa.test.ts` for the configs, and `qa-image.docker.test.ts` against a freshly built QA image. Scenarios:
+- [x] 1.1 Add a page to the fixture site (`factory/worker/test/qa-fixture/site.ts`) that shows the pointer and touch events it got and holds a card that follows the pointer and a list that scrolls. Drive it on both viewports in `probe.ts`. Then add `factory/worker/src/qa-touch.ts`, and `capabilities` and `mobile`'s `initPage` to `serverConfig` (design, decisions 1 and 2). Verify with `qa.test.ts` for the configs, and `qa-image.docker.test.ts` against a freshly built QA image. Scenarios:
   - Desktop drag goes an exact distance
   - Drag is held while the page is read
   - Mobile drag is a touch
@@ -23,7 +23,7 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 2. The report and the acceptance comment
 
-- [ ] 2.1 Add `missing-tool` to `QA_SKIP_REASONS`, its text to `SKIP_CELL`, and its rule to `settleSkips` (decision 5). Verify with `qa.test.ts` in `factory/artifacts`, `qa-progress.test.ts` and `qa-comment.test.ts`; the existing tests of the two requirements that change still pass. Scenarios:
+- [x] 2.1 Add `missing-tool` to `QA_SKIP_REASONS`, its text to `SKIP_CELL`, and its rule to `settleSkips` (decision 5). Verify with `qa.test.ts` in `factory/artifacts`, `qa-progress.test.ts` and `qa-comment.test.ts`; the existing tests of the two requirements that change still pass. Scenarios:
   - Missing tool is not tried again
   - Missing tool on one viewport only is tried again
   - First skip is tried again
@@ -31,15 +31,15 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
   - Report with a verdict is refused
   - Skip without a reason does not count
   - Pass with a skip reason stays open
-- [ ] 2.2 Add the warning to the acceptance comment (decision 6), above `acceptanceInstruction`. Verify with the acceptance tests. Scenarios:
+- [x] 2.2 Add the warning to the acceptance comment (decision 6), above `acceptanceInstruction`. Verify with the acceptance tests. Scenarios:
   - Acceptance comment warns of untried swipes
   - Acceptance comment without a missing tool has no warning
 
 ## 3. The explorer
 
-- [ ] 3.1 Allow the four tools on both servers in `qa-explorer.yaml`, and update the tool lists in `qa-explorer.test.ts` and `qa-browser-tools.live.test.ts` (decision 1). Scenario:
+- [x] 3.1 Allow the four tools on both servers in `qa-explorer.yaml`, and update the tool lists in `qa-explorer.test.ts` and `qa-browser-tools.live.test.ts` (decision 1). Scenario:
   - QA explorer has the pointer tools
-- [ ] 3.2 Change `qa-explorer.md`: how to drag, `missing-tool` among the skip reasons, and `blocked` (decisions 4 and 5). Verify with `qa-explorer.test.ts`, and by reading the whole prompt once for sentences that contradict it, such as "one of the four reasons below" and the list of tools in step 2. Scenarios:
+- [x] 3.2 Change `qa-explorer.md`: how to drag, `missing-tool` among the skip reasons, and `blocked` (decisions 4 and 5). Verify with `qa-explorer.test.ts`, and by reading the whole prompt once for sentences that contradict it, such as "one of the four reasons below" and the list of tools in step 2. Scenarios:
   - QA explorer knows how to swipe
   - QA explorer does not swap a swipe for a button
   - QA explorer knows how to interrupt a touch
@@ -49,8 +49,11 @@ A local Claude Code session builds this in `ceh`; no factory role changes the fa
 
 ## 4. Documents and the whole change
 
-- [ ] 4.1 Amend ADR 0019, and `CLAUDE.md` under "Then QA": the pointer tools, `missing-tool`, and what to do when the acceptance comment warns of it.
+- [x] 4.1 Amend ADR 0019, and `CLAUDE.md` under "Then QA": the pointer tools, `missing-tool`, and what to do when the acceptance comment warns of it.
 - [ ] 4.2 Run `pnpm check`, `pnpm gates coverage --change add-qa-swipes --tests factory` and the QA image's docker tests. With the owner's agreement, since they cost model budget, run `qa-browser-tools.live.test.ts` and `qa.live.test.ts`. Record the results here.
+  - 1 January 2027: `pnpm check`'s four gates pass (2521 unit tests), and so does the coverage gate. `qa-image.docker.test.ts` passes on a freshly built QA image (19 tests). The change was also archived in a temporary copy, and `openspec validate --specs --strict` passes there.
+  - A drag in one call is as quick as a flick, so the fixture's list scrolled about 1,200px for a 150px drag. The prompt and ADR 0019 say so.
+  - Still open: the two live tests, which need the owner's agreement.
 
 ## 5. Deploy and proof
 

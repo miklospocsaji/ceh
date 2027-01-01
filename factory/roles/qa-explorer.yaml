@@ -20,6 +20,10 @@ mcpServers: [desktop, mobile]
 # every other tool of the servers is denied. Never browser_evaluate, browser_run_code_unsafe,
 # browser_network_request(s), browser_get_config or a tool that saves the storage state: the
 # runner denies those whatever this list says, and the loader refuses them here.
+# The four browser_mouse_* tools act at a position, as a mouse on desktop and a finger on mobile
+# (add-qa-swipes, decision 1). Not browser_mouse_click_xy, which browser_click does better; not
+# browser_mouse_wheel; and not browser_drag, which goes only between the middles of two elements and
+# is a mouse on both.
 allow:
   - Read
   - mcp__desktop__browser_navigate
@@ -35,6 +39,10 @@ allow:
   - mcp__desktop__browser_take_screenshot
   - mcp__desktop__browser_file_upload
   - mcp__desktop__browser_handle_dialog
+  - mcp__desktop__browser_mouse_move_xy
+  - mcp__desktop__browser_mouse_down
+  - mcp__desktop__browser_mouse_up
+  - mcp__desktop__browser_mouse_drag_xy
   - mcp__mobile__browser_navigate
   - mcp__mobile__browser_navigate_back
   - mcp__mobile__browser_snapshot
@@ -48,6 +56,10 @@ allow:
   - mcp__mobile__browser_take_screenshot
   - mcp__mobile__browser_file_upload
   - mcp__mobile__browser_handle_dialog
+  - mcp__mobile__browser_mouse_move_xy
+  - mcp__mobile__browser_mouse_down
+  - mcp__mobile__browser_mouse_up
+  - mcp__mobile__browser_mouse_drag_xy
 # Read-only: no file of its own.
 writable: []
 skills: []
